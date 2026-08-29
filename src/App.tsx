@@ -1,331 +1,423 @@
-import "./App.css";
-import { useState } from "react";
-import { useNavigate, Link } from "react-router-dom";
+import React, { useState } from "react";
+import { useNavigate } from "react-router-dom";
+import type { ChangeEvent, FormEvent } from "react";
+import logo from "./marcellino.png";
+import bgImage from "./marcell.jpg";
 
-function App() {
+/**
+ * Global reset — this is what was causing the thin white line around the
+ * outside of the page. Browsers apply a default 8px margin to <body>, and
+ * since this component only styled its own wrapper div (not html/body/#root),
+ * that default margin showed through as a sliver of white around the edges.
+ * Injecting this once removes it, and also brings in the two typefaces used
+ * below so you don't have to touch index.html.
+ */
+const GlobalStyle = () => (
+  <style>{`
+    @import url('https://fonts.googleapis.com/css2?family=Poppins:wght@600;700&family=Inter:wght@400;500;600;700&display=swap');
+
+    html, body, #root {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    .login-email-input:focus,
+    .login-password-input:focus {
+      outline: none;
+    }
+  `}</style>
+);
+
+const COLORS = {
+  accent: "#2e7d0e",
+  accentDark: "#1a5204",
+  accentFocusRing: "rgba(33, 104, 5, 0.12)",
+  text: "#1a1a1a",
+  subtleText: "#4a4a4a",
+  error: "#b3261e",
+};
+
+const LoginForm: React.FC = () => {
   const navigate = useNavigate();
+  const [email, setEmail] = useState<string>("");
+  const [password, setPassword] = useState<string>("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [emailActive, setEmailActive] = useState(false);
+  const [passwordActive, setPasswordActive] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string>("");
 
-  const [search, setSearch] = useState("");
-  const [activeNav, setActiveNav] = useState("Home");
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [departmentOpen, setDepartmentOpen] = useState(false);
+  const normalizeDepartment = (value: string) =>
+    (value || "").toString().trim().toLowerCase().replace(/\s+/g, " ");
 
-  const [selectedViolation, setSelectedViolation] = useState<number | null>(null);
+  const getDashboardRoute = (department: string, role: string) => {
+    if (role !== "sub_admin") return "/dash";
 
-  const students = [
-    {
-      id: "22-08639",
-      name: "Baab Esteban",
-      section: "ICT/2nd/E",
-      date: "11/21/26",
-      status: "Ongoing",
-      attempts: ["green", "yellow", "orange", "red"],
-    },
-    {
-      id: "22-08640",
-      name: "Elgine",
-      section: "ICT/2nd/E",
-      date: "11/21/26",
-      status: "Ongoing",
-      attempts: ["green", "yellow", "orange"],
-    },
-    {
-      id: "23-10272",
-      name: "Ginetot",
-      section: "ICT/2nd/E",
-      date: "11/21/26",
-      status: "Ongoing",
-      attempts: ["green", "yellow"],
-    },
-  ];
+    const dept = normalizeDepartment(department);
 
-  const filteredStudents = students.filter((student) => {
-    const matchesSearch = student.name
-      .toLowerCase()
-      .includes(search.toLowerCase());
+    if (dept.includes("elementary")) return "/elemdash";
+    if (dept.includes("junior high")) return "/jhdash";
+    if (dept.includes("senior high")) return "/shdash";
+    if (dept.includes("college")) return "/collegedash";
 
-    const matchesViolation =
-      selectedViolation === null ||
-      student.attempts.length === selectedViolation;
+    return "/dash";
+  };
 
-    return matchesSearch && matchesViolation;
-  });
+  const handleLoginSubmit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setErrorMessage("");
+    setIsSubmitting(true);
 
-  const closeAll = () => {
-    setMenuOpen(false);
-    setSettingsOpen(false);
-    setDepartmentOpen(false);
+    try {
+      const response = await fetch("/api/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      });
+
+      if (!response.ok) {
+        setErrorMessage(
+          response.status === 401
+            ? "That email or password doesn't look right. Please try again."
+            : "We couldn't log you in right now. Please try again in a moment."
+        );
+        return;
+      }
+
+      const data = await response.json();
+      localStorage.setItem("token", data.token);
+      localStorage.setItem("role", data.role || "");
+      localStorage.setItem("username", data.username || "");
+      localStorage.setItem("department", data.department || "");
+
+      const dept = (data.department || "").toString();
+      const role = (data.role || "").toString().trim().toLowerCase();
+
+      navigate(getDashboardRoute(dept, role));
+    } catch (error) {
+      console.error("Error during login:", error);
+      setErrorMessage("Something went wrong. Please check your connection and try again.");
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
-    <div className="app">
+    <>
+      <GlobalStyle />
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "center",
+          alignItems: "center",
+          minHeight: "100vh",
+          width: "100%",
+          margin: 0,
+          fontFamily: "'Inter', sans-serif",
+          backgroundImage: `url(${bgImage})`,
+          backgroundSize: "cover",
+          backgroundPosition: "center",
+          backgroundRepeat: "no-repeat",
+        }}
+      >
+        {/* Glassmorphism Card */}
+        <div
+          style={{
+            background: "rgba(255, 255, 255, 0.25)",
+            backdropFilter: "blur(12px)",
+            WebkitBackdropFilter: "blur(12px)",
+            borderRadius: "20px",
+            border: "1px solid rgba(255, 255, 255, 0.4)",
+            padding: "48px 56px",
+            width: "100%",
+            maxWidth: "500px",
+            boxShadow: "0 8px 32px rgba(0, 0, 0, 0.2)",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+          }}
+        >
+          {/* Logo */}
+          <div style={{ marginBottom: "20px" }}>
+            <img
+              src={logo}
+              alt="Marcelino Fule Memorial College Logo"
+              style={{ height: "100px", width: "auto" }}
+            />
+          </div>
 
-      {/* ── SIDEBAR OVERLAY ── */}
-      {menuOpen && (
-        <div className="sidebar-overlay" onClick={closeAll} />
-      )}
-
-      {/* ── SIDEBAR ── */}
-      <div className={`sidebar ${menuOpen ? "open" : ""}`}>
-
-        <div className="sidebar-stripe" />
-
-        <div className="sidebar-header">
-          <span className="sidebar-title">SVMS</span>
-          <button
-            className="sidebar-close"
-            onClick={closeAll}
-            aria-label="Close menu"
+          {/* Welcome Heading */}
+          <h1
+            style={{
+              fontSize: "1.9rem",
+              fontWeight: 700,
+              color: COLORS.text,
+              marginBottom: "6px",
+              marginTop: 0,
+              textAlign: "center",
+              fontFamily: "'Poppins', sans-serif",
+              letterSpacing: "-0.01em",
+            }}
           >
-            ✕
-          </button>
-        </div>
-
-        <nav className="sidebar-nav">
-
-          {/* HOME */}
-          <Link
-            to="/dashboard"
-            className={`nav-item ${activeNav === "Home" ? "active" : ""}`}
-            onClick={() => { setActiveNav("Home"); closeAll(); }}
+            Welcome, Marcelinians!
+          </h1>
+          <p
+            style={{
+              fontSize: "0.95rem",
+              color: COLORS.subtleText,
+              marginTop: 0,
+              marginBottom: "28px",
+              textAlign: "center",
+              fontFamily: "'Inter', sans-serif",
+            }}
           >
-            <span className="nav-icon">🏠</span>
-            Home
-          </Link>
+  
+          </p>
 
-          {/* STUDENT VIOLATION */}
-          <Link
-            to="/sv"
-            className={`nav-item ${activeNav === "Student Violation" ? "active" : ""}`}
-            onClick={() => { setActiveNav("Student Violation"); closeAll(); }}
-          >
-            <span className="nav-icon">⚠</span>
-            Student Violation
-          </Link>
-
-          {/* DEPARTMENT (dropdown) */}
-          <div className="nav-item-wrapper">
-            <button
-              className={`nav-item ${activeNav === "Department" ? "active" : ""}`}
-              onClick={() => {
-                setDepartmentOpen(!departmentOpen);
-                setSettingsOpen(false);
+          {/* Error banner */}
+          {errorMessage && (
+            <div
+              role="alert"
+              style={{
+                width: "100%",
+                background: "rgba(179, 38, 30, 0.1)",
+                border: "1px solid rgba(179, 38, 30, 0.35)",
+                color: COLORS.error,
+                borderRadius: "8px",
+                padding: "10px 14px",
+                fontSize: "0.9rem",
+                marginBottom: "18px",
+                fontFamily: "'Inter', sans-serif",
               }}
             >
-              <span className="nav-icon">🏫</span>
-              Department
-              <span style={{ marginLeft: "auto", fontSize: "12px" }}>
-                {departmentOpen ? "▲" : "▼"}
-              </span>
-            </button>
-
-            {departmentOpen && (
-              <div className="dropdown">
-                <div className="dropdown-item" onClick={() => { navigate("/integrated/elementary"); setActiveNav("Department"); closeAll(); }}>
-                  Elementary
-                </div>
-                <div className="dropdown-item" onClick={() => { navigate("/integrated/junior-high"); setActiveNav("Department"); closeAll(); }}>
-                  Junior High
-                </div>
-                <div className="dropdown-item" onClick={() => { navigate("/integrated/senior-high"); setActiveNav("Department"); closeAll(); }}>
-                  Senior High
-                </div>
-                <div className="dropdown-item" onClick={() => { navigate("/integrated/college"); setActiveNav("Department"); closeAll(); }}>
-                  College
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* STUDENT HANDBOOK */}
-          <Link
-            to="/handbook"
-            className={`nav-item ${activeNav === "Student Handbook" ? "active" : ""}`}
-            onClick={() => { setActiveNav("Student Handbook"); closeAll(); }}
-          >
-            <span className="nav-icon">📖</span>
-            Student Handbook
-          </Link>
-
-          {/* SETTINGS (dropdown) */}
-          <div className="nav-item-wrapper">
-            <button
-              className={`nav-item ${activeNav === "Settings" ? "active" : ""}`}
-              onClick={() => {
-                setSettingsOpen(!settingsOpen);
-                setDepartmentOpen(false);
-              }}
-            >
-              <span className="nav-icon">⚙</span>
-              Settings
-              <span style={{ marginLeft: "auto", fontSize: "12px" }}>
-                {settingsOpen ? "▲" : "▼"}
-              </span>
-            </button>
-
-            {settingsOpen && (
-              <div className="dropdown">
-                <div className="dropdown-item" onClick={() => { navigate("/settings_profile"); closeAll(); }}>
-                  Profile
-                </div>
-                <div className="dropdown-item" onClick={() => { navigate("/user_log"); closeAll(); }}>
-                  Activity Log
-                </div>
-                <div className="dropdown-item" onClick={() => { navigate("/academic-settings"); closeAll(); }}>
-                  Academic Period Settings
-                </div>
-                <div className="dropdown-item" onClick={() => { navigate("/user-management"); closeAll(); }}>
-                  User Management
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* LOG OUT */}
-          <button
-            className="nav-item nav-logout"
-            onClick={() => { navigate("/"); closeAll(); }}
-          >
-            <span className="nav-icon">🚪</span>
-            Log Out
-          </button>
-
-        </nav>
-      </div>
-
-      {/* ── TOPBAR ── */}
-      <div className="topbar">
-        <button className="hamburger" onClick={() => setMenuOpen(!menuOpen)}>
-          ☰
-        </button>
-      </div>
-
-      {/* ── MAIN CONTENT ── */}
-      <div className="container">
-
-        <div className="header-row">
-          <h1>Student Violators</h1>
-          <button className="download-btn">Download Report ⬇</button>
-        </div>
-
-        {/* CARDS */}
-        <div className="cards">
-          <div className="card">
-            <p>Active Cases</p>
-            <div className="card-bottom">
-              <h2>20</h2>
-              <span className="card-icon" style={{ color: "#e53935" }}>⊙</span>
+              {errorMessage}
             </div>
-          </div>
+          )}
 
-          <div className="card">
-            <p>Resolve Cases</p>
-            <div className="card-bottom">
-              <h2>20</h2>
-              <span className="card-icon" style={{ color: "#43a047" }}>✔</span>
-            </div>
-          </div>
-
-          <div className="card">
-            <p>Violation Type Accounts</p>
-            <div className="card-bottom">
-              <h2>6 Types</h2>
-              <span className="card-icon" style={{ color: "#888" }}>≡</span>
-            </div>
-          </div>
-
-          <div className="card">
-            <p>Student Monitored</p>
-            <div className="card-bottom">
-              <h2>{students.length}</h2>
-              <span className="card-icon" style={{ color: "#555" }}>👥</span>
-            </div>
-          </div>
-        </div>
-
-        {/* SEARCH */}
-        <input
-          type="text"
-          placeholder="Search student..."
-          className="search-bar"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-
-        {/* VIOLATION FILTERS */}
-        <div className="violation-filters">
-          <button
-            className={`filter-btn ${selectedViolation === 1 ? "active-filter" : ""}`}
-            onClick={() => setSelectedViolation(1)}
-          >
-            1st Violation
-          </button>
-          <button
-            className={`filter-btn ${selectedViolation === 2 ? "active-filter" : ""}`}
-            onClick={() => setSelectedViolation(2)}
-          >
-            2nd Violation
-          </button>
-          <button
-            className={`filter-btn ${selectedViolation === 3 ? "active-filter" : ""}`}
-            onClick={() => setSelectedViolation(3)}
-          >
-            3rd Violation
-          </button>
-          <button
-            className={`filter-btn ${selectedViolation === 4 ? "active-filter" : ""}`}
-            onClick={() => setSelectedViolation(4)}
-          >
-            4th Violation
-          </button>
-          <button
-            className={`filter-btn ${selectedViolation === null ? "active-filter" : ""}`}
-            onClick={() => setSelectedViolation(null)}
-          >
-            All
-          </button>
-        </div>
-
-        {/* TABLE */}
-        <table>
-          <thead>
-            <tr>
-              <th>ID</th>
-              <th>Name</th>
-              <th>Program/YR/Section</th>
-              <th>Date</th>
-              <th>Status</th>
-              <th>Violation Attempts ⓘ</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filteredStudents.map((s, i) => (
-              <tr
-                key={i}
-                className="clickable-row"
-                onClick={() => navigate("/profile", { state: s })}
+          {/* Form */}
+          <form onSubmit={handleLoginSubmit} style={{ width: "100%" }} noValidate>
+            {/* Email Field */}
+            <div style={{ marginBottom: "8px" }}>
+              <label
+                htmlFor="login-email"
+                style={{
+                  display: "block",
+                  fontSize: "0.95rem",
+                  fontWeight: 500,
+                  color: COLORS.text,
+                  marginBottom: "6px",
+                }}
               >
-                <td>{s.id}</td>
-                <td><strong>{s.name}</strong></td>
-                <td>{s.section}</td>
-                <td>{s.date}</td>
-                <td>{s.status}</td>
-                <td>
-                  <div className="attempts">
-                    {s.attempts.map((c, j) => (
-                      <span key={j} className={`circle ${c}`}></span>
-                    ))}
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+                Email
+              </label>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  background: "rgba(255,255,255,0.55)",
+                  border: emailActive
+                    ? `1.5px solid ${COLORS.accent}`
+                    : "1.5px solid rgba(200,200,200,0.7)",
+                  borderRadius: "8px",
+                  padding: "0 14px",
+                  boxShadow: emailActive ? `0 0 0 3px ${COLORS.accentFocusRing}` : "none",
+                  transition: "all 0.2s ease",
+                }}
+              >
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="#555"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  style={{ flexShrink: 0, marginRight: "10px" }}
+                  aria-hidden="true"
+                >
+                  <rect x="2" y="4" width="20" height="16" rx="2" />
+                  <polyline points="2,4 12,13 22,4" />
+                </svg>
+                <input
+                  id="login-email"
+                  type="email"
+                  className="login-email-input"
+                  style={{
+                    flex: 1,
+                    border: "none",
+                    background: "transparent",
+                    padding: "12px 0",
+                    fontSize: "0.95rem",
+                    color: COLORS.text,
+                    fontFamily: "'Inter', sans-serif",
+                    minWidth: 0,
+                  }}
+                  placeholder="you@example.com"
+                  value={email}
+                  onChange={(e: ChangeEvent<HTMLInputElement>) => setEmail(e.target.value)}
+                  onFocus={() => setEmailActive(true)}
+                  onBlur={() => setEmailActive(false)}
+                  required
+                  autoComplete="email"
+                />
+              </div>
+            </div>
 
+            {/* Password Field */}
+            <div style={{ marginBottom: "8px", marginTop: "20px" }}>
+              <label
+                htmlFor="login-password"
+                style={{
+                  display: "block",
+                  fontSize: "0.95rem",
+                  fontWeight: 500,
+                  color: COLORS.text,
+                  marginBottom: "6px",
+                }}
+              >
+                Password
+              </label>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  background: "rgba(255,255,255,0.55)",
+                  border: passwordActive
+                    ? `1.5px solid ${COLORS.accent}`
+                    : "1.5px solid rgba(200,200,200,0.7)",
+                  borderRadius: "8px",
+                  padding: "0 14px",
+                  boxShadow: passwordActive ? `0 0 0 3px ${COLORS.accentFocusRing}` : "none",
+                  transition: "all 0.2s ease",
+                }}
+              >
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="#555"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  style={{ flexShrink: 0, marginRight: "10px" }}
+                  aria-hidden="true"
+                >
+                  <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                </svg>
+                <input
+                  id="login-password"
+                  type={showPassword ? "text" : "password"}
+                  className="login-password-input"
+                  style={{
+                    flex: 1,
+                    border: "none",
+                    background: "transparent",
+                    padding: "12px 0",
+                    fontSize: "0.95rem",
+                    color: COLORS.text,
+                    fontFamily: "'Inter', sans-serif",
+                    minWidth: 0,
+                  }}
+                  placeholder="Enter your password"
+                  value={password}
+                  onChange={(e: ChangeEvent<HTMLInputElement>) => setPassword(e.target.value)}
+                  onFocus={() => setPasswordActive(true)}
+                  onBlur={() => setPasswordActive(false)}
+                  required
+                  autoComplete="current-password"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  aria-pressed={showPassword}
+                  style={{
+                    background: "none",
+                    border: "none",
+                    cursor: "pointer",
+                    padding: "4px",
+                    display: "flex",
+                    alignItems: "center",
+                    color: "#888",
+                    flexShrink: 0,
+                  }}
+                >
+                  {showPassword ? (
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+                      <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+                      <line x1="1" y1="1" x2="23" y2="23" />
+                    </svg>
+                  ) : (
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                      <circle cx="12" cy="12" r="3" />
+                    </svg>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Forgot Password */}
+            <div style={{ textAlign: "center", margin: "10px 0 26px" }}>
+              <a
+                href="#"
+                style={{
+                  color: "black",
+                  fontSize: "0.80rem",
+                  textDecoration: "none",
+                  fontWeight: 500,
+                  fontFamily: "'Inter', sans-serif",
+                }}
+                onMouseEnter={(e) => (e.currentTarget.style.textDecoration = "underline")}
+                onMouseLeave={(e) => (e.currentTarget.style.textDecoration = "none")}
+              >
+                Forgot password?
+              </a>
+            </div>
+
+            {/* LOG IN Button */}
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              style={{
+                width: "100%",
+                backgroundColor: isSubmitting ? COLORS.accentDark : COLORS.accent,
+                color: "#ffffff",
+                padding: "14px",
+                border: "none",
+                borderRadius: "8px",
+                fontFamily: "'Poppins', sans-serif",
+                fontSize: "1rem",
+                fontWeight: 600,
+                letterSpacing: "0.04em",
+                cursor: isSubmitting ? "not-allowed" : "pointer",
+                opacity: isSubmitting ? 0.85 : 1,
+                transition: "background-color 0.2s ease, opacity 0.2s ease",
+              }}
+              onMouseEnter={(e) => {
+                if (!isSubmitting) e.currentTarget.style.backgroundColor = COLORS.accentDark;
+              }}
+              onMouseLeave={(e) => {
+                if (!isSubmitting) e.currentTarget.style.backgroundColor = COLORS.accent;
+              }}
+            >
+              {isSubmitting ? "Logging in…" : "Log in"}
+            </button>
+          </form>
+        </div>
       </div>
-    </div>
+    </>
   );
-}
+};
 
-export default App;
+export default LoginForm;
