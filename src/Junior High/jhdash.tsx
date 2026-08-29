@@ -138,6 +138,8 @@ body{ background:#f2f5f2; font-family:'IBM Plex Sans',sans-serif; }
 }
 .q-tab:hover{ background:var(--green-light); border-color:#2d6a2d; color:var(--green-dark); }
 .q-tab.active{ background:#2d6a2d; color:#fff; border-color:#2d6a2d; }
+.q-tab.all-tab{ border-style:dashed; }
+.q-tab.all-tab.active{ border-style:solid; }
 
 /* GRADE CARDS */
 .grade-grid{ display:flex; gap:0; margin-bottom:24px; border-radius:var(--radius-md); overflow:hidden; border:1px solid #bbb; }
@@ -147,7 +149,8 @@ body{ background:#f2f5f2; font-family:'IBM Plex Sans',sans-serif; }
 .grade-card h3{ font-size:22px; font-weight:600; }
 
 /* CHARTS */
-.dept-charts{ display:grid; grid-template-columns:1fr 1fr; gap:20px; margin-bottom:24px; }
+.dept-charts{ display:grid; grid-template-columns:1fr 1fr; gap:20px; margin-bottom:24px; transition:grid-template-columns 0.2s ease; }
+.dept-charts.single{ grid-template-columns:1fr; }
 @media(max-width:768px){ .dept-charts{ grid-template-columns:1fr; } }
 .chart-box{
   display:flex; flex-direction:column; height:260px; min-height:260px;
@@ -294,7 +297,7 @@ function Sidebar() {
 export default function JuniorHighDashboard() {
   const navigate = useNavigate();
   const [year, setYear]                   = useState("2025-2026");
-  const [activeQuarter, setActiveQuarter] = useState(QUARTERS[0]);
+  const [activeQuarter, setActiveQuarter] = useState("All");
   const [yearOpen, setYearOpen]           = useState(false);
   const [students, setStudents] = useState<StudentRecord[]>([]);
   const [gradeCounts, setGradeCounts]     = useState<Record<string, number>>(
@@ -303,6 +306,8 @@ export default function JuniorHighDashboard() {
   const [loadingGrades, setLoadingGrades] = useState(true);
   const [loadingStudents, setLoadingStudents] = useState(true);
   const yearRef = useRef<HTMLDivElement>(null);
+
+  const isAllSelected = activeQuarter === "All";
 
   const weeklyData  = mockWeekly();
   const barData     = mockBar();
@@ -392,6 +397,9 @@ export default function JuniorHighDashboard() {
 
             {/* Quarter tabs */}
             <div className="quarter-tabs">
+              <button type="button" className={`q-tab all-tab ${isAllSelected?"active":""}`} onClick={()=>setActiveQuarter("All")}>
+                All
+              </button>
               {QUARTERS.map(q => (
                 <button key={q} type="button" className={`q-tab ${q===activeQuarter?"active":""}`} onClick={()=>setActiveQuarter(q)}>
                   {q}
@@ -410,34 +418,36 @@ export default function JuniorHighDashboard() {
             </div>
 
             {/* Charts */}
-            <div className="dept-charts">
-              {/* Area chart */}
-              <div className="chart-box">
-                <span className="chart-title">Weekly Violations</span>
-                <div className="chart-inner">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart data={weeklyData} margin={{ top:5, right:10, left:-25, bottom:0 }}>
-                      <defs>
-                        <linearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%"  stopColor={AREA_COLOR} stopOpacity={0.55} />
-                          <stop offset="95%" stopColor={AREA_COLOR} stopOpacity={0.05} />
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#eef2f5" />
-                      <XAxis dataKey="day" tick={{ fontSize:11 }} />
-                      <YAxis tick={{ fontSize:11 }} />
-                      <Tooltip contentStyle={{ fontSize:"12px", borderRadius:"6px" }} />
-                      <Area type="monotone" dataKey="violations" stroke={AREA_COLOR} strokeWidth={2} fill="url(#areaGrad)" />
-                    </AreaChart>
-                  </ResponsiveContainer>
+            <div className={`dept-charts ${isAllSelected ? "" : "single"}`}>
+              {/* Area chart - hidden when a specific quarter is selected */}
+              {isAllSelected && (
+                <div className="chart-box">
+                  <span className="chart-title">Weekly Violations</span>
+                  <div className="chart-inner">
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
+                      <AreaChart data={weeklyData} margin={{ top:5, right:10, left:-25, bottom:0 }}>
+                        <defs>
+                          <linearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="5%"  stopColor={AREA_COLOR} stopOpacity={0.55} />
+                            <stop offset="95%" stopColor={AREA_COLOR} stopOpacity={0.05} />
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#eef2f5" />
+                        <XAxis dataKey="day" tick={{ fontSize:11 }} />
+                        <YAxis tick={{ fontSize:11 }} />
+                        <Tooltip contentStyle={{ fontSize:"12px", borderRadius:"6px" }} />
+                        <Area type="monotone" dataKey="violations" stroke={AREA_COLOR} strokeWidth={2} fill="url(#areaGrad)" />
+                      </AreaChart>
+                    </ResponsiveContainer>
+                  </div>
                 </div>
-              </div>
+              )}
 
-              {/* Bar chart */}
+              {/* Bar chart - stays visible and expands to full width when a quarter is selected */}
               <div className="chart-box">
-                <span className="chart-title">Summary</span>
+                <span className="chart-title">Violation Types</span>
                 <div className="chart-inner">
-                  <ResponsiveContainer width="100%" height="100%">
+                  <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
                     <BarChart data={barData} margin={{ top:5, right:10, left:-25, bottom:0 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#eef2f5" vertical={false} />
                       <XAxis dataKey="label" tick={{ fontSize:11 }} />
