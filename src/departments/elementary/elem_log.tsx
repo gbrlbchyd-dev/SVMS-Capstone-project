@@ -1,0 +1,12 @@
+import ActivityLogWorkspace from "../../workspaces/ActivityLogWorkspace";
+
+export default function ElemLog() {
+  return (
+    <ActivityLogWorkspace
+      moduleName="Elementary - Activity Log"
+      accent="#86efac"
+      sidebarVariant="elementary"
+      departmentLabel="Elementary"
+    />
+  );
+}

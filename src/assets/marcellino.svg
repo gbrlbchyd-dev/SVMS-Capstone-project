@@ -1,0 +1,409 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500" width="100%" height="100%">
+  <defs>
+    <!-- Rosette Green Gradient -->
+    <radialGradient id="rosetteGrad" cx="35%" cy="30%" r="75%">
+      <stop offset="0%" stop-color="#237b38"/>
+      <stop offset="55%" stop-color="#14532d"/>
+      <stop offset="90%" stop-color="#0a321a"/>
+      <stop offset="100%" stop-color="#061e0f"/>
+    </radialGradient>
+
+    <!-- Rosette Bevel/Rim Gradient -->
+    <linearGradient id="rimGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#4ade80" stop-opacity="0.5"/>
+      <stop offset="50%" stop-color="#16a34a" stop-opacity="0.1"/>
+      <stop offset="100%" stop-color="#052e16" stop-opacity="0.8"/>
+    </linearGradient>
+
+    <!-- Laurel Gradients -->
+    <linearGradient id="laurelGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#22c55e"/>
+      <stop offset="45%" stop-color="#16a34a"/>
+      <stop offset="100%" stop-color="#14532d"/>
+    </linearGradient>
+    <linearGradient id="laurelGradLight" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4ade80"/>
+      <stop offset="60%" stop-color="#22c55e"/>
+      <stop offset="100%" stop-color="#15803d"/>
+    </linearGradient>
+
+    <!-- Gold Gradients for Torch -->
+    <linearGradient id="goldCup" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#d97706"/>
+      <stop offset="25%" stop-color="#f59e0b"/>
+      <stop offset="50%" stop-color="#fef08a"/>
+      <stop offset="75%" stop-color="#fbbf24"/>
+      <stop offset="100%" stop-color="#b45309"/>
+    </linearGradient>
+    <linearGradient id="goldStem" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#b45309"/>
+      <stop offset="40%" stop-color="#f59e0b"/>
+      <stop offset="70%" stop-color="#fbbf24"/>
+      <stop offset="100%" stop-color="#92400e"/>
+    </linearGradient>
+
+    <!-- Flame Gradients -->
+    <linearGradient id="flameOuter" x1="0%" y1="100%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#dc2626"/>
+      <stop offset="40%" stop-color="#ea580c"/>
+      <stop offset="80%" stop-color="#f97316"/>
+      <stop offset="100%" stop-color="#ef4444"/>
+    </linearGradient>
+    <linearGradient id="flameInner" x1="0%" y1="100%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#f97316"/>
+      <stop offset="35%" stop-color="#facc15"/>
+      <stop offset="75%" stop-color="#fef08a"/>
+      <stop offset="100%" stop-color="#ffffff"/>
+    </linearGradient>
+
+    <!-- Hand Flesh Gradients -->
+    <linearGradient id="skinLeft" x1="0%" y1="30%" x2="100%" y2="70%">
+      <stop offset="0%" stop-color="#fbcfe8"/>
+      <stop offset="20%" stop-color="#fde68a"/>
+      <stop offset="60%" stop-color="#fed7aa"/>
+      <stop offset="100%" stop-color="#fdba74"/>
+    </linearGradient>
+    <linearGradient id="skinRight" x1="100%" y1="30%" x2="0%" y2="70%">
+      <stop offset="0%" stop-color="#fbcfe8"/>
+      <stop offset="20%" stop-color="#fde68a"/>
+      <stop offset="60%" stop-color="#fed7aa"/>
+      <stop offset="100%" stop-color="#fb923c"/>
+    </linearGradient>
+
+    <!-- Ribbon Silver/Parchment Gradient -->
+    <linearGradient id="ribbonGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="40%" stop-color="#f8fafc"/>
+      <stop offset="80%" stop-color="#e2e8f0"/>
+      <stop offset="100%" stop-color="#cbd5e1"/>
+    </linearGradient>
+    <linearGradient id="ribbonFold" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#94a3b8"/>
+      <stop offset="100%" stop-color="#64748b"/>
+    </linearGradient>
+
+    <!-- Arc Paths for Arched Typography -->
+    <!-- Upper Clockwise Arc for "MARCELINO FULE MEMORIAL COLLEGE" -->
+    <path id="upperTextArc" d="M 68,250 A 182,182 0 1,1 432,250" fill="none"/>
+    <!-- Lower Arc for "ALAMINOS, LAGUNA" (reading left-to-right along bottom) -->
+    <path id="lowerTextArc" d="M 68,250 A 182,182 0 0,0 432,250" fill="none"/>
+  </defs>
+
+  <!-- 1. OUTER SCALLOPED ROSETTE SEAL -->
+  <g id="outer-seal">
+    <!-- Drop Shadow Background Ring -->
+    <path d="M 466.37 192.02 A 64 64 0 0 1 466.37 307.98 A 64 64 0 0 1 408.39 408.39 A 64 64 0 0 1 307.98 466.37 A 64 64 0 0 1 192.02 466.37 A 64 64 0 0 1 91.61 408.39 A 64 64 0 0 1 33.63 307.98 A 64 64 0 0 1 33.63 192.02 A 64 64 0 0 1 91.61 91.61 A 64 64 0 0 1 192.02 33.63 A 64 64 0 0 1 307.98 33.63 A 64 64 0 0 1 408.39 91.61 A 64 64 0 0 1 466.37 192.02 Z" fill="#041a0b" transform="translate(0, 4)" opacity="0.45"/>
+    <!-- Main Rosette Fill -->
+    <path d="M 466.37 192.02 A 64 64 0 0 1 466.37 307.98 A 64 64 0 0 1 408.39 408.39 A 64 64 0 0 1 307.98 466.37 A 64 64 0 0 1 192.02 466.37 A 64 64 0 0 1 91.61 408.39 A 64 64 0 0 1 33.63 307.98 A 64 64 0 0 1 33.63 192.02 A 64 64 0 0 1 91.61 91.61 A 64 64 0 0 1 192.02 33.63 A 64 64 0 0 1 307.98 33.63 A 64 64 0 0 1 408.39 91.61 A 64 64 0 0 1 466.37 192.02 Z" fill="url(#rosetteGrad)" stroke="#092617" stroke-width="4.5"/>
+    <!-- Inner Rosette Highlight Rim -->
+    <path d="M 466.37 192.02 A 64 64 0 0 1 466.37 307.98 A 64 64 0 0 1 408.39 408.39 A 64 64 0 0 1 307.98 466.37 A 64 64 0 0 1 192.02 466.37 A 64 64 0 0 1 91.61 408.39 A 64 64 0 0 1 33.63 307.98 A 64 64 0 0 1 33.63 192.02 A 64 64 0 0 1 91.61 91.61 A 64 64 0 0 1 192.02 33.63 A 64 64 0 0 1 307.98 33.63 A 64 64 0 0 1 408.39 91.61 A 64 64 0 0 1 466.37 192.02 Z" fill="none" stroke="url(#rimGrad)" stroke-width="2.5" opacity="0.8"/>
+  </g>
+
+  <!-- 2. ANNULAR WHITE BAND FOR LETTERING -->
+  <g id="lettering-band">
+    <!-- Outer concentric ring -->
+    <circle cx="250" cy="250" r="207" fill="#ffffff" stroke="#092617" stroke-width="3"/>
+    <!-- Inner concentric circle boundary -->
+    <circle cx="250" cy="250" r="154" fill="#ffffff" stroke="#092617" stroke-width="3"/>
+  </g>
+
+  <!-- 3. CIRCULAR TYPOGRAPHY & EMBLEMATIC STARS -->
+  <g id="typography" font-family="'Cinzel', 'Times New Roman', 'Georgia', serif" font-weight="900">
+    <!-- Top Arched Text: MARCELINO FULE MEMORIAL COLLEGE -->
+    <text font-size="20.5" fill="#092617" letter-spacing="2.2" text-anchor="middle">
+      <textPath href="#upperTextArc" startOffset="50%">
+        MARCELINO FULE MEMORIAL COLLEGE
+      </textPath>
+    </text>
+
+    <!-- Decorative Stars at Ring Flanks -->
+    <!-- Left Star (near 7:45 o'clock) -->
+    <g transform="translate(112, 332) scale(0.95)">
+      <polygon points="0,-10 3,-3 10,-3 4,2 6,9 0,5 -6,9 -4,2 -10,-3 -3,-3" fill="none" stroke="#092617" stroke-width="1.8"/>
+    </g>
+    <!-- Right Star (near 4:15 o'clock) -->
+    <g transform="translate(388, 332) scale(0.95)">
+      <polygon points="0,-10 3,-3 10,-3 4,2 6,9 0,5 -6,9 -4,2 -10,-3 -3,-3" fill="none" stroke="#092617" stroke-width="1.8"/>
+    </g>
+
+    <!-- Bottom Arched Text: ALAMINOS, LAGUNA -->
+    <text font-size="21.5" fill="#092617" letter-spacing="4" text-anchor="middle">
+      <textPath href="#lowerTextArc" startOffset="50%">
+        ALAMINOS, LAGUNA
+      </textPath>
+    </text>
+  </g>
+
+  <!-- 4. INNER CENTRAL DISC -->
+  <g id="inner-disc">
+    <!-- Crisp White Field -->
+    <circle cx="250" cy="250" r="152" fill="#ffffff"/>
+  </g>
+
+  <!-- 5. LAUREL WREATH (HONOR, EXCELLENCE & RESTORATIVE DISCIPLINE) -->
+  <g id="laurel-wreath">
+    <g>
+    <path d="M 232,382 C 185,372 136,335 125,268 C 117,215 138,162 165,138" fill="none" stroke="#14532d" stroke-width="3" stroke-linecap="round"/>
+    <path d="M 232,382 C 185,372 136,335 125,268 C 117,215 138,162 165,138" fill="none" stroke="#86efac" stroke-width="1" stroke-linecap="round" opacity="0.6"/>
+  
+      <!-- Leaf pair 0 -->
+      <path d="M 185.2,359.8 Q 176.9,354.5 165.9,358.0 Q 176.1,363.6 185.2,359.8 Z" fill="url(#laurelGrad)" stroke="#0e3a24" stroke-width="0.8"/>
+      <path d="M 185.2,359.8 Q 183.7,351.2 174.5,346.1 Q 177.2,356.2 185.2,359.8 Z" fill="url(#laurelGradLight)" stroke="#0e3a24" stroke-width="0.8"/>
+    
+
+      <!-- Leaf pair 1 -->
+      <path d="M 162.5,343.5 Q 154.8,335.7 142.0,336.9 Q 151.7,345.4 162.5,343.5 Z" fill="url(#laurelGrad)" stroke="#0e3a24" stroke-width="0.8"/>
+      <path d="M 162.5,343.5 Q 163.0,333.8 154.3,326.0 Q 154.7,337.7 162.5,343.5 Z" fill="url(#laurelGradLight)" stroke="#0e3a24" stroke-width="0.8"/>
+    
+
+      <!-- Leaf pair 2 -->
+      <path d="M 143.8,322.6 Q 137.6,312.5 123.7,310.8 Q 131.9,322.1 143.8,322.6 Z" fill="url(#laurelGrad)" stroke="#0e3a24" stroke-width="0.8"/>
+      <path d="M 143.8,322.6 Q 146.6,312.4 139.2,302.1 Q 136.9,314.6 143.8,322.6 Z" fill="url(#laurelGradLight)" stroke="#0e3a24" stroke-width="0.8"/>
+    
+
+      <!-- Leaf pair 3 -->
+      <path d="M 130.1,298.0 Q 125.9,286.2 112.0,281.2 Q 118.0,294.7 130.1,298.0 Z" fill="url(#laurelGrad)" stroke="#0e3a24" stroke-width="0.8"/>
+      <path d="M 130.1,298.0 Q 135.3,288.2 130.1,275.8 Q 124.8,288.2 130.1,298.0 Z" fill="url(#laurelGradLight)" stroke="#0e3a24" stroke-width="0.8"/>
+    
+
+      <!-- Leaf pair 4 -->
+      <path d="M 122.0,270.9 Q 120.5,258.1 107.6,250.0 Q 110.6,264.9 122.0,270.9 Z" fill="url(#laurelGrad)" stroke="#0e3a24" stroke-width="0.8"/>
+      <path d="M 122.0,270.9 Q 129.4,262.2 126.9,248.7 Q 118.9,259.8 122.0,270.9 Z" fill="url(#laurelGradLight)" stroke="#0e3a24" stroke-width="0.8"/>
+    
+
+      <!-- Leaf pair 5 -->
+      <path d="M 119.9,242.6 Q 121.3,229.8 110.5,219.1 Q 110.1,234.2 119.9,242.6 Z" fill="url(#laurelGrad)" stroke="#0e3a24" stroke-width="0.8"/>
+      <path d="M 119.9,242.6 Q 129.1,235.7 129.6,221.9 Q 119.3,231.1 119.9,242.6 Z" fill="url(#laurelGradLight)" stroke="#0e3a24" stroke-width="0.8"/>
+    
+
+      <!-- Leaf pair 6 -->
+      <path d="M 124.1,214.3 Q 128.1,202.4 120.1,190.0 Q 116.6,204.4 124.1,214.3 Z" fill="url(#laurelGrad)" stroke="#0e3a24" stroke-width="0.8"/>
+      <path d="M 124.1,214.3 Q 134.3,209.7 137.7,196.8 Q 126.0,203.3 124.1,214.3 Z" fill="url(#laurelGradLight)" stroke="#0e3a24" stroke-width="0.8"/>
+    
+
+      <!-- Leaf pair 7 -->
+      <path d="M 134.4,187.6 Q 140.5,177.4 135.7,164.3 Q 129.4,176.8 134.4,187.6 Z" fill="url(#laurelGrad)" stroke="#0e3a24" stroke-width="0.8"/>
+      <path d="M 134.4,187.6 Q 144.8,185.4 150.5,174.1 Q 138.4,177.8 134.4,187.6 Z" fill="url(#laurelGradLight)" stroke="#0e3a24" stroke-width="0.8"/>
+    
+
+      <!-- Leaf pair 8 -->
+      <path d="M 150.3,163.6 Q 157.9,155.7 156.1,142.9 Q 148.0,152.9 150.3,163.6 Z" fill="url(#laurelGrad)" stroke="#0e3a24" stroke-width="0.8"/>
+      <path d="M 150.3,163.6 Q 160.1,163.8 167.5,154.7 Q 155.9,155.6 150.3,163.6 Z" fill="url(#laurelGradLight)" stroke="#0e3a24" stroke-width="0.8"/>
+    
+
+      <!-- Leaf pair 9 -->
+      <path d="M 171.1,143.6 Q 179.3,138.1 180.3,126.5 Q 171.2,133.7 171.1,143.6 Z" fill="url(#laurelGrad)" stroke="#0e3a24" stroke-width="0.8"/>
+      <path d="M 171.1,143.6 Q 179.7,145.6 188.0,139.1 Q 177.6,137.6 171.1,143.6 Z" fill="url(#laurelGradLight)" stroke="#0e3a24" stroke-width="0.8"/>
+    </g>
+    <g transform="translate(500, 0) scale(-1, 1)">
+    <path d="M 232,382 C 185,372 136,335 125,268 C 117,215 138,162 165,138" fill="none" stroke="#14532d" stroke-width="3" stroke-linecap="round"/>
+    <path d="M 232,382 C 185,372 136,335 125,268 C 117,215 138,162 165,138" fill="none" stroke="#86efac" stroke-width="1" stroke-linecap="round" opacity="0.6"/>
+  
+      <!-- Leaf pair 0 -->
+      <path d="M 185.2,359.8 Q 176.9,354.5 165.9,358.0 Q 176.1,363.6 185.2,359.8 Z" fill="url(#laurelGrad)" stroke="#0e3a24" stroke-width="0.8"/>
+      <path d="M 185.2,359.8 Q 183.7,351.2 174.5,346.1 Q 177.2,356.2 185.2,359.8 Z" fill="url(#laurelGradLight)" stroke="#0e3a24" stroke-width="0.8"/>
+    
+
+      <!-- Leaf pair 1 -->
+      <path d="M 162.5,343.5 Q 154.8,335.7 142.0,336.9 Q 151.7,345.4 162.5,343.5 Z" fill="url(#laurelGrad)" stroke="#0e3a24" stroke-width="0.8"/>
+      <path d="M 162.5,343.5 Q 163.0,333.8 154.3,326.0 Q 154.7,337.7 162.5,343.5 Z" fill="url(#laurelGradLight)" stroke="#0e3a24" stroke-width="0.8"/>
+    
+
+      <!-- Leaf pair 2 -->
+      <path d="M 143.8,322.6 Q 137.6,312.5 123.7,310.8 Q 131.9,322.1 143.8,322.6 Z" fill="url(#laurelGrad)" stroke="#0e3a24" stroke-width="0.8"/>
+      <path d="M 143.8,322.6 Q 146.6,312.4 139.2,302.1 Q 136.9,314.6 143.8,322.6 Z" fill="url(#laurelGradLight)" stroke="#0e3a24" stroke-width="0.8"/>
+    
+
+      <!-- Leaf pair 3 -->
+      <path d="M 130.1,298.0 Q 125.9,286.2 112.0,281.2 Q 118.0,294.7 130.1,298.0 Z" fill="url(#laurelGrad)" stroke="#0e3a24" stroke-width="0.8"/>
+      <path d="M 130.1,298.0 Q 135.3,288.2 130.1,275.8 Q 124.8,288.2 130.1,298.0 Z" fill="url(#laurelGradLight)" stroke="#0e3a24" stroke-width="0.8"/>
+    
+
+      <!-- Leaf pair 4 -->
+      <path d="M 122.0,270.9 Q 120.5,258.1 107.6,250.0 Q 110.6,264.9 122.0,270.9 Z" fill="url(#laurelGrad)" stroke="#0e3a24" stroke-width="0.8"/>
+      <path d="M 122.0,270.9 Q 129.4,262.2 126.9,248.7 Q 118.9,259.8 122.0,270.9 Z" fill="url(#laurelGradLight)" stroke="#0e3a24" stroke-width="0.8"/>
+    
+
+      <!-- Leaf pair 5 -->
+      <path d="M 119.9,242.6 Q 121.3,229.8 110.5,219.1 Q 110.1,234.2 119.9,242.6 Z" fill="url(#laurelGrad)" stroke="#0e3a24" stroke-width="0.8"/>
+      <path d="M 119.9,242.6 Q 129.1,235.7 129.6,221.9 Q 119.3,231.1 119.9,242.6 Z" fill="url(#laurelGradLight)" stroke="#0e3a24" stroke-width="0.8"/>
+    
+
+      <!-- Leaf pair 6 -->
+      <path d="M 124.1,214.3 Q 128.1,202.4 120.1,190.0 Q 116.6,204.4 124.1,214.3 Z" fill="url(#laurelGrad)" stroke="#0e3a24" stroke-width="0.8"/>
+      <path d="M 124.1,214.3 Q 134.3,209.7 137.7,196.8 Q 126.0,203.3 124.1,214.3 Z" fill="url(#laurelGradLight)" stroke="#0e3a24" stroke-width="0.8"/>
+    
+
+      <!-- Leaf pair 7 -->
+      <path d="M 134.4,187.6 Q 140.5,177.4 135.7,164.3 Q 129.4,176.8 134.4,187.6 Z" fill="url(#laurelGrad)" stroke="#0e3a24" stroke-width="0.8"/>
+      <path d="M 134.4,187.6 Q 144.8,185.4 150.5,174.1 Q 138.4,177.8 134.4,187.6 Z" fill="url(#laurelGradLight)" stroke="#0e3a24" stroke-width="0.8"/>
+    
+
+      <!-- Leaf pair 8 -->
+      <path d="M 150.3,163.6 Q 157.9,155.7 156.1,142.9 Q 148.0,152.9 150.3,163.6 Z" fill="url(#laurelGrad)" stroke="#0e3a24" stroke-width="0.8"/>
+      <path d="M 150.3,163.6 Q 160.1,163.8 167.5,154.7 Q 155.9,155.6 150.3,163.6 Z" fill="url(#laurelGradLight)" stroke="#0e3a24" stroke-width="0.8"/>
+    
+
+      <!-- Leaf pair 9 -->
+      <path d="M 171.1,143.6 Q 179.3,138.1 180.3,126.5 Q 171.2,133.7 171.1,143.6 Z" fill="url(#laurelGrad)" stroke="#0e3a24" stroke-width="0.8"/>
+      <path d="M 171.1,143.6 Q 179.7,145.6 188.0,139.1 Q 177.6,137.6 171.1,143.6 Z" fill="url(#laurelGradLight)" stroke="#0e3a24" stroke-width="0.8"/>
+    </g>
+    <!-- Bottom laurel cross tie -->
+    <path d="M 235,380 Q 250,387 265,380 Q 250,373 235,380 Z" fill="#14532d" stroke="#0e3a24" stroke-width="1.2"/>
+    <circle cx="250" cy="380" r="4" fill="#fbbf24" stroke="#92400e" stroke-width="1"/>
+  </g>
+
+  <!-- 6. THE TORCH OF GUIDANCE & WISDOM -->
+  <g id="torch-of-knowledge">
+    <!-- A. TORCH FLAME -->
+    <!-- Outer Flame Tongues (Crimson/Orange) -->
+    <path d="M 250,96 
+             C 264,120 286,134 282,165 
+             C 278,186 268,198 250,202 
+             C 232,198 222,186 218,165 
+             C 214,134 236,120 250,96 Z"
+          fill="url(#flameOuter)" stroke="#b91c1c" stroke-width="1"/>
+    
+    <!-- Left Secondary Flame Lobe -->
+    <path d="M 248,112 
+             C 230,132 216,155 224,175 
+             C 228,184 236,192 245,195 
+             C 235,180 234,160 248,112 Z" 
+          fill="#ea580c"/>
+
+    <!-- Right Secondary Flame Lobe -->
+    <path d="M 252,108 
+             C 268,128 280,150 274,172 
+             C 270,182 262,190 254,194 
+             C 264,178 266,156 252,108 Z" 
+          fill="#f97316"/>
+
+    <!-- Inner Core Flame (Brilliant Gold/Yellow Core) -->
+    <path d="M 250,126 
+             C 260,146 270,162 265,182 
+             C 260,195 240,195 235,182 
+             C 230,162 240,146 250,126 Z" 
+          fill="url(#flameInner)"/>
+
+    <!-- Incandescent White Flame Tip -->
+    <path d="M 250,148 C 255,162 258,172 254,184 C 252,188 248,188 246,184 C 242,172 245,162 250,148 Z" fill="#ffffff" opacity="0.9"/>
+
+    <!-- B. TORCH CHALICE / BOWL -->
+    <!-- Chalice Rim Upper Lip -->
+    <ellipse cx="250" cy="198" rx="28" ry="5.5" fill="url(#goldCup)" stroke="#92400e" stroke-width="1.5"/>
+    <!-- Chalice Upper Rim Highlight -->
+    <ellipse cx="250" cy="197" rx="25" ry="3.5" fill="#fef08a" opacity="0.6"/>
+
+    <!-- Chalice Body (Fluted Classical Cup) -->
+    <path d="M 223,198 
+             C 225,214 234,226 244,228 
+             L 244,236 
+             L 256,236 
+             L 256,228 
+             C 266,226 275,214 277,198 Z" 
+          fill="url(#goldCup)" stroke="#92400e" stroke-width="1.5"/>
+    
+    <!-- Chalice Ribbing Lines -->
+    <path d="M 235,200 Q 237,215 245,226" fill="none" stroke="#b45309" stroke-width="1.2"/>
+    <path d="M 265,200 Q 263,215 255,226" fill="none" stroke="#b45309" stroke-width="1.2"/>
+    <line x1="250" y1="200" x2="250" y2="227" stroke="#fef08a" stroke-width="1.5" opacity="0.8"/>
+
+    <!-- Chalice Stem & Pedestal Base -->
+    <rect x="244" y="228" width="12" height="10" fill="url(#goldStem)" stroke="#92400e" stroke-width="1.2"/>
+    <ellipse cx="250" cy="238" rx="14" ry="3" fill="url(#goldCup)" stroke="#92400e" stroke-width="1.2"/>
+    <!-- Lower Handle passing beneath hands -->
+    <path d="M 246,238 L 246,285 L 254,285 L 254,238 Z" fill="url(#goldStem)" stroke="#92400e" stroke-width="1"/>
+  </g>
+
+  <!-- 7. THE CLASPED HANDS (MUTUAL TRUST, GUIDANCE & RESTORATIVE CARE) -->
+  <g id="clasped-hands">
+    <!-- Left Forearm (Arm sleeve & wrist) -->
+    <path d="M 160,219 L 160,258 L 205,258 L 222,252 L 226,242 L 205,224 L 160,219 Z" 
+          fill="url(#skinLeft)" stroke="#9a3412" stroke-width="1.4"/>
+    
+    <!-- Left Cuff / Edge -->
+    <path d="M 160,218 L 160,259" stroke="#7c2d12" stroke-width="3" stroke-linecap="round"/>
+
+    <!-- Right Forearm (Arm sleeve & wrist) -->
+    <path d="M 340,220 L 340,258 L 295,258 L 278,252 L 274,242 L 295,224 L 340,220 Z" 
+          fill="url(#skinRight)" stroke="#9a3412" stroke-width="1.4"/>
+    
+    <!-- Right Cuff / Edge -->
+    <path d="M 340,219 L 340,259" stroke="#7c2d12" stroke-width="3" stroke-linecap="round"/>
+
+    <!-- Clasped Hand Interaction -->
+    <!-- Right Hand Clasping over Left Hand -->
+    <path d="M 276,242 
+             C 272,234 260,226 242,226 
+             C 230,226 226,232 227,242 
+             C 228,252 236,268 252,274 
+             C 264,272 274,260 276,242 Z" 
+          fill="#fed7aa" stroke="#9a3412" stroke-width="1.3"/>
+
+    <!-- Right Hand Thumb Resting Across Back of Left Hand -->
+    <path d="M 252,228 
+             C 244,230 236,236 230,244 
+             C 228,248 230,252 235,252 
+             C 242,252 248,244 256,238 Z" 
+          fill="#ffedd5" stroke="#9a3412" stroke-width="1.2"/>
+
+    <!-- Interlocking Left Hand Fingers Underneath and Wrapping Around -->
+    <!-- Finger 1 (Index) -->
+    <path d="M 230,254 C 235,262 246,266 254,264 C 256,260 252,256 245,254 Z" fill="#fdba74" stroke="#9a3412" stroke-width="1.1"/>
+    <!-- Finger 2 (Middle) -->
+    <path d="M 226,258 C 232,267 242,271 250,269 C 252,265 248,260 241,258 Z" fill="#fdba74" stroke="#9a3412" stroke-width="1.1"/>
+    <!-- Finger 3 (Ring) -->
+    <path d="M 222,263 C 228,272 238,276 246,274 C 248,270 244,265 237,263 Z" fill="#fdba74" stroke="#9a3412" stroke-width="1.1"/>
+    <!-- Finger 4 (Little) -->
+    <path d="M 218,267 C 224,275 232,279 240,277 C 242,273 238,269 232,267 Z" fill="#fdba74" stroke="#9a3412" stroke-width="1.1"/>
+
+    <!-- Right Hand Wrapping Fingers (Visible knuckles on right) -->
+    <!-- Knuckle 1 -->
+    <path d="M 264,242 C 272,246 278,254 274,262 C 270,266 264,264 260,258 Z" fill="#fed7aa" stroke="#9a3412" stroke-width="1.1"/>
+    <!-- Knuckle 2 -->
+    <path d="M 258,248 C 266,252 270,260 266,267 C 262,270 256,268 252,262 Z" fill="#fed7aa" stroke="#9a3412" stroke-width="1.1"/>
+    <!-- Knuckle 3 -->
+    <path d="M 250,256 C 256,260 260,268 256,273 C 252,276 248,272 246,266 Z" fill="#fed7aa" stroke="#9a3412" stroke-width="1.1"/>
+
+    <!-- Crease and Contour Accent Lines -->
+    <path d="M 242,234 Q 248,238 255,236" fill="none" stroke="#c2410c" stroke-width="1" opacity="0.6"/>
+    <path d="M 238,246 Q 244,250 252,246" fill="none" stroke="#c2410c" stroke-width="1" opacity="0.6"/>
+    <path d="M 266,236 Q 272,244 268,252" fill="none" stroke="#c2410c" stroke-width="1" opacity="0.6"/>
+  </g>
+
+  <!-- 8. FOUNDING HERITAGE SCROLL RIBBON ("AHS 1946") -->
+  <g id="ribbon-banner">
+    <!-- Ribbon Left Tail Fold / Backing -->
+    <polygon points="166,310 186,300 186,322 166,332 174,321" fill="url(#ribbonFold)" stroke="#475569" stroke-width="1"/>
+    <!-- Ribbon Right Tail Fold / Backing -->
+    <polygon points="334,310 314,300 314,322 334,332 326,321" fill="url(#ribbonFold)" stroke="#475569" stroke-width="1"/>
+
+    <!-- Shadow Fold Clefts -->
+    <polygon points="186,300 198,306 186,322" fill="#334155"/>
+    <polygon points="314,300 302,306 314,322" fill="#334155"/>
+
+    <!-- Main Front Ribbon Banner -->
+    <path d="M 186,306 
+             C 216,318 284,318 314,306 
+             L 314,328 
+             C 284,340 216,340 186,328 Z" 
+          fill="url(#ribbonGrad)" stroke="#475569" stroke-width="1.4"/>
+
+    <!-- Banner Top & Bottom Subtle Highlights -->
+    <path d="M 188,308 C 218,320 282,320 312,308" fill="none" stroke="#ffffff" stroke-width="1.2"/>
+    <path d="M 188,327 C 218,339 282,339 312,327" fill="none" stroke="#94a3b8" stroke-width="0.8"/>
+
+    <!-- Ribbon Inscription: "AHS 1946" -->
+    <!-- (Alaminos High School 1946 - MFMC's Founding Inscription) -->
+    <text x="250" y="325" 
+          font-family="'Cinzel', 'Times New Roman', 'Georgia', serif" 
+          font-size="14.5" 
+          font-weight="900" 
+          fill="#092617" 
+          letter-spacing="2.8" 
+          text-anchor="middle">
+      AHS 1946
+    </text>
+  </g>
+</svg>

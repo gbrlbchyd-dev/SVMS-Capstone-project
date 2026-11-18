@@ -1,0 +1,197 @@
+Project SVMS {
+  database_type: 'SQLite'
+  Note: 'Schema model for dbdiagram.io. Row data is in svms.sql.'
+}
+
+Table academic_settings {
+  setting_key text [pk]
+  setting_value text [not null]
+  updated_at text [default: `CURRENT_TIMESTAMP`]
+}
+
+Table activity_logs {
+  log_id integer [pk, increment]
+  admin_id integer
+  sub_admin_id integer
+  action text [not null]
+  affected_record text
+  details text
+  created_at text [default: `CURRENT_TIMESTAMP`]
+  archived_at text
+
+  Indexes {
+    (admin_id) [name: 'idx_activity_logs_admin_id']
+    (sub_admin_id) [name: 'idx_activity_logs_sub_admin_id']
+  }
+}
+
+Table admin {
+  id integer [pk, increment]
+  employee_id text [not null, unique]
+  username text [not null, unique]
+  email text [not null, unique]
+  password text [not null]
+  full_name text
+  role text
+  contact text
+  address text
+  profile text
+  department text
+  created_at text
+  last_login text
+  two_factor_enabled integer [default: 0]
+  last_logout text
+}
+
+Table assigned_officers {
+  officer_id integer [pk, increment]
+  student_id integer [not null, unique]
+  officer_name text [not null]
+  department text
+  date_assigned text
+}
+
+Table complaint_victims {
+  victim_id integer [pk, increment]
+  complaint_id integer [not null]
+  student_id integer [not null]
+}
+
+Table complaint_victim_details {
+  victim_detail_id integer [pk, increment]
+  legacy_victim_id integer [unique]
+  complaint_id integer [not null]
+  student_id integer
+  full_name text [not null]
+  student_number text
+  gender text
+  department text
+  year_level text
+  section text
+  contact_number text
+}
+
+Table complaint_witnesses {
+  witness_id integer [pk, increment]
+  complaint_id integer [not null]
+  student_id integer
+  witness_role text [not null]
+  witness_name text
+  contact_info text
+}
+
+Table complaints {
+  complaint_id integer [pk, increment]
+  student_id integer
+  assigned_officer_student_id integer
+  complainant_name text [not null]
+  complainant_gender text
+  complainant_student_number text
+  relationship text
+  complainant_role text [not null]
+  complainant_contact text
+  complainant_email text
+  complainant_year_level text
+  complainant_section text
+  complainant_department text
+  is_affected_person integer [default: 1]
+  violation_type text [not null]
+  complaint_details text [not null]
+  date_of_incident text [not null]
+  incident_time text
+  incident_location text
+  additional_remarks text
+  encoded_by text
+  date_filed text [default: `CURRENT_TIMESTAMP`]
+}
+
+Table investigations {
+  investigation_id integer [pk, increment]
+  complaint_id integer [not null]
+  student_id integer
+  email text
+  personinvolved_name text
+  personinvolved_role text
+  personinvolved_contact text
+  summary_respondent text
+  summary_complainant text
+  summary_evidence_witness text
+  current_status text [default: 'Under Investigation']
+  recommended_action text
+  action_matrix text
+  case_note text
+  date_filed text [default: `CURRENT_TIMESTAMP`]
+  date_resolved text
+}
+
+Table students {
+  student_id integer [pk, increment]
+  student_number text [unique]
+  full_name text [not null]
+  gender text
+  department text
+  year_level text
+  section text
+  created_at text [default: `CURRENT_TIMESTAMP`]
+  contactNo text
+}
+
+Table sub_admin {
+  id integer [pk, increment]
+  employee_id text [not null, unique]
+  username text [not null, unique]
+  email text [not null, unique]
+  password text [not null]
+  position text
+  department text
+  full_name text
+  contact text
+  address text
+  profile text
+  verified_by text
+  date_verified text
+  last_login text
+  two_factor_enabled integer [default: 0]
+  last_logout text
+}
+
+Table violations {
+  violation_id integer [pk, increment]
+  student_id integer
+  complaint_id integer
+  full_name text
+  student_number text
+  gender text
+  year_level text
+  section text
+  department text
+  contactNo text
+  violation_type text [not null]
+  specific_violation text
+  sanction text
+  status text [default: 'Pending']
+  date_of_incident text
+  date_resolved text
+  created_at text [default: `CURRENT_TIMESTAMP`]
+
+  Indexes {
+    (student_id) [name: 'idx_violations_student_id']
+    (student_number) [name: 'idx_violations_student_number']
+  }
+}
+
+Ref: assigned_officers.student_id - students.student_id [delete: cascade]
+Ref: activity_logs.admin_id > admin.id
+Ref: activity_logs.sub_admin_id > sub_admin.id
+Ref: complaint_victims.complaint_id > complaints.complaint_id [delete: cascade]
+Ref: complaint_victims.student_id > students.student_id [delete: cascade]
+Ref: complaints.assigned_officer_student_id > students.student_id
+Ref: complaint_victim_details.complaint_id > complaints.complaint_id [delete: cascade]
+Ref: complaint_victim_details.student_id > students.student_id
+Ref: complaint_witnesses.complaint_id > complaints.complaint_id
+Ref: complaint_witnesses.student_id > students.student_id
+Ref: complaints.student_id > students.student_id
+Ref: investigations.complaint_id > complaints.complaint_id
+Ref: investigations.student_id > students.student_id
+Ref: violations.complaint_id > complaints.complaint_id
+Ref: violations.student_id > students.student_id

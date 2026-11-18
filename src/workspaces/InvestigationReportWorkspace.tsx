@@ -1,0 +1,1984 @@
+import { useEffect, useMemo, useState } from "react";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import {
+  ArrowLeft,
+  CalendarClock,
+  Check,
+  CheckCircle2,
+  ClipboardCheck,
+  Download,
+  FileCheck2,
+  FileText,
+  Paperclip,
+  Plus,
+  Save,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  UserCheck,
+  Users,
+  X,
+} from "lucide-react";
+import AppHeader from "../components/AppHeader";
+import ReportShellHeader from "../components/ReportShellHeader";
+import UnifiedSelect from "../components/UnifiedSelect";
+import { UnifiedDatePicker, UnifiedTimePicker } from "../components/UnifiedDateTimePicker";
+import { classifyCaseOffense, formatCaseReference } from "../lib/caseSeverity";
+import { logActivity } from "../lib/logActivity";
+import { handleFormalNameInput } from "../lib/nameFormat";
+import { FloatingPopupToast } from "../components/PopupSystem";
+import {
+  REPORT_ROLE_CONFIG,
+  type ReportRole,
+  useReportSubmoduleSwitch,
+} from "../lib/reportNavigation";
+import {
+  exportResolvedCaseSoftCopyPdf,
+  isResolvedCaseStatus,
+  type ResolvedCaseDossier,
+} from "../lib/resolvedCasesPdf";
+
+export interface InvestigationReportWorkspaceProps {
+  role: ReportRole;
+}
+
+type ActionType =
+  | "Written Warning"
+  | "Suspension"
+  | "Probation"
+  | "Community Service"
+  | "Expulsion"
+  | "";
+
+type Venue = "Guidance Office" | "Principal's Office" | "Classroom" | "Library" | "";
+type InvestigationStatus =
+  | "Under Investigation"
+  | "For Hearing"
+  | "Monitoring"
+  | "Resolved"
+  | "Closed"
+  | "Dismissed";
+type SubmitType = "finalized" | "resolved";
+
+interface Hearing {
+  date: string;
+  time: string;
+  venue: Venue;
+}
+
+interface Person {
+  name: string;
+  role: string;
+  contact: string;
+}
+
+interface RespondentInfo {
+  id: string;
+  studentId?: number | null;
+  violationId?: number | null;
+  fullName: string;
+  gender: string;
+  yearLevel: string;
+  section: string;
+  department: string;
+  studentNumber: string;
+  contactNo: string;
+  contactNumber: string;
+}
+
+interface ComplainantInfo {
+  fullName: string;
+  studentNumber: string;
+  gender: string;
+  contactNumber: string;
+  department: string;
+  yearLevel: string;
+  section: string;
+  email: string;
+  relationship: string;
+}
+
+interface VictimInfo {
+  name: string;
+  studentNumber: string;
+  gender: string;
+  department: string;
+  yearLevel: string;
+  section: string;
+  contactNumber: string;
+}
+
+interface WitnessInfo {
+  role: string;
+  studentNumber: string;
+  name: string;
+  contact: string;
+}
+
+interface AssignedOfficerInfo {
+  fullName: string;
+  studentNumber: string;
+  department: string;
+}
+
+interface EvidenceAttachment {
+  id: string;
+  url: string;
+  name: string;
+  mimeType: string;
+}
+
+interface IncidentDetails {
+  dateOfIncident: string;
+  timeOfIncident: string;
+  location: string;
+  natureOfComplaint: string;
+  supportingEvidence: EvidenceAttachment[];
+  additionalRemarks: string;
+}
+
+interface EvidenceFile {
+  id: string;
+  name: string;
+  size: number;
+  type: string;
+  file: File;
+  uploaded?: boolean;
+}
+
+interface ComplaintSummaryData {
+  isSample?: boolean;
+  caseRef: string;
+  dateFiled: string;
+  investigation?: {
+    email?: string;
+    contact_number?: string;
+    personinvolved_name?: string;
+    personinvolved_role?: string;
+    personinvolved_contact?: string;
+    summary_respondent?: string;
+    summary_complainant?: string;
+    summary_evidence_witness?: string;
+    current_status?: InvestigationStatus;
+    recommended_action?: ActionType;
+    action_matrix?: string;
+    case_note?: string;
+  } | null;
+  isComplainantVictim: boolean;
+  complainant: ComplainantInfo;
+  victims: VictimInfo[];
+  witnesses: WitnessInfo[];
+  respondents: RespondentInfo[];
+  assignedOfficer: AssignedOfficerInfo;
+  incident: IncidentDetails;
+}
+
+interface ComplaintApiPerson {
+  student_id?: number | null;
+  violation_id?: number | null;
+  name?: string | null;
+  full_name?: string | null;
+  gender?: string | null;
+  year_level?: string | null;
+  section?: string | null;
+  department?: string | null;
+  student_number?: string | null;
+  email?: string | null;
+  contact_number?: string | null;
+  contactNo?: string | null;
+  witness_role?: string | null;
+  witness_name?: string | null;
+  contact_info?: string | null;
+  role?: string | null;
+}
+
+interface ComplaintApiRecord {
+  complaint_id: number | string;
+  case_reference_no?: string | null;
+  date_filed?: string | null;
+  is_affected_person?: boolean | number | null;
+  complainant_name?: string | null;
+  complainant_student_number?: string | null;
+  complainant_gender?: string | null;
+  complainant_contact?: string | null;
+  complainant_department?: string | null;
+  complainant_year_level?: string | null;
+  complainant_section?: string | null;
+  complainant_email?: string | null;
+  relationship?: string | null;
+  complainant_role?: string | null;
+  assigned_officer_details?: {
+    officer_name?: string | null;
+    student_number?: string | null;
+    department?: string | null;
+  } | null;
+  assigned_officer?: string | null;
+  assigned_officer_student_number?: string | null;
+  assigned_officer_department?: string | null;
+  respondents?: ComplaintApiPerson[] | null;
+  victims?: ComplaintApiPerson[] | null;
+  witnesses?: ComplaintApiPerson[] | null;
+  date_of_incident?: string | null;
+  incident_time?: string | null;
+  incident_location?: string | null;
+  violation_type?: string | null;
+  complaint_details?: string | null;
+  supporting_evidence?: unknown;
+  evidence?: unknown;
+  evidence_image?: unknown;
+  evidence_url?: unknown;
+  evidence_files?: Array<{
+    evidence_id?: number;
+    file_name?: string;
+    mime_type?: string;
+    file_size?: number;
+  }> | null;
+  additional_remarks?: string | null;
+  investigation?: ComplaintSummaryData["investigation"];
+}
+
+interface FormDataState {
+  caseRef: string;
+  currentStatus: InvestigationStatus;
+  hearing1: Hearing;
+  hearing2: Hearing;
+  hasSecondHearing: boolean;
+  respondents: RespondentInfo[];
+  personsNotified: Person[];
+  respondentStatement: string;
+  complainantStatement: string;
+  evidenceSummary: string;
+  evidenceFiles: EvidenceFile[];
+  recommendedAction: ActionType;
+  actionDetails: string;
+  officerRemarks: string;
+  certified: boolean;
+}
+
+const CONTACT_EMAIL_DOMAIN = "@gmail.com";
+const CONTACT_EMAIL_MAX = 15;
+const CONTACT_EMAIL_LOCAL_MAX = CONTACT_EMAIL_MAX - CONTACT_EMAIL_DOMAIN.length;
+const CONTACT_PHONE_LENGTH = 11;
+const RESPONDENT_PHONE_LENGTH = 11;
+
+const MAX_FILE_SIZE = 10 * 1024 * 1024;
+const MAX_FILES = 10;
+const ALLOWED_TYPES = ["image/png", "image/jpeg", "application/pdf", "video/mp4"];
+
+const VENUES: Venue[] = ["", "Guidance Office", "Principal's Office", "Classroom", "Library"];
+const ACTIONS: ActionType[] = [
+  "Written Warning",
+  "Suspension",
+  "Probation",
+  "Community Service",
+  "Expulsion",
+];
+const STATUSES: InvestigationStatus[] = ["Under Investigation", "For Hearing", "Resolved"];
+const PHASES = [
+  "Complaint Summary",
+  "Investigation Findings",
+  "Investigation Status",
+  "Officer Recommendation",
+];
+
+const INITIAL: FormDataState = {
+  caseRef: "",
+  currentStatus: "Under Investigation",
+  hearing1: { date: "", time: "11:11", venue: "" },
+  hearing2: { date: "", time: "11:11", venue: "" },
+  hasSecondHearing: false,
+  respondents: [],
+  personsNotified: [],
+  respondentStatement: "",
+  complainantStatement: "",
+  evidenceSummary: "",
+  evidenceFiles: [],
+  recommendedAction: "",
+  actionDetails: "",
+  officerRemarks: "",
+  certified: false,
+};
+
+const isPhoneMode = (value: string) => /^\d/.test(value);
+
+function sanitizeContact(raw: string): string {
+  const value = raw.replace(/\s/g, "");
+  if (!value) return "";
+  if (isPhoneMode(value)) {
+    let digits = value.replace(/\D/g, "").slice(0, CONTACT_PHONE_LENGTH);
+    if (digits.length >= 1 && digits[0] !== "0") return "";
+    if (digits.length >= 2 && digits[1] !== "9") digits = digits[0];
+    return digits;
+  }
+  const atIndex = value.indexOf("@");
+  const local = (atIndex === -1 ? value : value.slice(0, atIndex))
+    .replace(/[^A-Za-z0-9._-]/g, "")
+    .slice(0, CONTACT_EMAIL_LOCAL_MAX);
+  if (!local) return "";
+  if (atIndex === -1) return local;
+  const typedDomain = value.slice(atIndex).toLowerCase();
+  return local + (CONTACT_EMAIL_DOMAIN.startsWith(typedDomain) ? typedDomain : CONTACT_EMAIL_DOMAIN);
+}
+
+function isValidContact(value: string): boolean {
+  if (isPhoneMode(value)) return new RegExp(`^09\\d{${CONTACT_PHONE_LENGTH - 2}}$`).test(value);
+  return (
+    value.length <= CONTACT_EMAIL_MAX &&
+    new RegExp(`^[A-Za-z0-9._-]{1,${CONTACT_EMAIL_LOCAL_MAX}}${CONTACT_EMAIL_DOMAIN.replace(".", "\\.")}$`).test(
+      value,
+    )
+  );
+}
+
+function completeContact(value: string): string {
+  if (!value || isPhoneMode(value) || isValidContact(value)) return value;
+  const local = value.split("@")[0];
+  return local ? local + CONTACT_EMAIL_DOMAIN : value;
+}
+
+function contactError(value: string): string {
+  if (!value || isValidContact(value)) return "";
+  return isPhoneMode(value)
+    ? `Mobile number must start with 09 and be ${CONTACT_PHONE_LENGTH} digits.`
+    : `Email must end with ${CONTACT_EMAIL_DOMAIN} (max ${CONTACT_EMAIL_MAX} chars).`;
+}
+
+function sanitizeRespondentPhone(raw: string): string {
+  let digits = raw.replace(/\D/g, "").slice(0, RESPONDENT_PHONE_LENGTH);
+  if (digits.length >= 1 && digits[0] !== "0") return "";
+  if (digits.length >= 2 && digits[1] !== "9") digits = digits[0];
+  return digits;
+}
+
+const isValidRespondentPhone = (v: string) => /^09\d{9}$/.test(v);
+const isValidRespondentEmail = (v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
+
+function respondentContactError(r: { contactNo: string; contactNumber: string }) {
+  const email = r.contactNo.trim();
+  const phone = r.contactNumber.trim();
+  return {
+    both: !email && !phone ? "Provide an email address or a contact number." : "",
+    email: email && !isValidRespondentEmail(email) ? "Enter a valid email address." : "",
+    phone:
+      phone && !isValidRespondentPhone(phone)
+        ? `Must start with 09 and be ${RESPONDENT_PHONE_LENGTH} digits.`
+        : "",
+  };
+}
+
+function respondentsContactValid(list: { contactNo: string; contactNumber: string }[]): boolean {
+  return list.every((r) => {
+    const e = respondentContactError(r);
+    return !e.both && !e.email && !e.phone;
+  });
+}
+
+function sanitizeTextarea(raw: string): string {
+  return raw
+    .replace(/\r\n/g, "\n")
+    .replace(/^\s+/, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n");
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function isComplaintApiRecord(value: unknown): value is ComplaintApiRecord {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "complaint_id" in value &&
+    (typeof value.complaint_id === "number" || typeof value.complaint_id === "string")
+  );
+}
+
+function toEvidenceList(raw: unknown): EvidenceAttachment[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) {
+    return raw.flatMap((item, index) => {
+      if (typeof item === "string") {
+        return [{ id: `legacy-${index}`, url: item, name: `Supporting evidence ${index + 1}`, mimeType: "" }];
+      }
+      if (typeof item !== "object" || item === null) return [];
+      const evidence = item as {
+        url?: unknown;
+        file_path?: unknown;
+        path?: unknown;
+        name?: unknown;
+        mime_type?: unknown;
+      };
+      const url = evidence.url ?? evidence.file_path ?? evidence.path;
+      if (typeof url !== "string" || !url) return [];
+      return [
+        {
+          id: `legacy-${index}`,
+          url,
+          name: typeof evidence.name === "string" ? evidence.name : `Supporting evidence ${index + 1}`,
+          mimeType: typeof evidence.mime_type === "string" ? evidence.mime_type : "",
+        },
+      ];
+    });
+  }
+  return typeof raw === "string"
+    ? [{ id: "legacy-0", url: raw, name: "Supporting evidence", mimeType: "" }]
+    : [];
+}
+
+async function fetchComplaintSummary(caseId: string): Promise<ComplaintSummaryData> {
+  const complaintId = Number(caseId);
+  const response = await fetch("/api/complaints", { cache: "no-store" });
+  if (!response.ok) throw new Error("Failed to load complaint details.");
+
+  const complaints: unknown = await response.json();
+  if (!Array.isArray(complaints)) throw new Error("Invalid complaint list response.");
+  const complaint = complaints.find(
+    (item: unknown): item is ComplaintApiRecord =>
+      isComplaintApiRecord(item) && Number(item.complaint_id) === complaintId,
+  );
+  if (!complaint) throw new Error("Complaint not found.");
+
+  const assignedOfficer = complaint.assigned_officer_details;
+  const respondents = (complaint.respondents || []).map((respondent, index) => ({
+    id: String(respondent.student_id || respondent.violation_id || `respondent-${index}`),
+    studentId: respondent.student_id ?? null,
+    violationId: respondent.violation_id ?? null,
+    fullName: respondent.name || respondent.full_name || "",
+    gender: respondent.gender || "",
+    yearLevel: respondent.year_level || "",
+    section: respondent.section || "",
+    department: respondent.department || "",
+    studentNumber: respondent.student_number || "",
+    contactNo: respondent.email || "",
+    contactNumber: sanitizeRespondentPhone(respondent.contact_number || ""),
+  }));
+
+  const savedEvidence = (complaint.evidence_files || []).flatMap((file) =>
+    Number.isInteger(file.evidence_id) && Number(file.evidence_id) > 0
+      ? [
+        {
+          id: String(file.evidence_id),
+          url: `/api/complaint-evidence/${file.evidence_id}`,
+          name: file.file_name || "Supporting evidence",
+          mimeType: file.mime_type || "",
+        },
+      ]
+      : [],
+  );
+
+  const supportingEvidence =
+    savedEvidence.length > 0
+      ? savedEvidence
+      : toEvidenceList(
+        complaint.supporting_evidence ??
+        complaint.evidence ??
+        complaint.evidence_image ??
+        complaint.evidence_url,
+      );
+
+  return {
+    caseRef: formatCaseReference(
+      complaint.complaint_id,
+      complaint.violation_type,
+      complaint.complaint_details,
+      complaint.case_reference_no,
+    ),
+    dateFiled: complaint.date_filed || "",
+    isComplainantVictim: Boolean(complaint.is_affected_person),
+    complainant: {
+      fullName: complaint.complainant_name || "",
+      studentNumber: complaint.complainant_student_number || "",
+      gender: complaint.complainant_gender || "",
+      contactNumber: complaint.complainant_contact || "",
+      department: complaint.complainant_department || "",
+      yearLevel: complaint.complainant_year_level || "",
+      section: complaint.complainant_section || "",
+      email: complaint.complainant_email || "",
+      relationship: complaint.relationship || complaint.complainant_role || "",
+    },
+    victims: (complaint.victims || []).map((victim) => ({
+      name: victim.name || victim.full_name || "",
+      studentNumber: victim.student_number || "",
+      gender: victim.gender || "",
+      department: victim.department || "",
+      yearLevel: victim.year_level || "",
+      section: victim.section || "",
+      contactNumber: victim.contact_number || victim.contactNo || "",
+    })),
+    witnesses: (complaint.witnesses || []).map((witness) => ({
+      role: witness.witness_role || "",
+      studentNumber: witness.student_number || "",
+      name: witness.name || witness.witness_name || "",
+      contact: witness.contact_info || "",
+    })),
+    respondents,
+    assignedOfficer: {
+      fullName: assignedOfficer?.officer_name || complaint.assigned_officer || "",
+      studentNumber:
+        assignedOfficer?.student_number || complaint.assigned_officer_student_number || "",
+      department: assignedOfficer?.department || complaint.assigned_officer_department || "",
+    },
+    incident: {
+      dateOfIncident: complaint.date_of_incident || "",
+      timeOfIncident: complaint.incident_time || "",
+      location: complaint.incident_location || "",
+      natureOfComplaint: complaint.violation_type || "",
+      supportingEvidence,
+      additionalRemarks: complaint.additional_remarks || "",
+    },
+    investigation: complaint.investigation || null,
+  };
+}
+
+function buildSampleComplaintSummary(caseId: string, roleLabel: string): ComplaintSummaryData {
+  const id = Number(caseId) || 1;
+  const filed = new Date(Date.now() - 3 * 86400000).toISOString().slice(0, 10);
+  const dept = roleLabel === "Super Admin" ? "College" : roleLabel;
+  return {
+    isSample: true,
+    caseRef: `CASE${filed.slice(2, 4)}-${id}`,
+    dateFiled: filed,
+    isComplainantVictim: true,
+    complainant: {
+      fullName: "Sample Complainant",
+      studentNumber: String(200000000000 + id).slice(0, 12),
+      gender: "Female",
+      contactNumber: "09123456789",
+      department: dept,
+      yearLevel: "",
+      section: "Section A",
+      email: "sample.complainant@example.com",
+      relationship: "Self",
+    },
+    victims: [],
+    witnesses: [],
+    respondents: [
+      {
+        id: `sample-respondent-${id}-0`,
+        fullName: "Respondent One",
+        gender: "Male",
+        yearLevel: "",
+        section: "Section A",
+        department: dept,
+        studentNumber: "",
+        contactNo: "",
+        contactNumber: "",
+      },
+    ],
+    assignedOfficer: {
+      fullName: "Sample Officer",
+      studentNumber: "",
+      department: dept,
+    },
+    incident: {
+      dateOfIncident: filed,
+      timeOfIncident: "10:30",
+      location: "Main Campus",
+      natureOfComplaint: "Misconduct",
+      supportingEvidence: [],
+      additionalRemarks: "Sample preview shown because no complaint ID matched from the server.",
+    },
+    investigation: null,
+  };
+}
+
+function SummaryGridItem({ label, value }: { label: string; value?: string }) {
+  const clean = value?.trim() || "";
+  return (
+    <div className="rpt-kv-row" style={{ padding: "8px 10px", background: "#f8faf9", borderRadius: 6, border: "1px solid #e7efea" }}>
+      <span className="rpt-kv-label">{label}</span>
+      <span className="rpt-kv-value" style={{ color: clean ? "#0f172a" : "#94a3b8", fontWeight: clean ? 600 : 500 }}>
+        {clean || "Not provided"}
+      </span>
+    </div>
+  );
+}
+
+export default function InvestigationReportWorkspace({ role }: InvestigationReportWorkspaceProps) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { caseId } = useParams<{ caseId: string }>();
+  const config = REPORT_ROLE_CONFIG[role];
+
+  const locationState = (location.state || {}) as {
+    complaintId?: number | string;
+    caseData?: { complaintId?: number | string };
+  };
+  const selectedComplaintId = String(
+    caseId || locationState.complaintId || locationState.caseData?.complaintId || "",
+  );
+
+  const [currentStep, setCurrentStep] = useState(0);
+  const [prevStep, setPrevStep] = useState(0);
+  const [switchDir, setSwitchDir] = useState<"right" | "left">("right");
+  const [formData, setFormData] = useState<FormDataState>(INITIAL);
+  const [summary, setSummary] = useState<ComplaintSummaryData | null>(null);
+  const [summaryLoading, setSummaryLoading] = useState(true);
+  const [uploadError, setUploadError] = useState("");
+  const [alertMessage, setAlertMessage] = useState("");
+  const [toastMessage, setToastMessage] = useState("");
+  const [isSaving, setIsSaving] = useState(false);
+  const [isExportingSoftCopy, setIsExportingSoftCopy] = useState(false);
+  const [isSubmitted, setIsSubmitted] = useState(false);
+  const [submitType, setSubmitType] = useState<SubmitType>("finalized");
+  const isSuperAdmin = !config.fixedDepartment;
+
+  const visiblePhases =
+    formData.currentStatus === "Resolved" ? PHASES.slice(0, 3) : PHASES;
+
+  const subSwitch = useReportSubmoduleSwitch(role, "investigation");
+
+  useEffect(() => {
+    if (!toastMessage) return;
+    const t = window.setTimeout(() => setToastMessage(""), 3000);
+    return () => window.clearTimeout(t);
+  }, [toastMessage]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setSummaryLoading(true);
+    const load = async () => {
+      try {
+        const data = selectedComplaintId
+          ? await fetchComplaintSummary(selectedComplaintId)
+          : buildSampleComplaintSummary("1", config.roleLabel);
+        if (cancelled) return;
+        setSummary(data);
+        setFormData((prev) => ({
+          ...prev,
+          caseRef: data.caseRef,
+          currentStatus: data.investigation?.current_status || prev.currentStatus,
+          respondentStatement: data.investigation?.summary_respondent || prev.respondentStatement,
+          complainantStatement: data.investigation?.summary_complainant || prev.complainantStatement,
+          evidenceSummary: data.investigation?.summary_evidence_witness || prev.evidenceSummary,
+          recommendedAction: data.investigation?.recommended_action || prev.recommendedAction,
+          actionDetails: data.investigation?.action_matrix || prev.actionDetails,
+          officerRemarks: data.investigation?.case_note || prev.officerRemarks,
+          personsNotified: data.investigation
+            ? [
+              {
+                name: data.investigation.personinvolved_name || "",
+                role: data.investigation.personinvolved_role || "",
+                contact: data.investigation.personinvolved_contact || "",
+              },
+            ].filter((p) => p.name || p.role || p.contact)
+            : prev.personsNotified,
+          respondents: data.respondents.map((r, index) => ({
+            ...r,
+            contactNo:
+              index === 0 ? data.investigation?.email || r.contactNo : r.contactNo,
+            contactNumber:
+              index === 0
+                ? sanitizeRespondentPhone(data.investigation?.contact_number || "") || r.contactNumber
+                : r.contactNumber,
+          })),
+        }));
+      } catch (err) {
+        if (!cancelled) {
+          console.warn("Complaint API unavailable, using fallback:", err);
+          const fallback = buildSampleComplaintSummary(selectedComplaintId || "1", config.roleLabel);
+          setSummary(fallback);
+          setFormData((prev) => ({
+            ...prev,
+            caseRef: fallback.caseRef,
+            respondents: fallback.respondents,
+          }));
+        }
+      } finally {
+        if (!cancelled) setSummaryLoading(false);
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedComplaintId, config.roleLabel]);
+
+  useEffect(() => {
+    if (formData.currentStatus === "Resolved" && currentStep > 2) {
+      setCurrentStep(2);
+    }
+  }, [formData.currentStatus, currentStep]);
+
+  const goToStep = (nextStep: number) => {
+    if (nextStep === currentStep) return;
+    if (currentStep === 0 && nextStep > 0 && !respondentsContactValid(formData.respondents)) {
+      setAlertMessage("Each respondent needs at least a valid email address or contact number (09XXXXXXXXX).");
+      return;
+    }
+    setAlertMessage("");
+    setSwitchDir(nextStep >= prevStep ? "right" : "left");
+    setPrevStep(nextStep);
+    setCurrentStep(nextStep);
+  };
+
+  const handleUpdate = (patch: Partial<FormDataState>) =>
+    setFormData((prev) => ({ ...prev, ...patch }));
+
+  const handleUpdateRespondent = (id: string, patch: Partial<RespondentInfo>) =>
+    setFormData((prev) => ({
+      ...prev,
+      respondents: prev.respondents.map((r) => (r.id === id ? { ...r, ...patch } : r)),
+    }));
+
+  const personRows = formData.personsNotified.length
+    ? formData.personsNotified
+    : [{ name: "", role: "", contact: "" }];
+
+  const updatePersonRow = (idx: number, field: keyof Person, value: string) => {
+    const nextVal = field === "contact" ? sanitizeContact(value) : value;
+    const rows = [...personRows];
+    rows[idx] = { ...rows[idx], [field]: nextVal };
+    handleUpdate({ personsNotified: rows });
+  };
+
+  const addEvidenceFiles = (fileList: FileList | null) => {
+    if (!fileList) return;
+    const errors: string[] = [];
+    const accepted: EvidenceFile[] = [];
+    let slotsLeft = MAX_FILES - formData.evidenceFiles.length;
+
+    Array.from(fileList).forEach((file) => {
+      const id = `${file.name}-${file.size}-${file.lastModified}`;
+      if (!ALLOWED_TYPES.includes(file.type)) {
+        errors.push(`"${file.name}" is unsupported (PNG, JPG, PDF, MP4 only).`);
+        return;
+      }
+      if (file.size > MAX_FILE_SIZE) {
+        errors.push(`"${file.name}" exceeds 10 MB.`);
+        return;
+      }
+      if (formData.evidenceFiles.some((f) => f.id === id) || accepted.some((f) => f.id === id)) {
+        return;
+      }
+      if (slotsLeft <= 0) {
+        errors.push(`Maximum of ${MAX_FILES} files allowed.`);
+        return;
+      }
+      accepted.push({ id, name: file.name, size: file.size, type: file.type, file });
+      slotsLeft -= 1;
+    });
+
+    setUploadError(errors.join(" "));
+    if (accepted.length > 0) {
+      handleUpdate({ evidenceFiles: [...formData.evidenceFiles, ...accepted] });
+    }
+  };
+
+  const handleSaveDraft = async (): Promise<boolean> => {
+    if (isSaving) return false;
+    const complaintId = Number(selectedComplaintId);
+    if (!Number.isInteger(complaintId) || complaintId <= 0) {
+      setAlertMessage("Cannot save report because the complaint ID is missing or invalid.");
+      return false;
+    }
+    if (!respondentsContactValid(formData.respondents)) {
+      goToStep(0);
+      setAlertMessage("Each respondent needs at least a valid email address or contact number (09XXXXXXXXX).");
+      return false;
+    }
+
+    const primaryRespondent = formData.respondents[0];
+    const primaryPerson = formData.personsNotified[0];
+    setIsSaving(true);
+    setAlertMessage("");
+
+    try {
+      const response = await fetch("/api/investigations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          complaint_id: complaintId,
+          student_id: primaryRespondent?.studentId || null,
+          email: primaryRespondent?.contactNo || "",
+          contact_number: primaryRespondent?.contactNumber || "",
+          personinvolved_name: primaryPerson?.name || "",
+          personinvolved_role: primaryPerson?.role || "",
+          personinvolved_contact: primaryPerson?.contact || "",
+          summary_respondent: formData.respondentStatement.trim(),
+          summary_complainant: formData.complainantStatement.trim(),
+          summary_evidence_witness: formData.evidenceSummary.trim(),
+          current_status: formData.currentStatus,
+          recommended_action: formData.recommendedAction,
+          action_matrix: formData.actionDetails.trim(),
+          case_note: formData.officerRemarks.trim(),
+          respondents: formData.respondents.map((r) => ({
+            student_id: r.studentId || null,
+            violation_id: r.violationId || null,
+            full_name: r.fullName,
+            student_number: r.studentNumber,
+            email: r.contactNo,
+            contact_number: r.contactNumber,
+          })),
+        }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(result.error || `Failed to save investigation report (${response.status}).`);
+      }
+
+      const newEvidence = formData.evidenceFiles.filter((e) => !e.uploaded);
+      if (newEvidence.length > 0) {
+        const evidenceForm = new FormData();
+        newEvidence.forEach((e) => evidenceForm.append("evidence", e.file));
+        const evRes = await fetch(`/api/complaints/${complaintId}/evidence`, {
+          method: "POST",
+          body: evidenceForm,
+        });
+        const evJson = await evRes.json().catch(() => ({}));
+        if (!evRes.ok) {
+          throw new Error(
+            `Report saved, but evidence upload failed: ${evJson.error || evRes.statusText}`,
+          );
+        }
+        const uploadedIds = new Set(newEvidence.map((e) => e.id));
+        setFormData((curr) => ({
+          ...curr,
+          evidenceFiles: curr.evidenceFiles.map((e) =>
+            uploadedIds.has(e.id) ? { ...e, uploaded: true } : e,
+          ),
+        }));
+      }
+
+      window.dispatchEvent(new CustomEvent("svms_incident_updated"));
+      setToastMessage("Investigation draft saved.");
+      return true;
+    } catch (err) {
+      setAlertMessage(err instanceof Error ? err.message : "Failed to save investigation report.");
+      return false;
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleFinalizeReport = async () => {
+    if (!(await handleSaveDraft())) return;
+    setSubmitType("finalized");
+    setIsSubmitted(true);
+  };
+
+  const handleSaveResolved = async () => {
+    if (!(await handleSaveDraft())) return;
+    setSubmitType("resolved");
+    setIsSubmitted(true);
+  };
+
+  const handleDownloadSavedSoftCopy = async () => {
+    if (!isSuperAdmin || isExportingSoftCopy) return;
+    try {
+      setIsExportingSoftCopy(true);
+      const actor = sessionStorage.getItem("username") || localStorage.getItem("username") || "Super Admin";
+      const parties: ResolvedCaseDossier["parties"] = [];
+      if (summary?.complainant.fullName) {
+        parties.push({
+          roleLabel: "Complainant",
+          name: summary.complainant.fullName,
+          studentNumber: summary.complainant.studentNumber,
+          department: summary.complainant.department,
+          yearSection: [summary.complainant.yearLevel, summary.complainant.section].filter(Boolean).join(" / "),
+          contact: summary.complainant.contactNumber || summary.complainant.email,
+        });
+      }
+      (summary?.victims || []).forEach((v) =>
+        parties.push({
+          roleLabel: "Victim",
+          name: v.name,
+          studentNumber: v.studentNumber,
+          department: v.department,
+          yearSection: [v.yearLevel, v.section].filter(Boolean).join(" / "),
+          contact: v.contactNumber,
+        }),
+      );
+      formData.respondents.forEach((r) =>
+        parties.push({
+          roleLabel: "Respondent",
+          name: r.fullName,
+          studentNumber: r.studentNumber,
+          department: r.department,
+          yearSection: [r.yearLevel, r.section].filter(Boolean).join(" / "),
+          contact: r.contactNumber || r.contactNo,
+        }),
+      );
+      (summary?.witnesses || []).forEach((w) =>
+        parties.push({
+          roleLabel: w.role ? `Witness (${w.role})` : "Witness",
+          name: w.name,
+          studentNumber: w.studentNumber,
+          contact: w.contact,
+        }),
+      );
+      formData.personsNotified.forEach((p) => {
+        if (p.name.trim()) {
+          parties.push({
+            roleLabel: p.role || "Person Notified",
+            name: p.name,
+            contact: p.contact,
+          });
+        }
+      });
+
+      const dossier: ResolvedCaseDossier = {
+        complaintId: Number(selectedComplaintId) || 0,
+        caseRef: formData.caseRef,
+        department:
+          formData.respondents.map((r) => r.department).filter(Boolean).join(", ") ||
+          summary?.complainant.department ||
+          "General",
+        status: formData.currentStatus || "Resolved",
+        dateFiled: summary?.dateFiled || new Date().toISOString(),
+        dateResolved: new Date().toISOString(),
+        incidentDate: summary?.incident.dateOfIncident || "",
+        incidentTime: summary?.incident.timeOfIncident || "",
+        incidentLocation: summary?.incident.location || "",
+        category: summary?.incident.natureOfComplaint || "General Complaint",
+        complaintDetails: summary?.incident.additionalRemarks || formData.complainantStatement,
+        additionalRemarks: summary?.incident.additionalRemarks || "",
+        complainantName: summary?.complainant.fullName || "",
+        complainantStudentNumber: summary?.complainant.studentNumber || "",
+        complainantDepartment: summary?.complainant.department || "",
+        complainantContact: summary?.complainant.contactNumber || summary?.complainant.email || "",
+        respondentSummary: formData.respondents.map((r) => r.fullName).filter(Boolean).join(", ") || "Respondent on file",
+        respondentDetails: formData.respondents
+          .map((r) => [r.fullName, r.yearLevel, r.section].filter(Boolean).join(" • "))
+          .join(" | "),
+        complainantStatement: formData.complainantStatement,
+        respondentStatement: formData.respondentStatement,
+        evidenceSummary: formData.evidenceSummary,
+        recommendedAction: formData.recommendedAction,
+        actionMatrix: formData.actionDetails,
+        caseNote: formData.officerRemarks,
+        assignedOfficer: summary?.assignedOfficer?.fullName || "",
+        encodedBy: actor,
+        parties,
+        evidenceFiles: [
+          ...(summary?.incident.supportingEvidence || []).map((e) => ({
+            name: e.name,
+            mimeType: e.mimeType,
+            url: e.url,
+          })),
+          ...formData.evidenceFiles.map((f) => ({
+            name: f.file.name,
+            mimeType: f.file.type,
+            fileSize: f.file.size,
+            file: f.file,
+          })),
+        ],
+      };
+
+      await exportResolvedCaseSoftCopyPdf(dossier, actor);
+      await logActivity({
+        action: "download",
+        performed_by: actor,
+        affected: formData.caseRef,
+        detail: `Downloaded resolved case soft copy PDF (${dossier.respondentSummary})`,
+      }).catch(() => undefined);
+      setToastMessage(`Soft copy downloaded for ${formData.caseRef}.`);
+    } catch (err) {
+      setAlertMessage(err instanceof Error ? err.message : "Failed to download case soft copy.");
+    } finally {
+      setIsExportingSoftCopy(false);
+    }
+  };
+
+  const completionChecklist = useMemo(() => {
+    const respondentsDone =
+      formData.respondents.length > 0 && respondentsContactValid(formData.respondents);
+    const statementsDone = Boolean(
+      formData.respondentStatement.trim() && formData.complainantStatement.trim(),
+    );
+    const statusDone = Boolean(formData.currentStatus);
+    const recommendationDone =
+      formData.currentStatus === "Resolved" ||
+      Boolean(formData.recommendedAction && formData.certified);
+
+    return [
+      { label: "Respondent contact details", done: respondentsDone, stageIndex: 0 },
+      { label: "Party statement summaries", done: statementsDone, stageIndex: 1 },
+      { label: "Investigation status set", done: statusDone, stageIndex: 2 },
+      {
+        label:
+          formData.currentStatus === "Resolved"
+            ? "Ready to close as Resolved"
+            : "Recommendation & certification",
+        done: recommendationDone,
+        stageIndex: formData.currentStatus === "Resolved" ? 2 : 3,
+      },
+    ];
+  }, [formData]);
+
+const PHASE_SUBTITLES = [
+  "Parties, contacts & case intake",
+  "Statements & evidence summary",
+  "Status, hearings & notifications",
+  "Sanction matrix & final sign-off",
+];
+
+  const investigationStages = useMemo(
+    () =>
+      visiblePhases.map((label, idx) => ({
+        idx,
+        num: idx + 1,
+        label,
+        subtitle: PHASE_SUBTITLES[idx] || "",
+        done: Boolean(completionChecklist[idx]?.done),
+      })),
+    [visiblePhases, completionChecklist],
+  );
+
+  const isReadyToFinalize = formData.recommendedAction !== "" && formData.certified;
+  const headerCaseTheme = formData.caseRef
+    ? classifyCaseOffense(
+      summary?.incident.natureOfComplaint || "",
+      summary?.incident.additionalRemarks || "",
+      formData.caseRef,
+    )
+    : null;
+
+  return (
+    <div className="rpt-shell-root">
+      <AppHeader
+        moduleName={`${config.roleLabel} - Investigation Report`}
+        accent={config.accent}
+      />
+
+      <div className="rpt-lower">
+        <main className="rpt-main">
+          <div className="rpt-container">
+            <ReportShellHeader
+              role={role}
+              activeSection="investigation"
+              switchState={subSwitch}
+              eyebrow="Investigation Dossier"
+              title="Case Report"
+              titleBadge={
+                formData.caseRef && headerCaseTheme ? (
+                  <span
+                    className={`rpt-case-pill rpt-case-pill--${headerCaseTheme.code.toLowerCase()}`}
+                    style={{ fontSize: 13, padding: "4px 11px", borderRadius: 8 }}
+                    title={headerCaseTheme.label}
+                  >
+                    <span className="rpt-case-dot" style={{ width: 7, height: 7 }} />
+                    {formData.caseRef} • {headerCaseTheme.shortLabel}
+                  </span>
+                ) : null
+              }
+              subtitle="Document statements, review attached complaint evidence, update case disposition, and finalize officer recommendations."
+              actions={
+                <Link to={config.routes.investigation} className="rpt-btn rpt-btn-secondary">
+                  <ArrowLeft size={15} aria-hidden="true" />
+                  <span>Back to Queue</span>
+                </Link>
+              }
+            />
+
+            {alertMessage && (
+              <div
+                className="rpt-panel"
+                role="alert"
+                style={{ borderColor: "#fecaca", background: "#fef2f2" }}
+              >
+                <div
+                  className="rpt-panel-body"
+                  style={{ padding: "12px 16px", color: "#b91c1c", fontSize: 13, fontWeight: 600 }}
+                >
+                  {alertMessage}
+                </div>
+              </div>
+            )}
+
+            <div key={`${role}-report`} className={`rpt-grid rpt-switch-stage ${subSwitch.switchDirClass}`}>
+              {/* Primary 70% Investigation Report Wizard */}
+              <section className="rpt-panel" aria-label="Investigation report phases">
+                <div className="rpt-panel-head">
+                  <div className="rpt-panel-title-group">
+                    <FileCheck2 size={16} strokeWidth={1.75} color="#047857" aria-hidden="true" />
+                    <h2 className="rpt-panel-title">Case Investigation Workflow</h2>
+                  </div>
+
+                  <span className="rpt-panel-meta">
+                    Stage {currentStep + 1} of {investigationStages.length}
+                  </span>
+                </div>
+
+                {/* Refactored Multi-Stage Investigation Process Rail */}
+                <div className="cf-stage-rail" aria-label="Investigation workflow stages">
+                  <div className="cf-stage-summary">
+                    <div className="cf-stage-summary-left">
+                      <span className="cf-stage-eyebrow">
+                        Stage {currentStep + 1} of {investigationStages.length}
+                      </span>
+                      <span className="cf-stage-active-desc">
+                        {investigationStages[currentStep]?.label || visiblePhases[0]} —{" "}
+                        {investigationStages[currentStep]?.subtitle || ""}
+                      </span>
+                    </div>
+
+                    <div className="cf-stage-summary-right">
+                      <span className="cf-stage-progress-pill">
+                        {investigationStages.filter((st) => st.done).length}/
+                        {investigationStages.length} Ready
+                      </span>
+                      <div className="cf-stage-progress-bar" aria-hidden="true">
+                        <div
+                          className="cf-stage-progress-fill"
+                          style={{
+                            width: `${((currentStep + 1) / Math.max(1, investigationStages.length)) * 100}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div
+                    className={`cf-stage-grid ${investigationStages.length === 3 ? "is-cols-3" : ""}`}
+                    role="tablist"
+                    aria-label="Investigation workflow phases"
+                  >
+                    {investigationStages.map((st) => {
+                      const isActive = currentStep === st.idx;
+                      const stateLabel = isActive
+                        ? "Active"
+                        : st.done
+                          ? "Complete"
+                          : `Step ${st.num}`;
+                      return (
+                        <button
+                          key={st.label}
+                          type="button"
+                          role="tab"
+                          aria-selected={isActive}
+                          className={`cf-stage-card ${
+                            isActive ? "is-active" : st.done ? "is-done" : ""
+                          }`}
+                          onClick={() => goToStep(st.idx)}
+                        >
+                          <div className="cf-stage-node-row">
+                            <span className="cf-stage-node" aria-hidden="true">
+                              {st.done && !isActive ? (
+                                <Check size={12} strokeWidth={2.75} />
+                              ) : (
+                                st.num
+                              )}
+                            </span>
+                            <span className="cf-stage-line" aria-hidden="true" />
+                            <span className="cf-stage-status">{stateLabel}</span>
+                          </div>
+                          <span className="cf-stage-title">{st.label}</span>
+                          <span className="cf-stage-subtitle">{st.subtitle}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div
+                  key={`report-phase-${currentStep}`}
+                  className={`rpt-panel-body rpt-form-stack ${switchDir === "right" ? "rpt-anim-right" : "rpt-anim-left"}`}
+                >
+                  {summaryLoading || !summary ? (
+                    <div className="rpt-empty-state">Loading complaint dossier details...</div>
+                  ) : currentStep === 0 ? (
+                    <>
+                      {/* Phase 0: Complaint Overview */}
+                      <div className="rpt-form-section">
+                        <div className="rpt-form-section-head">
+                          <h3 className="rpt-form-section-title">
+                            <FileText size={15} color="#047857" aria-hidden="true" />
+                            Complaint Reference &amp; Filing Metadata
+                          </h3>
+                          {summary.isSample && (
+                            <span className="rpt-badge rpt-badge--pending">Sample Preview</span>
+                          )}
+                        </div>
+                        <div className="rpt-form-section-body">
+                          <div className="rpt-form-grid-3">
+                            <div className="rpt-kv-row" style={{ padding: "8px 10px", background: "#f8faf9", borderRadius: 6, border: "1px solid #e7efea" }}>
+                              <span className="rpt-kv-label">Case Reference</span>
+                              {(() => {
+                                const theme = classifyCaseOffense(
+                                  summary.incident.natureOfComplaint,
+                                  summary.incident.additionalRemarks,
+                                  summary.caseRef,
+                                );
+                                return (
+                                  <span
+                                    className={`rpt-case-pill rpt-case-pill--${theme.code.toLowerCase()}`}
+                                    style={{ width: "fit-content" }}
+                                    title={theme.label}
+                                  >
+                                    <span className="rpt-case-dot" />
+                                    {summary.caseRef} • {theme.shortLabel}
+                                  </span>
+                                );
+                              })()}
+                            </div>
+                            <SummaryGridItem label="Date Filed" value={summary.dateFiled} />
+                            <SummaryGridItem label="Nature of Complaint" value={summary.incident.natureOfComplaint} />
+                            <SummaryGridItem label="Incident Date" value={summary.incident.dateOfIncident} />
+                            <SummaryGridItem label="Incident Time" value={summary.incident.timeOfIncident} />
+                            <SummaryGridItem label="Incident Location" value={summary.incident.location} />
+                          </div>
+
+                          <div className="rpt-form-grid-3">
+                            <SummaryGridItem label="Complainant" value={summary.complainant.fullName} />
+                            <SummaryGridItem label="Department / Level" value={`${summary.complainant.department || "—"} ${summary.complainant.yearLevel ? `• ${summary.complainant.yearLevel}` : ""}`} />
+                            <SummaryGridItem label="Complainant Contact" value={summary.complainant.contactNumber} />
+                          </div>
+
+                          {summary.incident.supportingEvidence.length > 0 && (
+                            <div>
+                              <span className="rpt-label" style={{ marginBottom: 6 }}>
+                                Attached Complaint Evidence ({summary.incident.supportingEvidence.length})
+                              </span>
+                              <div className="rpt-file-list">
+                                {summary.incident.supportingEvidence.map((ev) => (
+                                  <a
+                                    key={ev.id}
+                                    href={ev.url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="rpt-file-item"
+                                    style={{ textDecoration: "none", color: "#047857", fontWeight: 600 }}
+                                  >
+                                    <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                                      <Paperclip size={14} />
+                                      {ev.name}
+                                    </span>
+                                    <span style={{ fontSize: 12 }}>View Attachment</span>
+                                  </a>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Respondent Verification & Missing Contacts */}
+                      <div className="rpt-form-section">
+                        <div className="rpt-form-section-head">
+                          <h3 className="rpt-form-section-title">
+                            <Users size={15} color="#047857" aria-hidden="true" />
+                            Respondent Verification &amp; Contact Information
+                          </h3>
+                        </div>
+                        <div className="rpt-form-section-body">
+                          {formData.respondents.map((r) => {
+                            const err = respondentContactError(r);
+                            return (
+                              <div key={r.id} className="rpt-repeater-card">
+                                <div className="rpt-form-grid-3">
+                                  <SummaryGridItem label="Respondent Name" value={r.fullName} />
+                                  <SummaryGridItem
+                                    label="Level & Section"
+                                    value={[r.yearLevel, r.section].filter(Boolean).join(" / ")}
+                                  />
+                                  <SummaryGridItem label="Department" value={r.department} />
+                                </div>
+
+                                <div className="rpt-form-grid-3">
+                                  <div className="rpt-field">
+                                    <label className="rpt-label">
+                                      Student Number <span className="rpt-req">*</span>
+                                    </label>
+                                    <input
+                                      className="rpt-input"
+                                      inputMode="numeric"
+                                      maxLength={12}
+                                      placeholder="e.g. 202400123456"
+                                      value={r.studentNumber}
+                                      onChange={(e) =>
+                                        handleUpdateRespondent(r.id, {
+                                          studentNumber: e.target.value.replace(/\D/g, "").slice(0, 12),
+                                        })
+                                      }
+                                    />
+                                  </div>
+                                  <div className="rpt-field">
+                                    <label className="rpt-label">Email Address</label>
+                                    <input
+                                      className="rpt-input"
+                                      type="email"
+                                      placeholder="student@example.com"
+                                      value={r.contactNo}
+                                      onChange={(e) =>
+                                        handleUpdateRespondent(r.id, { contactNo: e.target.value.trim() })
+                                      }
+                                    />
+                                    {err.email && <span className="rpt-field-error">{err.email}</span>}
+                                  </div>
+                                  <div className="rpt-field">
+                                    <label className="rpt-label">Mobile Contact</label>
+                                    <input
+                                      className="rpt-input"
+                                      inputMode="numeric"
+                                      maxLength={RESPONDENT_PHONE_LENGTH}
+                                      placeholder="09XXXXXXXXX"
+                                      value={r.contactNumber}
+                                      onChange={(e) =>
+                                        handleUpdateRespondent(r.id, {
+                                          contactNumber: sanitizeRespondentPhone(e.target.value),
+                                        })
+                                      }
+                                    />
+                                    {err.phone && <span className="rpt-field-error">{err.phone}</span>}
+                                  </div>
+                                </div>
+                                {err.both && <span className="rpt-field-error">{err.both}</span>}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Persons Notified */}
+                      <div className="rpt-form-section">
+                        <div className="rpt-form-section-head">
+                          <h3 className="rpt-form-section-title">
+                            <UserCheck size={15} color="#047857" aria-hidden="true" />
+                            Persons Involved / Notified
+                          </h3>
+                          <button
+                            type="button"
+                            className="rpt-btn rpt-btn-secondary rpt-btn-sm"
+                            onClick={() =>
+                              handleUpdate({
+                                personsNotified: [
+                                  ...personRows,
+                                  { name: "", role: "", contact: "" },
+                                ],
+                              })
+                            }
+                          >
+                            <Plus size={14} aria-hidden="true" />
+                            Add Person
+                          </button>
+                        </div>
+                        <div className="rpt-form-section-body">
+                          {personRows.map((row, idx) => {
+                            const err = contactError(row.contact);
+                            return (
+                              <div key={idx} className="rpt-form-grid-3" style={{ alignItems: "end" }}>
+                                <div className="rpt-field">
+                                  <label className="rpt-label">Name</label>
+                                  <input
+                                    className="rpt-input"
+                                    placeholder="Full name"
+                                    value={row.name}
+                                    onChange={(e) =>
+                                      handleFormalNameInput(e.target, (name) =>
+                                        updatePersonRow(idx, "name", name),
+                                      )
+                                    }
+                                  />
+                                </div>
+                                <div className="rpt-field">
+                                  <label className="rpt-label">Role</label>
+                                  <input
+                                    className="rpt-input"
+                                    placeholder="Parent / Adviser / Witness"
+                                    value={row.role}
+                                    onChange={(e) => updatePersonRow(idx, "role", e.target.value)}
+                                  />
+                                </div>
+                                <div className="rpt-field">
+                                  <label className="rpt-label">Contact (09... or @gmail.com)</label>
+                                  <div style={{ display: "flex", gap: 6 }}>
+                                    <input
+                                      className="rpt-input"
+                                      maxLength={CONTACT_EMAIL_MAX}
+                                      placeholder="09XXXXXXXXX or name@gmail.com"
+                                      value={row.contact}
+                                      onChange={(e) => updatePersonRow(idx, "contact", e.target.value)}
+                                      onBlur={() =>
+                                        updatePersonRow(idx, "contact", completeContact(row.contact))
+                                      }
+                                    />
+                                    <button
+                                      type="button"
+                                      className="rpt-btn rpt-btn-ghost rpt-btn-sm"
+                                      aria-label="Remove notified person"
+                                      onClick={() =>
+                                        handleUpdate({
+                                          personsNotified: personRows.filter((_, i) => i !== idx),
+                                        })
+                                      }
+                                    >
+                                      <X size={14} color="#be123c" />
+                                    </button>
+                                  </div>
+                                  {err && <span className="rpt-field-error">{err}</span>}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </>
+                  ) : currentStep === 1 ? (
+                    /* Phase 1: Investigation Findings */
+                    <div className="rpt-form-section">
+                      <div className="rpt-form-section-head">
+                        <h3 className="rpt-form-section-title">
+                          <FileText size={15} color="#047857" aria-hidden="true" />
+                          Statements &amp; Supporting Evidence
+                        </h3>
+                      </div>
+                      <div className="rpt-form-section-body">
+                        <div className="rpt-field">
+                          <label className="rpt-label">
+                            Summary of Respondent&apos;s Statement <span className="rpt-req">*</span>
+                          </label>
+                          <textarea
+                            className="rpt-textarea"
+                            placeholder="Summarize admissions, defense, or denials..."
+                            value={formData.respondentStatement}
+                            onChange={(e) =>
+                              handleUpdate({ respondentStatement: sanitizeTextarea(e.target.value) })
+                            }
+                          />
+                        </div>
+
+                        <div className="rpt-field">
+                          <label className="rpt-label">
+                            Summary of Complainant&apos;s Statement <span className="rpt-req">*</span>
+                          </label>
+                          <textarea
+                            className="rpt-textarea"
+                            placeholder="Summarize complainant grievance and supporting accounts..."
+                            value={formData.complainantStatement}
+                            onChange={(e) =>
+                              handleUpdate({ complainantStatement: sanitizeTextarea(e.target.value) })
+                            }
+                          />
+                        </div>
+
+                        <div className="rpt-field">
+                          <label className="rpt-label">
+                            Upload Investigation Evidence ({formData.evidenceFiles.length}/{MAX_FILES})
+                          </label>
+                          <label
+                            className="rpt-dropzone"
+                            onDragOver={(e) => e.preventDefault()}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              addEvidenceFiles(e.dataTransfer.files);
+                            }}
+                          >
+                            <input
+                              type="file"
+                              hidden
+                              multiple
+                              accept=".png,.jpg,.jpeg,.pdf,.mp4"
+                              onChange={(e) => {
+                                addEvidenceFiles(e.target.files);
+                                e.target.value = "";
+                              }}
+                            />
+                            <Upload size={20} color="#047857" />
+                            <strong style={{ fontSize: 13 }}>Click to upload or drag &amp; drop</strong>
+                            <span style={{ fontSize: 12, color: "#64748b" }}>
+                              PNG, JPG, PDF, MP4 — max 10 MB per file
+                            </span>
+                          </label>
+                          {uploadError && <span className="rpt-field-error">{uploadError}</span>}
+                        </div>
+
+                        {formData.evidenceFiles.length > 0 && (
+                          <div className="rpt-file-list">
+                            {formData.evidenceFiles.map((file) => (
+                              <div key={file.id} className="rpt-file-item">
+                                <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                                  <Paperclip size={14} color="#047857" />
+                                  <strong>{file.name}</strong>
+                                  <span style={{ color: "#64748b", fontSize: 12 }}>
+                                    ({formatBytes(file.size)})
+                                  </span>
+                                </span>
+                                <button
+                                  type="button"
+                                  className="rpt-btn rpt-btn-ghost rpt-btn-sm"
+                                  onClick={() =>
+                                    handleUpdate({
+                                      evidenceFiles: formData.evidenceFiles.filter(
+                                        (f) => f.id !== file.id,
+                                      ),
+                                    })
+                                  }
+                                >
+                                  <Trash2 size={14} color="#be123c" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="rpt-field">
+                          <label className="rpt-label">Summary of Evidence &amp; Witness Accounts</label>
+                          <textarea
+                            className="rpt-textarea"
+                            placeholder="Document CCTV reviews, physical artifacts, and corroborating witness details..."
+                            value={formData.evidenceSummary}
+                            onChange={(e) =>
+                              handleUpdate({ evidenceSummary: sanitizeTextarea(e.target.value) })
+                            }
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  ) : currentStep === 2 ? (
+                    /* Phase 2: Investigation Status & Hearings */
+                    <div className="rpt-form-section">
+                      <div className="rpt-form-section-head">
+                        <h3 className="rpt-form-section-title">
+                          <CalendarClock size={15} color="#047857" aria-hidden="true" />
+                          Investigation Status &amp; Hearing Schedule
+                        </h3>
+                      </div>
+                      <div className="rpt-form-section-body">
+                        <div className="rpt-form-grid">
+                          <div className="rpt-field">
+                            <label className="rpt-label">
+                              Current Case Status <span className="rpt-req">*</span>
+                            </label>
+                            <UnifiedSelect
+                              className="rpt-select"
+                              value={formData.currentStatus}
+                              onChange={(e) =>
+                                handleUpdate({
+                                  currentStatus: e.target.value as InvestigationStatus,
+                                })
+                              }
+                            >
+                              {STATUSES.map((s) => (
+                                <option key={s} value={s}>
+                                  {s}
+                                </option>
+                              ))}
+                            </UnifiedSelect>
+                          </div>
+                        </div>
+
+                        {formData.currentStatus === "For Hearing" && (
+                          <div className="rpt-repeater-card">
+                            <div className="rpt-repeater-head">
+                              <span className="rpt-repeater-title">1st Hearing Schedule</span>
+                              {!formData.hasSecondHearing && (
+                                <button
+                                  type="button"
+                                  className="rpt-btn rpt-btn-secondary rpt-btn-sm"
+                                  onClick={() => handleUpdate({ hasSecondHearing: true })}
+                                >
+                                  <Plus size={14} /> Add 2nd Hearing
+                                </button>
+                              )}
+                            </div>
+                            <div className="rpt-form-grid-3">
+                              <div className="rpt-field">
+                                <label className="rpt-label">Date *</label>
+                                <UnifiedDatePicker
+                                  value={formData.hearing1.date}
+                                  onChange={(e) =>
+                                    handleUpdate({
+                                      hearing1: { ...formData.hearing1, date: e.target.value },
+                                    })
+                                  }
+                                />
+                              </div>
+                              <div className="rpt-field">
+                                <label className="rpt-label">Time *</label>
+                                <UnifiedTimePicker
+                                  value={formData.hearing1.time}
+                                  onChange={(e) =>
+                                    handleUpdate({
+                                      hearing1: { ...formData.hearing1, time: e.target.value },
+                                    })
+                                  }
+                                />
+                              </div>
+                              <div className="rpt-field">
+                                <label className="rpt-label">Venue *</label>
+                                <UnifiedSelect
+                                  className="rpt-select"
+                                  value={formData.hearing1.venue}
+                                  onChange={(e) =>
+                                    handleUpdate({
+                                      hearing1: { ...formData.hearing1, venue: e.target.value as Venue },
+                                    })
+                                  }
+                                >
+                                  {VENUES.map((v) => (
+                                    <option key={v} value={v}>
+                                      {v || "Select Venue"}
+                                    </option>
+                                  ))}
+                                </UnifiedSelect>
+                              </div>
+                            </div>
+
+                            {formData.hasSecondHearing && (
+                              <>
+                                <div className="rpt-repeater-head" style={{ marginTop: 8 }}>
+                                  <span className="rpt-repeater-title">2nd Hearing Schedule</span>
+                                  <button
+                                    type="button"
+                                    className="rpt-btn rpt-btn-danger rpt-btn-sm"
+                                    onClick={() => handleUpdate({ hasSecondHearing: false })}
+                                  >
+                                    Remove
+                                  </button>
+                                </div>
+                                <div className="rpt-form-grid-3">
+                                  <div className="rpt-field">
+                                    <label className="rpt-label">Date *</label>
+                                    <UnifiedDatePicker
+                                      value={formData.hearing2.date}
+                                      onChange={(e) =>
+                                        handleUpdate({
+                                          hearing2: { ...formData.hearing2, date: e.target.value },
+                                        })
+                                      }
+                                    />
+                                  </div>
+                                  <div className="rpt-field">
+                                    <label className="rpt-label">Time *</label>
+                                    <UnifiedTimePicker
+                                      value={formData.hearing2.time}
+                                      onChange={(e) =>
+                                        handleUpdate({
+                                          hearing2: { ...formData.hearing2, time: e.target.value },
+                                        })
+                                      }
+                                    />
+                                  </div>
+                                  <div className="rpt-field">
+                                    <label className="rpt-label">Venue *</label>
+                                    <UnifiedSelect
+                                      className="rpt-select"
+                                      value={formData.hearing2.venue}
+                                      onChange={(e) =>
+                                        handleUpdate({
+                                          hearing2: {
+                                            ...formData.hearing2,
+                                            venue: e.target.value as Venue,
+                                          },
+                                        })
+                                      }
+                                    >
+                                      {VENUES.map((v) => (
+                                        <option key={v} value={v}>
+                                          {v || "Select Venue"}
+                                        </option>
+                                      ))}
+                                    </UnifiedSelect>
+                                  </div>
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        )}
+
+                        {formData.currentStatus === "Resolved" && (
+                          <div
+                            style={{
+                              padding: "12px 14px",
+                              borderRadius: 7,
+                              background: "#f0fdf4",
+                              border: "1px solid #bbf7d0",
+                              color: "#166534",
+                              fontSize: 13,
+                            }}
+                          >
+                            Marked as <strong>Resolved</strong>. You can complete and close this dossier directly below without entering punitive recommendations.
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    /* Phase 3: Officer's Recommendation */
+                    <div className="rpt-form-section">
+                      <div className="rpt-form-section-head">
+                        <h3 className="rpt-form-section-title">
+                          <ClipboardCheck size={15} color="#047857" aria-hidden="true" />
+                          Officer&apos;s Recommendation &amp; Finalization
+                        </h3>
+                      </div>
+                      <div className="rpt-form-section-body">
+                        <div className="rpt-field">
+                          <label className="rpt-label">
+                            Recommended Disciplinary Action <span className="rpt-req">*</span>
+                          </label>
+                          <div className="rpt-check-grid">
+                            {ACTIONS.map((action) => {
+                              const selected = formData.recommendedAction === action;
+                              return (
+                                <button
+                                  key={action}
+                                  type="button"
+                                  className={`rpt-check-card ${selected ? "is-checked" : ""}`}
+                                  onClick={() => handleUpdate({ recommendedAction: action })}
+                                >
+                                  <span>{action}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div className="rpt-field">
+                          <label className="rpt-label">
+                            Action Matrix Details &amp; Schedule <span className="rpt-req">*</span>
+                          </label>
+                          <textarea
+                            className="rpt-textarea"
+                            placeholder="Specify terms of probation, suspension windows, or fulfillment requirements..."
+                            value={formData.actionDetails}
+                            onChange={(e) =>
+                              handleUpdate({ actionDetails: sanitizeTextarea(e.target.value) })
+                            }
+                          />
+                        </div>
+
+                        <div className="rpt-field">
+                          <label className="rpt-label">Concluding Case Notes / Remarks</label>
+                          <textarea
+                            className="rpt-textarea"
+                            style={{ minHeight: 74 }}
+                            placeholder="Internal notes, behavioral patterns, or closure comments..."
+                            value={formData.officerRemarks}
+                            onChange={(e) =>
+                              handleUpdate({ officerRemarks: sanitizeTextarea(e.target.value) })
+                            }
+                          />
+                        </div>
+
+                        <label className={`rpt-check-card ${formData.certified ? "is-checked" : ""}`} style={{ padding: "12px 14px" }}>
+                          <input
+                            type="checkbox"
+                            checked={formData.certified}
+                            onChange={(e) => handleUpdate({ certified: e.target.checked })}
+                          />
+                          <span style={{ fontSize: 12.5, lineHeight: 1.45 }}>
+                            I certify that all statements, evidence reviews, and recommended actions documented herein follow student discipline manual protocols.
+                          </span>
+                        </label>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="rpt-wizard-footer">
+                  <div style={{ display: "flex", gap: 10 }}>
+                    <button
+                      type="button"
+                      className="rpt-btn rpt-btn-secondary"
+                      disabled={currentStep === 0}
+                      onClick={() => goToStep(Math.max(0, currentStep - 1))}
+                    >
+                      Previous Phase
+                    </button>
+                    <button
+                      type="button"
+                      className="rpt-btn rpt-btn-secondary"
+                      disabled={isSaving}
+                      onClick={() => void handleSaveDraft()}
+                    >
+                      <Save size={14} aria-hidden="true" />
+                      {isSaving ? "Saving..." : "Save Draft"}
+                    </button>
+                  </div>
+
+                  <div style={{ display: "flex", gap: 10 }}>
+                    {formData.currentStatus === "Resolved" && currentStep === 2 ? (
+                      <button
+                        type="button"
+                        className="rpt-btn rpt-btn-primary"
+                        disabled={isSaving}
+                        onClick={() => void handleSaveResolved()}
+                      >
+                        <CheckCircle2 size={15} />
+                        {isSaving ? "Saving..." : "Save Resolved Case"}
+                      </button>
+                    ) : currentStep < visiblePhases.length - 1 ? (
+                      <button
+                        type="button"
+                        className="rpt-btn rpt-btn-primary"
+                        onClick={() => goToStep(currentStep + 1)}
+                      >
+                        Continue to {visiblePhases[currentStep + 1]}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="rpt-btn rpt-btn-primary"
+                        disabled={!isReadyToFinalize || isSaving}
+                        onClick={() => void handleFinalizeReport()}
+                      >
+                        <CheckCircle2 size={15} />
+                        {isSaving ? "Finalizing..." : "Finalize Case Report"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </section>
+
+              {/* Secondary 30% Persistent Case Reference & Progress Rail */}
+              <aside className="rpt-rail" aria-label="Case context and workflow progress">
+                <div className="rpt-panel">
+                  <div className="rpt-panel-head">
+                    <div className="rpt-panel-title-group">
+                      <ShieldCheck size={16} strokeWidth={1.75} color="#047857" aria-hidden="true" />
+                      <h2 className="rpt-panel-title">Case Dossier Context</h2>
+                    </div>
+                  </div>
+                  <div className="rpt-context-kv">
+                    <div className="rpt-kv-row">
+                      <span className="rpt-kv-label">Case Reference</span>
+                      {formData.caseRef ? (
+                        (() => {
+                          const theme = classifyCaseOffense(
+                            summary?.incident.natureOfComplaint,
+                            summary?.incident.additionalRemarks,
+                            formData.caseRef,
+                          );
+                          return (
+                            <span
+                              className={`rpt-case-pill rpt-case-pill--${theme.code.toLowerCase()}`}
+                              title={theme.label}
+                            >
+                              <span className="rpt-case-dot" />
+                              {formData.caseRef}
+                            </span>
+                          );
+                        })()
+                      ) : (
+                        <span className="rpt-kv-value rpt-cell-mono">—</span>
+                      )}
+                    </div>
+                    <div className="rpt-kv-row">
+                      <span className="rpt-kv-label">Complainant</span>
+                      <span className="rpt-kv-value">{summary?.complainant.fullName || "—"}</span>
+                    </div>
+                    <div className="rpt-kv-row">
+                      <span className="rpt-kv-label">Nature of Incident</span>
+                      <span className="rpt-kv-value">{summary?.incident.natureOfComplaint || "—"}</span>
+                    </div>
+                    <div className="rpt-kv-row">
+                      <span className="rpt-kv-label">Respondents</span>
+                      <span className="rpt-kv-value">
+                        {formData.respondents.length > 0
+                          ? formData.respondents.map((r) => r.fullName).filter(Boolean).join(", ")
+                          : "—"}
+                      </span>
+                    </div>
+                    <div className="rpt-kv-row">
+                      <span className="rpt-kv-label">Disposition</span>
+                      <span>
+                        <span
+                          className={`rpt-badge ${formData.currentStatus === "Resolved"
+                            ? "rpt-badge--resolved"
+                            : formData.currentStatus === "For Hearing"
+                              ? "rpt-badge--hearing"
+                              : "rpt-badge--review"
+                            }`}
+                        >
+                          {formData.currentStatus}
+                        </span>
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rpt-panel">
+                  <div className="rpt-panel-head">
+                    <div className="rpt-panel-title-group">
+                      <CheckCircle2 size={16} strokeWidth={1.75} color="#047857" aria-hidden="true" />
+                      <h2 className="rpt-panel-title">Dossier Checklist</h2>
+                    </div>
+                  </div>
+                  <div className="rpt-checklist">
+                    {completionChecklist.map((item) => (
+                      <button
+                        key={item.label}
+                        type="button"
+                        className={`rpt-check-item ${item.done ? "is-done" : ""}`}
+                        onClick={() => goToStep(item.stageIndex)}
+                        title={`Jump to Stage ${item.stageIndex + 1}`}
+                        style={{ width: "100%", textAlign: "left", cursor: "pointer" }}
+                      >
+                        <span>{item.label}</span>
+                        {item.done ? (
+                          <CheckCircle2 size={15} color="#15803d" />
+                        ) : (
+                          <span style={{ fontSize: 11, color: "#64748b", fontWeight: 600 }}>
+                            Stage {item.stageIndex + 1}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </aside>
+            </div>
+          </div>
+        </main>
+      </div>
+
+      {isSubmitted && (
+        <div className="rpt-modal-backdrop" role="dialog" aria-modal="true">
+          <div className="rpt-modal">
+            <div className="rpt-modal-head">
+              <h2 className="rpt-modal-title">
+                {submitType === "resolved"
+                  ? "Resolved Report Saved"
+                  : "Investigation Report Finalized"}
+              </h2>
+            </div>
+            <div className="rpt-modal-body">
+              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                <CheckCircle2 size={28} color="#047857" />
+                <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55, color: "#334155" }}>
+                  Case <strong>{formData.caseRef}</strong> has been updated under status{" "}
+                  <strong>{formData.currentStatus}</strong>.
+                </p>
+              </div>
+            </div>
+            <div className="rpt-modal-foot">
+              {isSuperAdmin && (submitType === "resolved" || isResolvedCaseStatus(formData.currentStatus)) && (
+                <button
+                  type="button"
+                  className="rpt-btn rpt-btn-secondary"
+                  disabled={isExportingSoftCopy}
+                  onClick={() => void handleDownloadSavedSoftCopy()}
+                >
+                  <Download size={15} color="#047857" aria-hidden="true" />
+                  <span>{isExportingSoftCopy ? "Generating PDF..." : "Download Soft Copy (PDF)"}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="rpt-btn rpt-btn-primary"
+                onClick={() => navigate(config.routes.investigation)}
+              >
+                Return to Investigation Queue
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {toastMessage && (
+        <FloatingPopupToast
+          kind="success"
+          title="Investigation Dossier"
+          message={toastMessage}
+          onDismiss={() => setToastMessage("")}
+        />
+      )}
+    </div>
+  );
+}
+

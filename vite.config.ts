@@ -1,18 +1,148 @@
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import react, { reactCompilerPreset } from '@vitejs/plugin-react'
 import babel from '@rolldown/plugin-babel'
+import http from 'node:http'
+import { spawn, type ChildProcess } from 'node:child_process'
+import path from 'node:path'
+import util from 'node:util'
+import { fileURLToPath } from 'node:url'
+
+Object.defineProperty(util, '_extend', { value: Object.assign, writable: true, configurable: true })
+
+const __filename = fileURLToPath(import.meta.url)
+const __dirname = path.dirname(__filename)
+
+/**
+ * Vite plugin that guarantees the SVMS Express backend server (port 5175)
+ * is automatically running whenever the Vite app is opened.
+ * This ensures all dashboard metrics, student records, and violations load immediately.
+ */
+function autoStartBackendServer(): Plugin {
+  let serverProcess: ChildProcess | null = null
+
+  function checkServerHealth(port = 5175): Promise<boolean> {
+    return new Promise((resolve) => {
+      const req = http.get(`http://127.0.0.1:${port}/api/health`, (res) => {
+        if (res.statusCode && res.statusCode < 500) {
+          resolve(true)
+        } else {
+          resolve(false)
+        }
+      })
+      req.on('error', () => resolve(false))
+      req.setTimeout(800, () => {
+        req.destroy()
+        resolve(false)
+      })
+    })
+  }
+
+  async function ensureServerRunning(watch = false) {
+    const port = 5175
+    const isRunning = await checkServerHealth(port)
+    if (isRunning) {
+      console.log(`\x1b[32m[SVMS]\x1b[0m Express backend is already running on http://127.0.0.1:${port}`)
+      return
+    }
+
+    console.log(`\x1b[33m[SVMS]\x1b[0m Express backend not running on port ${port}. Automatically launching node ${watch ? '--watch ' : ''}server.js...`)
+    const serverScript = path.resolve(__dirname, 'server.js')
+
+    serverProcess = spawn(process.execPath, watch ? ['--watch', serverScript] : [serverScript], {
+      stdio: 'inherit',
+      shell: false,
+    })
+
+    serverProcess.on('error', (err) => {
+      console.error('\x1b[31m[SVMS] Failed to automatically start backend server:\x1b[0m', err)
+    })
+
+    // Poll until backend finishes initialization
+    for (let i = 0; i < 40; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 250))
+      if (await checkServerHealth(port)) {
+        console.log(`\x1b[32m[SVMS]\x1b[0m Express backend connected successfully! Records and dashboards ready.`)
+        break
+      }
+    }
+  }
+
+  const cleanup = () => {
+    if (serverProcess) {
+      try {
+        if (process.platform === 'win32' && serverProcess.pid) {
+          spawn('taskkill', ['/pid', String(serverProcess.pid), '/f', '/t'])
+        } else {
+          serverProcess.kill()
+        }
+      } catch (_) {}
+      serverProcess = null
+    }
+  }
+
+  process.on('exit', cleanup)
+  process.on('SIGINT', cleanup)
+  process.on('SIGTERM', cleanup)
+
+  return {
+    name: 'auto-start-backend-server',
+    async configureServer(server) {
+      await ensureServerRunning(true)
+      server.httpServer?.on('close', cleanup)
+    },
+    async configurePreviewServer(server) {
+      await ensureServerRunning(false)
+      server.httpServer?.on('close', cleanup)
+    },
+  }
+}
 
 // https://vite.dev/config/
 export default defineConfig({
+  base: './',
   plugins: [
+    autoStartBackendServer(),
     react(),
     babel({ presets: [reactCompilerPreset()] })
   ],
+  build: {
+    chunkSizeWarningLimit: 900,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return undefined;
+          if (id.includes("recharts") || id.includes("d3-")) return "vendor-charts";
+          if (id.includes("jspdf") || id.includes("html2canvas")) return "vendor-pdf";
+          if (id.includes("xlsx")) return "vendor-xlsx";
+          if (id.includes("lucide-react")) return "vendor-icons";
+          return undefined;
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     proxy: {
       "/api": {
-        target: "http://localhost:5175",
+        target: "http://127.0.0.1:5175",
+        changeOrigin: true,
+        secure: false,
+        configure: (proxy) => {
+          proxy.on('error', (_err, _req, res) => {
+            if (res && 'writeHead' in res && !res.headersSent) {
+              res.writeHead(503, { 'Content-Type': 'application/json' })
+              res.end(JSON.stringify({ error: 'Backend server is starting. Please refresh in a moment.' }))
+            }
+          })
+        },
+      },
+      "/mobile-evidence": {
+        target: "http://127.0.0.1:5175",
+        changeOrigin: true,
+        secure: false,
+      },
+      "/evidence-transfer": {
+        target: "http://127.0.0.1:5175",
         changeOrigin: true,
         secure: false,
       },
