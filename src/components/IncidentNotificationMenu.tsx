@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { classifyCaseOffense, formatCaseReference } from "../lib/caseSeverity";
+import { createVisibilityRefreshGuard } from "../lib/refreshGuard";
 import UnifiedSelect from "./UnifiedSelect";
 import {
   AlertCircle,
@@ -15,7 +16,6 @@ import {
   ExternalLink,
   Eye,
   FileText,
-  Gavel,
   History,
   Image as ImageIcon,
   MapPin,
@@ -169,6 +169,8 @@ export default function IncidentNotificationMenu() {
 
   // Popover open/close animated states
   const [isOpen, setIsOpen] = useState(false);
+  const isOpenRef = useRef(false);
+  isOpenRef.current = isOpen;
   const [isClosing, setIsClosing] = useState(false);
   const closeTimeoutRef = useRef<number | null>(null);
 
@@ -205,11 +207,10 @@ export default function IncidentNotificationMenu() {
   const [categorySwitchDir, setCategorySwitchDir] = useState<"none" | "next" | "prev">("none");
   const [activeTab, setActiveTab] = useState<"pending" | "all" | "reviewed">("pending");
   const [selectedDeptFilter, setSelectedDeptFilter] = useState<string>("all");
+  const [priorityOnly, setPriorityOnly] = useState(false);
 
   const categoryOrder: Array<"all" | "infractions" | "incidents"> = ["all", "infractions", "incidents"];
   const statusOrder: Array<"pending" | "reviewed" | "all"> = ["pending", "reviewed", "all"];
-  const categoryIndex = categoryOrder.indexOf(categoryTab);
-  const statusIndex = statusOrder.indexOf(activeTab);
   const handleCategoryChange = (nextTab: "all" | "infractions" | "incidents") => {
     if (nextTab === categoryTab) return;
     const prevIdx = categoryOrder.indexOf(categoryTab);
@@ -329,11 +330,15 @@ export default function IncidentNotificationMenu() {
     }, 160);
   };
 
-  // Fetch notifications
-  const fetchNotifications = async (silent = false) => {
+  // Fetch notifications (summary counts only when bell menu is closed to minimize polling cost)
+  const fetchNotifications = async (silent = false, summaryOnly?: boolean) => {
     if (!silent) setIsLoading(true);
     try {
-      const res = await fetch("/api/notifications/incidents", {
+      const useSummary = summaryOnly ?? !isOpenRef.current;
+      const endpoint = useSummary
+        ? "/api/notifications/incidents?summary=1"
+        : "/api/notifications/incidents";
+      const res = await fetch(endpoint, {
         headers: { Accept: "application/json" },
       });
       if (res.ok) {
@@ -343,8 +348,10 @@ export default function IncidentNotificationMenu() {
         setUnreadDisciplinaryCount(
           typeof data.unread_disciplinary_alerts_count === "number" ? data.unread_disciplinary_alerts_count : 0
         );
-        setIncidents(Array.isArray(data.incidents) ? data.incidents : []);
-        setDisciplinaryAlerts(Array.isArray(data.disciplinary_alerts) ? data.disciplinary_alerts : []);
+        if (!data.summary) {
+          setIncidents(Array.isArray(data.incidents) ? data.incidents : []);
+          setDisciplinaryAlerts(Array.isArray(data.disciplinary_alerts) ? data.disciplinary_alerts : []);
+        }
       }
     } catch (err) {
       console.warn("Failed to fetch notifications:", err);
@@ -354,25 +361,39 @@ export default function IncidentNotificationMenu() {
   };
 
   useEffect(() => {
-    fetchNotifications();
+    if (isOpen) {
+      void fetchNotifications(incidents.length > 0 || disciplinaryAlerts.length > 0, false);
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    fetchNotifications(false, !isOpenRef.current);
 
     // Auto-poll every 25 seconds while tab is visible
     const interval = setInterval(() => {
       if (!document.hidden) fetchNotifications(true);
     }, 25000);
 
-    const handleWindowFocus = () => {
+    const handleWindowFocus = createVisibilityRefreshGuard(() => {
+      fetchNotifications(true);
+    }, 5_000);
+    const handleIncidentUpdated = () => {
       if (!document.hidden) fetchNotifications(true);
+    };
+    const handleSchoolYearChanged = () => {
+      void fetchNotifications(false, !isOpenRef.current);
     };
     window.addEventListener("focus", handleWindowFocus);
     document.addEventListener("visibilitychange", handleWindowFocus);
-    window.addEventListener("svms_incident_updated", handleWindowFocus);
+    window.addEventListener("svms_incident_updated", handleIncidentUpdated);
+    window.addEventListener("svms-school-year-change", handleSchoolYearChanged);
 
     return () => {
       clearInterval(interval);
       window.removeEventListener("focus", handleWindowFocus);
       document.removeEventListener("visibilitychange", handleWindowFocus);
-      window.removeEventListener("svms_incident_updated", handleWindowFocus);
+      window.removeEventListener("svms_incident_updated", handleIncidentUpdated);
+      window.removeEventListener("svms-school-year-change", handleSchoolYearChanged);
     };
   }, []);
 
@@ -654,6 +675,10 @@ export default function IncidentNotificationMenu() {
 
     if (categoryTab === "all" || categoryTab === "incidents") {
       filteredIncidents.forEach((inc) => {
+        if (priorityOnly) {
+          const tier = classifyCaseOffense(inc.violation_type, inc.complaint_details, inc.case_reference_no);
+          if (tier.code !== "GO") return;
+        }
         const d = new Date(inc.date_filed || 0);
         list.push({ kind: "incident", data: inc, sortTime: isNaN(d.getTime()) ? 0 : d.getTime() });
       });
@@ -661,7 +686,7 @@ export default function IncidentNotificationMenu() {
 
     list.sort((a, b) => b.sortTime - a.sortTime);
     return list;
-  }, [filteredDisciplinaryAlerts, filteredIncidents, categoryTab]);
+  }, [filteredDisciplinaryAlerts, filteredIncidents, categoryTab, priorityOnly]);
 
   // Accurate tab counts for the selected category & department
   const statusCounts = useMemo(() => {
@@ -750,15 +775,14 @@ export default function IncidentNotificationMenu() {
         aria-label={`Notifications & Alerts${unreadCount > 0 ? ` (${unreadCount} unread)` : ""}`}
         aria-expanded={isOpen}
         title={`Notifications & Alerts${unreadCount > 0
-            ? ` (${unreadCount} unread: ${unreadDisciplinaryCount} disciplinary, ${unreadIncidentsCount} incidents)`
-            : ""
+          ? ` (${unreadCount} unread: ${unreadDisciplinaryCount} disciplinary, ${unreadIncidentsCount} incidents)`
+          : ""
           }`}
       >
         <Bell size={18} strokeWidth={2.15} className="incident-notify__bell-icon" />
         {unreadCount > 0 && (
           <span className="incident-notify__badge" aria-hidden="true">
             {unreadCount > 99 ? "99+" : unreadCount}
-            <span className="incident-notify__badge-ping" />
           </span>
         )}
       </button>
@@ -770,24 +794,14 @@ export default function IncidentNotificationMenu() {
           role="dialog"
           aria-label="Administrative Notifications & Alerts"
         >
-          {/* Compact Two-Tier Command Header */}
+          {/* Quiet Editorial Inbox Header */}
           <div className="incident-notify__header">
-            {/* Top Bar */}
             <div className="incident-notify__header-top">
-              <div className="incident-notify__header-brand">
-                <span className="incident-notify__brand-badge" aria-hidden="true">
-                  <ShieldAlert size={16} strokeWidth={2.2} />
+              <div className="incident-notify__brand-title-row">
+                <span className="incident-notify__header-title">Notifications</span>
+                <span className={`incident-notify__count-summary${unreadCount > 0 ? " is-unread" : ""}`}>
+                  {unreadCount > 0 ? `${unreadCount} unread` : "All caught up"}
                 </span>
-                <div className="incident-notify__brand-copy">
-                  <div className="incident-notify__brand-title-row">
-                    <span className="incident-notify__header-title">Notifications</span>
-                    {unreadCount > 0 ? (
-                      <span className="incident-notify__pending-pill">{unreadCount} unread</span>
-                    ) : (
-                      <span className="incident-notify__cleared-pill">All caught up</span>
-                    )}
-                  </div>
-                </div>
               </div>
 
               <div className="incident-notify__header-actions">
@@ -825,13 +839,8 @@ export default function IncidentNotificationMenu() {
               </div>
             </div>
 
-            {/* Category Segmented Switcher */}
+            {/* Category Underline Tabs */}
             <div className="incident-notify__category-tabs" role="tablist" aria-label="Notification Categories">
-              <span
-                className={`incident-notify__cat-glider is-${categoryTab}`}
-                style={{ transform: `translateX(${categoryIndex * 100}%)` }}
-                aria-hidden="true"
-              />
               <button
                 type="button"
                 role="tab"
@@ -847,11 +856,9 @@ export default function IncidentNotificationMenu() {
                 type="button"
                 role="tab"
                 aria-selected={categoryTab === "infractions"}
-                className={`incident-notify__cat-btn is-disciplinary ${categoryTab === "infractions" ? "is-active" : ""
-                  }`}
+                className={`incident-notify__cat-btn is-disciplinary ${categoryTab === "infractions" ? "is-active" : ""}`}
                 onClick={() => handleCategoryChange("infractions")}
               >
-                <AlertTriangle size={12} className="incident-notify__cat-icon" />
                 <span>3+ Infractions</span>
                 {scopedUnreadDisciplinary > 0 && (
                   <span className="incident-notify__cat-count is-warn">{scopedUnreadDisciplinary}</span>
@@ -862,11 +869,9 @@ export default function IncidentNotificationMenu() {
                 type="button"
                 role="tab"
                 aria-selected={categoryTab === "incidents"}
-                className={`incident-notify__cat-btn is-incident ${categoryTab === "incidents" ? "is-active" : ""
-                  }`}
+                className={`incident-notify__cat-btn is-incident ${categoryTab === "incidents" ? "is-active" : ""}`}
                 onClick={() => handleCategoryChange("incidents")}
               >
-                <FileText size={12} className="incident-notify__cat-icon" />
                 <span>Incidents</span>
                 {scopedUnreadIncidents > 0 && (
                   <span className="incident-notify__cat-count is-green">{scopedUnreadIncidents}</span>
@@ -874,14 +879,9 @@ export default function IncidentNotificationMenu() {
               </button>
             </div>
 
-            {/* Unified Utility Strip: Status Filter Pills + Department Scope */}
-            <div className="incident-notify__toolbar">
+            {/* Clean Inline Utility Bar */}
+            <div className="incident-notify__toolbar" style={{ flexWrap: "wrap" }}>
               <div className="incident-notify__status-pills" role="tablist" aria-label="Review Status Filter">
-                <span
-                  className="incident-notify__status-glider"
-                  style={{ transform: `translateX(${statusIndex * 100}%)` }}
-                  aria-hidden="true"
-                />
                 <button
                   type="button"
                   role="tab"
@@ -889,8 +889,7 @@ export default function IncidentNotificationMenu() {
                   className={`incident-notify__status-pill ${activeTab === "pending" ? "is-active" : ""}`}
                   onClick={() => handleStatusChange("pending")}
                 >
-                  <span>Pending</span>
-                  <span className="incident-notify__status-num">{statusCounts.pending}</span>
+                  <span>Pending ({statusCounts.pending})</span>
                 </button>
                 <button
                   type="button"
@@ -899,8 +898,7 @@ export default function IncidentNotificationMenu() {
                   className={`incident-notify__status-pill ${activeTab === "reviewed" ? "is-active" : ""}`}
                   onClick={() => handleStatusChange("reviewed")}
                 >
-                  <span>Reviewed</span>
-                  <span className="incident-notify__status-num">{statusCounts.reviewed}</span>
+                  <span>Reviewed ({statusCounts.reviewed})</span>
                 </button>
                 <button
                   type="button"
@@ -909,10 +907,25 @@ export default function IncidentNotificationMenu() {
                   className={`incident-notify__status-pill ${activeTab === "all" ? "is-active" : ""}`}
                   onClick={() => handleStatusChange("all")}
                 >
-                  <span>All</span>
-                  <span className="incident-notify__status-num">{statusCounts.all}</span>
+                  <span>All ({statusCounts.all})</span>
                 </button>
               </div>
+
+              <button
+                type="button"
+                className={`incident-notify__mark-btn${priorityOnly ? " is-active" : ""}`}
+                aria-pressed={priorityOnly}
+                onClick={() => setPriorityOnly((p) => !p)}
+                title="Show only Grave Offense (GO) incidents and 3+ Infraction alerts"
+                style={
+                  priorityOnly
+                    ? { background: "#fef2f2", borderColor: "#fecaca", color: "#b91c1c" }
+                    : undefined
+                }
+              >
+                <ShieldAlert size={12} />
+                <span>Priority</span>
+              </button>
 
               {isSuperAdmin ? (
                 <div className="incident-notify__dept-select-wrap">
@@ -1006,9 +1019,9 @@ export default function IncidentNotificationMenu() {
                           <div className="incident-notify__card-head">
                             <div className="incident-notify__card-title-group">
                               <h4 className="incident-notify__card-title">{alert.student_name}</h4>
-                              {alert.student_number && (
-                                <span className="incident-notify__id-chip">{alert.student_number}</span>
-                              )}
+                              <span className="incident-notify__severity-tag is-warn">
+                                {alert.infraction_count} Infractions
+                              </span>
                             </div>
                             <div className="incident-notify__card-time-group">
                               <span className="incident-notify__card-time">
@@ -1020,51 +1033,19 @@ export default function IncidentNotificationMenu() {
                             </div>
                           </div>
 
-                          <div className="incident-notify__card-meta">
-                            <span className="incident-notify__severity-tag is-warn">
-                              {alert.infraction_count} Infractions
-                            </span>
-                            <span
-                              className="incident-notify__dept-pill"
-                              style={{
-                                backgroundColor: deptColor.bg,
-                                color: deptColor.text,
-                                borderColor: deptColor.border,
-                              }}
-                            >
-                              {deptColor.label}
-                            </span>
+                          <div className="incident-notify__inline-meta">
+                            <span>{deptColor.label}</span>
+                            {alert.student_number && <span>· {alert.student_number}</span>}
                             {(alert.year_level || alert.section) && (
-                              <span className="incident-notify__card-submeta">
-                                {[alert.year_level, alert.section].filter(Boolean).join(" • ")}
-                              </span>
+                              <span>· {[alert.year_level, alert.section].filter(Boolean).join(" ")}</span>
                             )}
                           </div>
 
                           <p className="incident-notify__card-desc">
-                            Threshold reached ({alert.infraction_count} recorded infractions) — guidance counseling
-                            advised.
+                            {alert.violations && alert.violations.length > 0
+                              ? `Recent: ${alert.violations.slice(0, 2).map((v) => v.violation_type).join(", ")}${alert.violations.length > 2 ? ` (+${alert.violations.length - 2} more)` : ""}`
+                              : `${alert.infraction_count} recorded infractions — counseling review advised.`}
                           </p>
-
-                          {alert.violations && alert.violations.length > 0 && (
-                            <div className="incident-notify__mini-tags">
-                              {alert.violations.slice(0, 2).map((v, idx) => (
-                                <span
-                                  key={idx}
-                                  className="incident-notify__mini-tag"
-                                  title={`${v.violation_type} on ${v.date_of_incident || "record"}`}
-                                >
-                                  <Gavel size={10} />
-                                  <span>{v.violation_type}</span>
-                                </span>
-                              ))}
-                              {alert.violations.length > 2 && (
-                                <span className="incident-notify__mini-tag is-more">
-                                  +{alert.violations.length - 2} more
-                                </span>
-                              )}
-                            </div>
-                          )}
 
                           <div className="incident-notify__card-actions" onClick={(e) => e.stopPropagation()}>
                             <button
@@ -1142,6 +1123,17 @@ export default function IncidentNotificationMenu() {
                             <h4 className="incident-notify__card-title">
                               {incident.violation_type || "Incident Report"}
                             </h4>
+                            <span
+                              className="incident-notify__case-chip"
+                              title={offenseTheme.label}
+                              style={{
+                                color: offenseTheme.ui.text,
+                                backgroundColor: offenseTheme.ui.bg,
+                                borderColor: offenseTheme.ui.border,
+                              }}
+                            >
+                              {formattedCaseRef}
+                            </span>
                           </div>
                           <div className="incident-notify__card-time-group">
                             <span className="incident-notify__card-time">
@@ -1151,67 +1143,16 @@ export default function IncidentNotificationMenu() {
                           </div>
                         </div>
 
-                        <div className="incident-notify__card-meta">
-                          <span
-                            className="incident-notify__case-chip"
-                            title={offenseTheme.label}
-                            style={{
-                              color: offenseTheme.ui.text,
-                              backgroundColor: offenseTheme.ui.bg,
-                              borderColor: offenseTheme.ui.border,
-                            }}
-                          >
-                            {formattedCaseRef}
-                          </span>
-                          <span
-                            className="incident-notify__dept-pill"
-                            style={{
-                              backgroundColor: deptColor.bg,
-                              color: deptColor.text,
-                              borderColor: deptColor.border,
-                            }}
-                          >
-                            {deptColor.label}
-                          </span>
-                          <span className="incident-notify__card-submeta">
-                            by <strong>{incident.complainant_name || "Anonymous"}</strong>
-                            {incident.complainant_role ? ` (${incident.complainant_role})` : ""}
-                          </span>
+                        <div className="incident-notify__inline-meta">
+                          <span>{deptColor.label}</span>
+                          <span>· By {incident.complainant_name || "Anonymous"}</span>
+                          {incident.incident_location && <span>· {incident.incident_location}</span>}
+                          {incident.evidence_count > 0 && <span>· {incident.evidence_count} file(s)</span>}
                         </div>
 
                         <p className="incident-notify__card-desc is-clamped">
                           {incident.complaint_details || "No narrative details provided."}
                         </p>
-
-                        {(incident.incident_location ||
-                          incident.evidence_count > 0 ||
-                          (incident.respondents && incident.respondents.length > 0)) && (
-                            <div className="incident-notify__mini-tags">
-                              {incident.incident_location && (
-                                <span className="incident-notify__mini-tag" title="Incident Location">
-                                  <MapPin size={10} />
-                                  <span>{incident.incident_location}</span>
-                                </span>
-                              )}
-                              {incident.evidence_count > 0 && (
-                                <span className="incident-notify__mini-tag is-evidence" title="Attached digital evidence">
-                                  <Paperclip size={10} />
-                                  <span>
-                                    {incident.evidence_count} {incident.evidence_count === 1 ? "File" : "Files"}
-                                  </span>
-                                </span>
-                              )}
-                              {incident.respondents && incident.respondents.length > 0 && (
-                                <span className="incident-notify__mini-tag" title="Respondents involved">
-                                  <Users size={10} />
-                                  <span>
-                                    {incident.respondents.length}{" "}
-                                    {incident.respondents.length === 1 ? "Respondent" : "Respondents"}
-                                  </span>
-                                </span>
-                              )}
-                            </div>
-                          )}
 
                         <div className="incident-notify__card-actions" onClick={(e) => e.stopPropagation()}>
                           <button
@@ -1785,6 +1726,7 @@ export default function IncidentNotificationMenu() {
                                   alt={file.file_name}
                                   className="incident-modal-evidence-thumb"
                                   loading="lazy"
+                                  decoding="async"
                                 />
                                 <div className="incident-modal-evidence-thumb-overlay">
                                   <Eye size={16} />
@@ -1869,6 +1811,7 @@ export default function IncidentNotificationMenu() {
               src={lightboxImg}
               alt="Evidence full view"
               className="incident-lightbox-img"
+              decoding="async"
               onClick={(e) => e.stopPropagation()}
             />
           </div>,
@@ -1915,15 +1858,7 @@ export default function IncidentNotificationMenu() {
           box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.22);
         }
         .incident-notify__btn.is-active .incident-notify__bell-icon {
-          animation: bellChime 380ms ease-out;
-        }
-        @keyframes bellChime {
-          0% { transform: rotate(0); }
-          20% { transform: rotate(14deg); }
-          40% { transform: rotate(-12deg); }
-          60% { transform: rotate(8deg); }
-          80% { transform: rotate(-4deg); }
-          100% { transform: rotate(0); }
+          color: #ffffff;
         }
         .incident-notify__badge {
           box-sizing: border-box;
@@ -1934,8 +1869,8 @@ export default function IncidentNotificationMenu() {
           height: 18px;
           margin: 0;
           padding: 0 5px;
-          border-radius: 9999px;
-          background: linear-gradient(135deg, #ef4444, #dc2626);
+          border-radius: 6px;
+          background: #dc2626;
           color: #ffffff;
           font-family: inherit;
           font-size: 10.5px;
@@ -1943,25 +1878,12 @@ export default function IncidentNotificationMenu() {
           line-height: 1;
           text-align: center;
           border: 2px solid #14532d;
-          box-shadow: 0 2px 6px rgba(220, 38, 38, 0.45);
           display: inline-flex;
           align-items: center;
           justify-content: center;
         }
         .incident-notify__badge-ping {
-          position: absolute;
-          inset: 0;
-          border-radius: 9999px;
-          background: #ef4444;
-          opacity: 0.75;
-          animation: notify-ping 2s cubic-bezier(0, 0, 0.2, 1) infinite;
-          z-index: -1;
-        }
-        @keyframes notify-ping {
-          75%, 100% {
-            transform: scale(1.65);
-            opacity: 0;
-          }
+          display: none;
         }
         .incident-notify__spin {
           animation: notifySpin 800ms linear infinite;
@@ -1974,15 +1896,15 @@ export default function IncidentNotificationMenu() {
         /* Popover Panel Container */
         .incident-notify__popover {
           position: absolute;
-          top: calc(100% + 12px);
+          top: calc(100% + 10px);
           right: 0;
           width: min(468px, calc(100vw - 24px));
           max-height: min(650px, calc(100vh - 82px));
           background: #ffffff;
           color: #0f172a;
-          border: 1px solid #e2e8f0;
-          border-radius: 16px;
-          box-shadow: 0 20px 44px -12px rgba(15, 23, 42, 0.18), 0 4px 12px -2px rgba(15, 23, 42, 0.06);
+          border: 1px solid #cbd5e1;
+          border-radius: 12px;
+          box-shadow: 0 18px 40px -12px rgba(15, 23, 42, 0.2), 0 4px 10px -2px rgba(15, 23, 42, 0.06);
           z-index: 1050;
           display: flex;
           flex-direction: column;
@@ -1990,16 +1912,16 @@ export default function IncidentNotificationMenu() {
           transform-origin: top right;
         }
         .incident-notify__popover.is-entering {
-          animation: popoverEnter 180ms cubic-bezier(0.16, 1, 0.3, 1);
+          animation: popoverEnter 160ms cubic-bezier(0.22, 1, 0.36, 1);
         }
         .incident-notify__popover.is-leaving {
-          animation: popoverLeave 160ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
+          animation: popoverLeave 130ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
           pointer-events: none;
         }
         @keyframes popoverEnter {
           0% {
             opacity: 0;
-            transform: translateY(-6px);
+            transform: translateY(-4px);
           }
           100% {
             opacity: 1;
@@ -2013,13 +1935,13 @@ export default function IncidentNotificationMenu() {
           }
           100% {
             opacity: 0;
-            transform: translateY(-6px);
+            transform: translateY(-4px);
           }
         }
 
         /* Header */
         .incident-notify__header {
-          padding: 14px 16px 12px;
+          padding: 14px 16px 10px;
           background: #ffffff;
           border-bottom: 1px solid #e2e8f0;
           display: flex;
@@ -2033,58 +1955,25 @@ export default function IncidentNotificationMenu() {
           justify-content: space-between;
           gap: 10px;
         }
-        .incident-notify__header-brand {
-          display: flex;
-          align-items: center;
-          gap: 10px;
-          min-width: 0;
-        }
-        .incident-notify__brand-badge {
-          width: 30px;
-          height: 30px;
-          border-radius: 9px;
-          background: #ecfdf5;
-          border: 1px solid #bbf7d0;
-          color: #15803d;
-          display: inline-flex;
-          align-items: center;
-          justify-content: center;
-          flex-shrink: 0;
-        }
-        .incident-notify__brand-copy {
-          min-width: 0;
-        }
         .incident-notify__brand-title-row {
           display: flex;
-          align-items: center;
+          align-items: baseline;
           gap: 8px;
           flex-wrap: wrap;
         }
         .incident-notify__header-title {
-          font-size: 14.5px;
+          font-size: 15px;
           font-weight: 700;
           color: #0f172a;
           letter-spacing: -0.015em;
         }
-        .incident-notify__pending-pill {
-          padding: 2px 8px;
-          border-radius: 9999px;
-          background: #fef2f2;
-          color: #b91c1c;
-          font-size: 11px;
-          font-weight: 700;
-          border: 1px solid #fecaca;
-          line-height: 1.3;
-        }
-        .incident-notify__cleared-pill {
-          padding: 2px 8px;
-          border-radius: 9999px;
-          background: #f0fdf4;
-          color: #15803d;
-          font-size: 11px;
+        .incident-notify__count-summary {
+          font-size: 12px;
           font-weight: 600;
-          border: 1px solid #bbf7d0;
-          line-height: 1.3;
+          color: #64748b;
+        }
+        .incident-notify__count-summary.is-unread {
+          color: #b91c1c;
         }
         .incident-notify__header-actions {
           display: flex;
@@ -2136,72 +2025,43 @@ export default function IncidentNotificationMenu() {
           border-color: #cbd5e1;
         }
 
-        /* Category Segmented Control */
+        /* Clean Underline Tab Navigation */
         .incident-notify__category-tabs {
-          position: relative;
-          display: grid;
-          grid-template-columns: repeat(3, minmax(0, 1fr));
-          gap: 0;
-          background: #f1f5f9;
-          padding: 3px;
-          border-radius: 10px;
-          border: 1px solid #e2e8f0;
-        }
-        .incident-notify__cat-glider {
-          position: absolute;
-          top: 3px;
-          bottom: 3px;
-          left: 3px;
-          width: calc((100% - 6px) / 3);
-          border-radius: 7px;
-          background: #ffffff;
-          box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.04);
-          transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), background-color 220ms ease, box-shadow 220ms ease;
-          pointer-events: none;
-          z-index: 0;
-          will-change: transform;
-        }
-        .incident-notify__cat-glider.is-infractions {
-          background: #fffdf7;
-          box-shadow: 0 2px 7px rgba(180, 83, 9, 0.12), inset 0 0 0 1px rgba(251, 191, 36, 0.35);
-        }
-        .incident-notify__cat-glider.is-incidents {
-          background: #f9fefb;
-          box-shadow: 0 2px 7px rgba(21, 128, 61, 0.12), inset 0 0 0 1px rgba(34, 197, 94, 0.3);
+          display: flex;
+          align-items: center;
+          gap: 4px;
+          border-bottom: 1px solid #e2e8f0;
+          margin: 0 -16px;
+          padding: 0 16px;
         }
         .incident-notify__cat-btn {
           position: relative;
-          z-index: 1;
           display: inline-flex;
           align-items: center;
           justify-content: center;
-          gap: 5px;
-          padding: 6px 8px;
-          font-size: 11.5px;
+          gap: 6px;
+          padding: 7px 10px 9px;
+          font-size: 12px;
           font-weight: 600;
-          border-radius: 7px;
           border: none;
+          border-bottom: 2px solid transparent;
+          margin-bottom: -1px;
           background: transparent;
           color: #64748b;
           cursor: pointer;
-          transition: color 180ms ease;
+          transition: color 150ms ease, border-color 150ms ease;
           white-space: nowrap;
         }
         .incident-notify__cat-btn:hover {
           color: #0f172a;
         }
-        .incident-notify__cat-icon {
-          flex-shrink: 0;
-          transition: color 180ms ease;
-        }
         .incident-notify__cat-btn.is-active {
-          color: #0f172a;
+          color: #12472d;
+          border-bottom-color: #12472d;
         }
         .incident-notify__cat-btn.is-disciplinary.is-active {
           color: #b45309;
-        }
-        .incident-notify__cat-btn.is-incident.is-active {
-          color: #15803d;
+          border-bottom-color: #d97706;
         }
         .incident-notify__cat-count {
           padding: 0 5px;
@@ -2237,54 +2097,33 @@ export default function IncidentNotificationMenu() {
           gap: 8px;
         }
         .incident-notify__status-pills {
-          position: relative;
-          flex: 1;
-          min-width: 0;
-          display: grid;
-          grid-template-columns: repeat(3, minmax(0, 1fr));
-          gap: 0;
-          padding: 2px;
-          border-radius: 9px;
-          background: #f1f5f9;
-          border: 1px solid #e2e8f0;
-        }
-        .incident-notify__status-glider {
-          position: absolute;
-          top: 2px;
-          bottom: 2px;
-          left: 2px;
-          width: calc((100% - 4px) / 3);
-          border-radius: 7px;
-          background: #ffffff;
-          box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08), inset 0 0 0 1px rgba(22, 163, 74, 0.24);
-          transition: transform 250ms cubic-bezier(0.22, 1, 0.36, 1);
-          pointer-events: none;
-          z-index: 0;
-          will-change: transform;
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
         }
         .incident-notify__status-pill {
-          position: relative;
-          z-index: 1;
           display: inline-flex;
           align-items: center;
           justify-content: center;
-          gap: 4px;
-          padding: 4px 6px;
-          border-radius: 7px;
-          border: none;
+          padding: 4px 8px;
+          border-radius: 6px;
+          border: 1px solid transparent;
           background: transparent;
           color: #64748b;
           font-size: 11px;
           font-weight: 600;
           cursor: pointer;
           white-space: nowrap;
-          transition: color 160ms ease;
+          transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
         }
         .incident-notify__status-pill:hover {
+          background: #f8fafc;
           color: #0f172a;
         }
         .incident-notify__status-pill.is-active {
-          color: #15803d;
+          background: #f2f7f4;
+          border-color: #c7d9ce;
+          color: #12472d;
         }
         .incident-notify__status-num {
           display: inline-block;
@@ -2339,47 +2178,23 @@ export default function IncidentNotificationMenu() {
           min-height: 0;
           overflow-y: auto;
           overflow-x: hidden;
-          background: #f8fafc;
-          padding: 10px;
+          background: #ffffff;
+          padding: 0;
         }
         .incident-notify__feed-stage {
           display: flex;
           flex-direction: column;
-          gap: 8px;
+          gap: 0;
         }
-        .incident-notify__feed-stage.is-dir-next {
-          animation: feedSwitchNext 210ms cubic-bezier(0.16, 1, 0.3, 1);
-        }
-        .incident-notify__feed-stage.is-dir-prev {
-          animation: feedSwitchPrev 210ms cubic-bezier(0.16, 1, 0.3, 1);
-        }
+        .incident-notify__feed-stage.is-dir-next,
+        .incident-notify__feed-stage.is-dir-prev,
         .incident-notify__feed-stage.is-dir-none {
-          animation: feedFadeIn 170ms ease-out;
-        }
-        @keyframes feedSwitchNext {
-          from {
-            opacity: 0;
-            transform: translateX(12px);
-          }
-          to {
-            opacity: 1;
-            transform: none;
-          }
-        }
-        @keyframes feedSwitchPrev {
-          from {
-            opacity: 0;
-            transform: translateX(-12px);
-          }
-          to {
-            opacity: 1;
-            transform: none;
-          }
+          animation: feedFadeIn 150ms ease-out;
         }
         @keyframes feedFadeIn {
           from {
             opacity: 0;
-            transform: translateY(4px);
+            transform: translateY(3px);
           }
           to {
             opacity: 1;
@@ -2501,60 +2316,54 @@ export default function IncidentNotificationMenu() {
           color: #0f172a;
         }
 
-        /* Notification Feed Card */
+        /* Notification Feed Flat Triage Rows */
         .incident-notify__card {
           position: relative;
           display: flex;
           align-items: flex-start;
           gap: 11px;
-          padding: 11px 12px;
-          border-radius: 12px;
-          border: 1px solid #e2e8f0;
+          padding: 13px 16px;
+          border: none;
+          border-bottom: 1px solid #f1f5f9;
+          border-left: 3px solid transparent;
+          border-radius: 0;
           background: #ffffff;
           cursor: pointer;
-          opacity: 1;
-          animation: cardReveal 200ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
-          animation-delay: calc(min(var(--card-idx, 0), 7) * 20ms);
-          transition: border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease, background-color 140ms ease;
-        }
-        @keyframes cardReveal {
-          from {
-            opacity: 0;
-            transform: translateY(6px);
-          }
-          to {
-            opacity: 1;
-            transform: none;
-          }
+          transition: background-color 130ms ease;
         }
         .incident-notify__card:hover {
-          border-color: #cbd5e1;
-          box-shadow: 0 4px 12px -2px rgba(15, 23, 42, 0.06);
+          background: #f8fafc;
         }
         .incident-notify__card.is-unread {
-          box-shadow: inset 3px 0 0 #16a34a;
+          border-left-color: #12472d;
+          background: #fbfdfc;
         }
         .incident-notify__card.is-disciplinary.is-unread {
-          box-shadow: inset 3px 0 0 #d97706;
+          border-left-color: #d97706;
+          background: #fffdf9;
         }
         .incident-notify__card.is-read {
-          background: rgba(255, 255, 255, 0.72);
-          border-color: #e9eef4;
-        }
-        .incident-notify__card.is-read:hover {
           background: #ffffff;
         }
-
         .incident-notify__card-icon {
-          width: 34px;
-          height: 34px;
-          border-radius: 10px;
+          width: 30px;
+          height: 30px;
+          border-radius: 7px;
           border: 1px solid transparent;
           display: flex;
           align-items: center;
           justify-content: center;
           flex-shrink: 0;
           margin-top: 1px;
+        }
+        .incident-notify__inline-meta {
+          display: flex;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 5px;
+          font-size: 11.5px;
+          font-weight: 500;
+          color: #64748b;
         }
         .incident-notify__card-icon.is-warn {
           background: #fef3c7;
@@ -2812,26 +2621,21 @@ export default function IncidentNotificationMenu() {
           justify-content: center;
           gap: 5px;
           padding: 6px 12px;
-          border-radius: 8px;
-          border: 1px solid var(--svms-btn-green-border, hsl(158, 64%, 20%));
-          background: var(--svms-btn-green-bg, linear-gradient(180deg, hsl(158, 55%, 26%) 0%, hsl(158, 64%, 20%) 100%));
+          border-radius: 6px;
+          border: 1px solid var(--svms-btn-green-border, #0e3824);
+          background: var(--svms-btn-green-bg, #12472d);
           color: #ffffff;
           font-size: 11.5px;
           font-weight: 600;
           cursor: pointer;
-          box-shadow: var(--svms-btn-green-shadow, 0 2px 4px rgba(15, 23, 42, 0.08));
-          transition: var(--svms-btn-green-transition, transform 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease, background 180ms ease);
+          transition: background-color 140ms ease, border-color 140ms ease;
         }
         .incident-notify__open-module-btn:hover:not(:disabled) {
-          background: var(--svms-btn-green-bg-hover, linear-gradient(180deg, hsl(158, 56%, 29%) 0%, hsl(158, 70%, 15%) 100%));
-          border-color: var(--svms-btn-green-border-hover, hsl(158, 70%, 15%));
-          transform: translateY(-1.5px);
-          box-shadow: var(--svms-btn-green-shadow-hover, 0 8px 18px -4px rgba(18, 84, 56, 0.34));
+          background: var(--svms-btn-green-bg-hover, #0e3824);
+          border-color: var(--svms-btn-green-border-hover, #0a2a1b);
         }
         .incident-notify__open-module-btn:active:not(:disabled) {
-          background: var(--svms-btn-green-bg-active, linear-gradient(180deg, hsl(158, 64%, 20%) 0%, hsl(158, 74%, 13%) 100%));
-          transform: translateY(0) scale(0.985);
-          box-shadow: var(--svms-btn-green-shadow-active, 0 2px 5px rgba(18, 84, 56, 0.24));
+          background: var(--svms-btn-green-bg-active, #0a2a1b);
         }
 
         /* Review Modal Animations */
@@ -2841,40 +2645,37 @@ export default function IncidentNotificationMenu() {
           width: 100%;
           height: 100%;
           z-index: 99999;
-          background: rgba(15, 23, 42, 0.62);
-          backdrop-filter: blur(4px);
-          -webkit-backdrop-filter: blur(4px);
+          background: var(--svms-popup-backdrop, rgba(15, 23, 42, 0.48));
           display: flex;
           align-items: center;
           justify-content: center;
           padding: 16px;
           box-sizing: border-box;
-          will-change: opacity;
         }
         .incident-modal-backdrop.is-entering {
-          animation: modalBackdropEnter 200ms ease-out forwards;
+          animation: modalBackdropEnter 150ms ease-out forwards;
         }
         .incident-modal-backdrop.is-leaving {
-          animation: modalBackdropLeave 160ms ease-in forwards;
+          animation: modalBackdropLeave 130ms ease-in forwards;
           pointer-events: none;
         }
         .incident-modal-card {
           width: min(100%, 760px);
           max-height: calc(100vh - 32px);
           background: #ffffff;
-          border-radius: 16px;
-          border: 1px solid #e2e8f0;
-          box-shadow: 0 25px 50px -12px rgba(15, 23, 42, 0.25);
+          border-radius: 12px;
+          border: 1px solid #cbd5e1;
+          box-shadow: 0 20px 44px -12px rgba(15, 23, 42, 0.24);
           display: flex;
           flex-direction: column;
           overflow: hidden;
           margin: auto;
         }
         .incident-modal-backdrop.is-entering .incident-modal-card {
-          animation: modalCardEnter 200ms cubic-bezier(0.16, 1, 0.3, 1);
+          animation: modalCardEnter 160ms cubic-bezier(0.22, 1, 0.36, 1);
         }
         .incident-modal-backdrop.is-leaving .incident-modal-card {
-          animation: modalCardLeave 160ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
+          animation: modalCardLeave 130ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
         }
         @keyframes modalBackdropEnter {
           from { opacity: 0; }
@@ -2885,18 +2686,18 @@ export default function IncidentNotificationMenu() {
           to { opacity: 0; }
         }
         @keyframes modalCardEnter {
-          from { opacity: 0; transform: translateY(12px); }
+          from { opacity: 0; transform: translateY(6px); }
           to { opacity: 1; transform: none; }
         }
         @keyframes modalCardLeave {
-          from { opacity: 1; transform: translateY(0) scale(1); }
-          to { opacity: 0; transform: translateY(8px) scale(0.96); }
+          from { opacity: 1; transform: none; }
+          to { opacity: 0; transform: translateY(4px); }
         }
 
         .incident-modal-header {
           padding: 16px 20px;
           border-bottom: 1px solid #e2e8f0;
-          background: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
+          background: #ffffff;
           display: flex;
           align-items: center;
           justify-content: space-between;
@@ -2904,7 +2705,7 @@ export default function IncidentNotificationMenu() {
           flex-shrink: 0;
         }
         .incident-modal-header.is-disciplinary {
-          background: linear-gradient(180deg, #fffbeb 0%, #fef3c7 100%);
+          background: #fffbeb;
           border-bottom: 1px solid #fde68a;
         }
         .incident-modal-header-left {
@@ -3037,22 +2838,17 @@ export default function IncidentNotificationMenu() {
           white-space: nowrap;
         }
         .incident-modal-status-action-btn.is-confirm:not(.is-warn) {
-          background: var(--svms-btn-green-bg, linear-gradient(180deg, hsl(158, 55%, 26%) 0%, hsl(158, 64%, 20%) 100%));
+          background: var(--svms-btn-green-bg, #12472d);
           color: #ffffff;
-          border: 1px solid var(--svms-btn-green-border, hsl(158, 64%, 20%));
-          box-shadow: var(--svms-btn-green-shadow, 0 2px 4px rgba(15, 23, 42, 0.08));
-          transition: var(--svms-btn-green-transition, transform 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease, background 180ms ease);
+          border: 1px solid var(--svms-btn-green-border, #0e3824);
+          transition: background-color 140ms ease, border-color 140ms ease;
         }
         .incident-modal-status-action-btn.is-confirm:not(.is-warn):hover:not(:disabled) {
-          background: var(--svms-btn-green-bg-hover, linear-gradient(180deg, hsl(158, 56%, 29%) 0%, hsl(158, 70%, 15%) 100%));
-          border-color: var(--svms-btn-green-border-hover, hsl(158, 70%, 15%));
-          transform: translateY(-1.5px);
-          box-shadow: var(--svms-btn-green-shadow-hover, 0 8px 18px -4px rgba(18, 84, 56, 0.34));
+          background: var(--svms-btn-green-bg-hover, #0e3824);
+          border-color: var(--svms-btn-green-border-hover, #0a2a1b);
         }
         .incident-modal-status-action-btn.is-confirm:not(.is-warn):active:not(:disabled) {
-          background: var(--svms-btn-green-bg-active, linear-gradient(180deg, hsl(158, 64%, 20%) 0%, hsl(158, 74%, 13%) 100%));
-          transform: translateY(0) scale(0.985);
-          box-shadow: var(--svms-btn-green-shadow-active, 0 2px 5px rgba(18, 84, 56, 0.24));
+          background: var(--svms-btn-green-bg-active, #0a2a1b);
         }
         .incident-modal-status-action-btn.is-confirm.is-warn {
           background: #d97706;
@@ -3405,25 +3201,20 @@ export default function IncidentNotificationMenu() {
           gap: 6px;
           padding: 8px 16px;
           border-radius: 8px;
-          border: 1px solid var(--svms-btn-green-border, hsl(158, 64%, 20%));
-          background: var(--svms-btn-green-bg, linear-gradient(180deg, hsl(158, 55%, 26%) 0%, hsl(158, 64%, 20%) 100%));
+          border: 1px solid var(--svms-btn-green-border, #0e3824);
+          background: var(--svms-btn-green-bg, #12472d);
           color: #ffffff;
           font-size: 13px;
           font-weight: 600;
           cursor: pointer;
-          box-shadow: var(--svms-btn-green-shadow, 0 2px 4px rgba(15, 23, 42, 0.08));
-          transition: var(--svms-btn-green-transition, transform 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease, background 180ms ease);
+          transition: background-color 140ms ease, border-color 140ms ease;
         }
         .incident-modal-primary-btn:not(.is-warn):hover:not(:disabled) {
-          background: var(--svms-btn-green-bg-hover, linear-gradient(180deg, hsl(158, 56%, 29%) 0%, hsl(158, 70%, 15%) 100%));
-          border-color: var(--svms-btn-green-border-hover, hsl(158, 70%, 15%));
-          transform: translateY(-1.5px);
-          box-shadow: var(--svms-btn-green-shadow-hover, 0 8px 18px -4px rgba(18, 84, 56, 0.34));
+          background: var(--svms-btn-green-bg-hover, #0e3824);
+          border-color: var(--svms-btn-green-border-hover, #0a2a1b);
         }
         .incident-modal-primary-btn:not(.is-warn):active:not(:disabled) {
-          background: var(--svms-btn-green-bg-active, linear-gradient(180deg, hsl(158, 64%, 20%) 0%, hsl(158, 74%, 13%) 100%));
-          transform: translateY(0) scale(0.985);
-          box-shadow: var(--svms-btn-green-shadow-active, 0 2px 5px rgba(18, 84, 56, 0.24));
+          background: var(--svms-btn-green-bg-active, #0a2a1b);
         }
         .incident-modal-primary-btn.is-warn {
           background: #d97706;
@@ -3440,21 +3231,18 @@ export default function IncidentNotificationMenu() {
           width: 100%;
           height: 100%;
           z-index: 100000;
-          background: rgba(15, 23, 42, 0.92);
-          backdrop-filter: blur(8px);
-          -webkit-backdrop-filter: blur(8px);
+          background: rgba(15, 23, 42, 0.88);
           display: flex;
           align-items: center;
           justify-content: center;
           padding: 24px;
           box-sizing: border-box;
-          will-change: opacity;
         }
         .incident-lightbox-backdrop.is-entering {
-          animation: modalBackdropEnter 180ms ease-out forwards;
+          animation: modalBackdropEnter 150ms ease-out forwards;
         }
         .incident-lightbox-backdrop.is-leaving {
-          animation: modalBackdropLeave 150ms ease-in forwards;
+          animation: modalBackdropLeave 130ms ease-in forwards;
           pointer-events: none;
         }
         .incident-lightbox-close {

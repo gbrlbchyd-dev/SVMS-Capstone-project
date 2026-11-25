@@ -4,11 +4,8 @@ import path from "node:path";
 import crypto from "node:crypto";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-
-const require = createRequire(import.meta.url);
-const sqlite3 = require("sqlite3");
+import { openSvmsDatabase } from "../server/lib/encryptedSqlite.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -42,7 +39,9 @@ async function main() {
     }
   }
 
-  const db = new sqlite3.Database(tmpDb);
+  const db = await new Promise((resolve, reject) => {
+    const conn = openSvmsDatabase(tmpDb, (err) => (err ? reject(err) : resolve(conn)));
+  });
   const rawToken = `rules-${crypto.randomBytes(8).toString("hex")}`;
   const sessionHash = crypto.createHash("sha256").update(rawToken).digest("hex");
   const admin = await new Promise((resolve, reject) =>
@@ -94,7 +93,9 @@ async function main() {
 
     // 1. Database DepEd LRN migration audit
     await runCheck("DepEd LRN migration produces unique 12-digit numeric IDs", async () => {
-      const checkDb = new sqlite3.Database(tmpDb);
+      const checkDb = await new Promise((resolve, reject) => {
+        const conn = openSvmsDatabase(tmpDb, (err) => (err ? reject(err) : resolve(conn)));
+      });
       const rows = await new Promise((resolve, reject) =>
         checkDb.all(
           "SELECT student_id, student_number, department FROM students WHERE department IN ('Elementary', 'Junior High School', 'Senior High School')",
@@ -152,6 +153,49 @@ async function main() {
       return "HTTP 400 rejected invalid ID; HTTP 201 stored 402615999222";
     });
 
+    // 2b. College ID format separation & SHS strand storage
+    await runCheck("POST /api/students accepts hyphenated College ID and stores SHS strand", async () => {
+      const colRes = await fetch(`${BASE_URL}/api/students`, {
+        method: "POST",
+        headers: hdrs,
+        body: JSON.stringify({
+          student_number: "2026-0412A",
+          full_name: "Regression College Student",
+          gender: "Male",
+          department: "College",
+          year_level: "2nd Year",
+          section: "BSIT-2A",
+          violation_type: "Light Offenses",
+          specific_violation: "Uniform Violation",
+          created_at: today,
+        }),
+      });
+      assert.equal(colRes.status, 201, `Expected HTTP 201 for College alphanumeric-hyphen ID, got ${colRes.status}`);
+      const colData = await colRes.json();
+      assert.equal(colData?.student?.student_number, "2026-0412A");
+
+      const shsRes = await fetch(`${BASE_URL}/api/students`, {
+        method: "POST",
+        headers: hdrs,
+        body: JSON.stringify({
+          student_number: "402625999444",
+          full_name: "Regression SHS Strand Student",
+          gender: "Female",
+          department: "Senior High School",
+          year_level: "Grade 11",
+          strand: "STEM",
+          section: "STEM-A",
+          violation_type: "Light Offenses",
+          specific_violation: "Tardiness",
+          created_at: today,
+        }),
+      });
+      assert.equal(shsRes.status, 201, `Expected HTTP 201 for SHS student with strand, got ${shsRes.status}`);
+      const shsData = await shsRes.json();
+      assert.equal(shsData?.student?.strand, "STEM");
+      return "College ID 2026-0412A & SHS STEM strand stored cleanly";
+    });
+
     // 3. Resolved-case exclusion from department violation roster
     await runCheck("Resolving student violations excludes them from violations_only roster", async () => {
       assert(createdStudentId, "Missing test student from previous step");
@@ -163,7 +207,9 @@ async function main() {
         "Expected newly added student to appear in Elementary violations_only roster",
       );
 
-      const editDb = new sqlite3.Database(tmpDb);
+      const editDb = await new Promise((resolve, reject) => {
+        const conn = openSvmsDatabase(tmpDb, (err) => (err ? reject(err) : resolve(conn)));
+      });
       await new Promise((resolve, reject) =>
         editDb.run(
           "UPDATE violations SET status = 'Resolved', date_resolved = ? WHERE student_id = ?",
@@ -231,6 +277,37 @@ async function main() {
       const ref = String(createdRow.case_reference_no || "");
       assert(ref.startsWith("CASE-GO-"), `Expected CASE-GO-* reference, got "${ref}"`);
       return `Assigned ${ref}`;
+    });
+
+    // 5. Sub-Admin account deletion with historical activity_logs
+    await runCheck("DELETE /api/admin-users/:id removes Sub-Admin with activity logs while preserving SHA-256 audit chain", async () => {
+      const usersRes = await fetch(`${BASE_URL}/api/admin-users`, { headers: hdrs });
+      assert.equal(usersRes.status, 200, `Expected HTTP 200 from GET /api/admin-users, got ${usersRes.status}`);
+      const usersPayload = await usersRes.json();
+      const targetSubAdmin = (usersPayload.accounts || [])[0];
+      assert(targetSubAdmin?.id, "Expected at least one Sub-Admin account in sandbox DB");
+
+      const delRes = await fetch(`${BASE_URL}/api/admin-users/${targetSubAdmin.id}`, {
+        method: "DELETE",
+        headers: hdrs,
+      });
+      assert.equal(delRes.status, 200, `Expected HTTP 200 when deleting Sub-Admin #${targetSubAdmin.id}, got ${delRes.status}`);
+      const delPayload = await delRes.json();
+      assert.equal(delPayload.success, true, "Expected { success: true } from DELETE /api/admin-users/:id");
+
+      const afterRes = await fetch(`${BASE_URL}/api/admin-users`, { headers: hdrs });
+      const afterPayload = await afterRes.json();
+      assert.equal(
+        (afterPayload.accounts || []).some((u) => Number(u.id) === Number(targetSubAdmin.id)),
+        false,
+        `Sub-Admin #${targetSubAdmin.id} should no longer appear in /api/admin-users`,
+      );
+
+      const chainRes = await fetch(`${BASE_URL}/api/admin/audit-logs/verify-chain`, { headers: hdrs });
+      assert.equal(chainRes.status, 200, `Expected HTTP 200 from audit chain verification, got ${chainRes.status}`);
+      const chainPayload = await chainRes.json();
+      assert.equal(chainPayload.valid, true, `Expected valid audit chain after Sub-Admin deletion: ${chainPayload.reason || ""}`);
+      return `Deleted Sub-Admin #${targetSubAdmin.id} (${targetSubAdmin.username}); ${chainPayload.totalVerifiedRows} audit log rows verified`;
     });
 
     const passedCount = results.filter((r) => r.passed).length;

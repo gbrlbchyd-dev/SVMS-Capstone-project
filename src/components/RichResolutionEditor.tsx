@@ -442,212 +442,221 @@ export const RichResolutionEditor: React.FC<RichResolutionEditorProps> = ({
   return (
     <div className="res-word-shell">
       <div className="res-word-toolbar" role="toolbar" aria-label="Resolution formatting toolbar">
-        <div className="res-word-group">
-          <UnifiedSelect
-            compact
-            preserveFocus
-            className="res-word-select"
-            aria-label="Font size"
-            title="Font Size (pt)"
-            value={String(toolbarState.fontSizePt)}
-            onChange={(e) => applyFontSizePt(Number(e.target.value))}
-          >
-            {FONT_SIZE_OPTIONS.map((pt) => (
-              <option key={pt} value={pt}>
-                {pt} pt
-              </option>
-            ))}
-          </UnifiedSelect>
+        <div className="res-word-region" role="group" aria-label="Typography and font formatting">
+          <span className="res-word-region__label">Format</span>
+          <div className="res-word-group">
+            <UnifiedSelect
+              compact
+              preserveFocus
+              className="res-word-select"
+              aria-label="Font size"
+              title="Font Size (pt)"
+              value={String(toolbarState.fontSizePt)}
+              onChange={(e) => applyFontSizePt(Number(e.target.value))}
+            >
+              {FONT_SIZE_OPTIONS.map((pt) => (
+                <option key={pt} value={pt}>
+                  {pt} pt
+                </option>
+              ))}
+            </UnifiedSelect>
 
-          <button
-            type="button"
-            className={`res-word-btn${toolbarState.bold ? " is-active" : ""}`}
-            title="Bold (Ctrl+B)"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              execFormatCommand("bold");
-            }}
-          >
-            <Bold size={14} />
-          </button>
-          <button
-            type="button"
-            className={`res-word-btn${toolbarState.italic ? " is-active" : ""}`}
-            title="Italic (Ctrl+I)"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              execFormatCommand("italic");
-            }}
-          >
-            <Italic size={14} />
-          </button>
-          <button
-            type="button"
-            className={`res-word-btn${toolbarState.underline ? " is-active" : ""}`}
-            title="Underline (Ctrl+U)"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              execFormatCommand("underline");
-            }}
-          >
-            <Underline size={14} />
-          </button>
-          <button
-            type="button"
-            className="res-word-btn"
-            title="Clear inline formatting"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              execFormatCommand("removeFormat");
-            }}
-          >
-            <RemoveFormatting size={14} />
-          </button>
+            <button
+              type="button"
+              className={`res-word-btn${toolbarState.bold ? " is-active" : ""}`}
+              title="Bold (Ctrl+B)"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                execFormatCommand("bold");
+              }}
+            >
+              <Bold size={14} />
+            </button>
+            <button
+              type="button"
+              className={`res-word-btn${toolbarState.italic ? " is-active" : ""}`}
+              title="Italic (Ctrl+I)"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                execFormatCommand("italic");
+              }}
+            >
+              <Italic size={14} />
+            </button>
+            <button
+              type="button"
+              className={`res-word-btn${toolbarState.underline ? " is-active" : ""}`}
+              title="Underline (Ctrl+U)"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                execFormatCommand("underline");
+              }}
+            >
+              <Underline size={14} />
+            </button>
+            <button
+              type="button"
+              className="res-word-btn"
+              title="Clear inline formatting"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                execFormatCommand("removeFormat");
+              }}
+            >
+              <RemoveFormatting size={14} />
+            </button>
+          </div>
         </div>
 
-        <span className="res-word-sep" />
-
-        <div className="res-word-group">
-          <button
-            type="button"
-            className={`res-word-btn${toolbarState.align === "left" ? " is-active" : ""}`}
-            title="Align Left"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              applyParagraphAlignment("left");
-            }}
-          >
-            <AlignLeft size={14} />
-          </button>
-          <button
-            type="button"
-            className={`res-word-btn${toolbarState.align === "center" ? " is-active" : ""}`}
-            title="Center"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              applyParagraphAlignment("center");
-            }}
-          >
-            <AlignCenter size={14} />
-          </button>
-          <button
-            type="button"
-            className={`res-word-btn${toolbarState.align === "right" ? " is-active" : ""}`}
-            title="Align Right"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              applyParagraphAlignment("right");
-            }}
-          >
-            <AlignRight size={14} />
-          </button>
-          <button
-            type="button"
-            className={`res-word-btn${toolbarState.align === "justify" ? " is-active" : ""}`}
-            title="Justify"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              applyParagraphAlignment("justify");
-            }}
-          >
-            <AlignJustify size={14} />
-          </button>
+        <div className="res-word-region" role="group" aria-label="Paragraph alignment">
+          <span className="res-word-region__label">Align</span>
+          <div className="res-word-group">
+            <button
+              type="button"
+              className={`res-word-btn${toolbarState.align === "left" ? " is-active" : ""}`}
+              title="Align Left"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                applyParagraphAlignment("left");
+              }}
+            >
+              <AlignLeft size={14} />
+            </button>
+            <button
+              type="button"
+              className={`res-word-btn${toolbarState.align === "center" ? " is-active" : ""}`}
+              title="Center"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                applyParagraphAlignment("center");
+              }}
+            >
+              <AlignCenter size={14} />
+            </button>
+            <button
+              type="button"
+              className={`res-word-btn${toolbarState.align === "right" ? " is-active" : ""}`}
+              title="Align Right"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                applyParagraphAlignment("right");
+              }}
+            >
+              <AlignRight size={14} />
+            </button>
+            <button
+              type="button"
+              className={`res-word-btn${toolbarState.align === "justify" ? " is-active" : ""}`}
+              title="Justify"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                applyParagraphAlignment("justify");
+              }}
+            >
+              <AlignJustify size={14} />
+            </button>
+          </div>
         </div>
 
-        <span className="res-word-sep" />
-
-        <div className="res-word-group">
-          <button
-            type="button"
-            className="res-word-btn"
-            title="Insert Tab Indent (or press Tab)"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              insertTabStopAtCaret();
-            }}
-          >
-            <Indent size={14} />
-          </button>
-          <button
-            type="button"
-            className="res-word-btn"
-            title="Decrease Indent (Shift+Tab)"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              removeLeadingTabOrIndent();
-            }}
-          >
-            <Outdent size={14} />
-          </button>
-          <button
-            type="button"
-            className="res-word-btn"
-            title="Bulleted List"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              execFormatCommand("insertUnorderedList");
-            }}
-          >
-            <List size={14} />
-          </button>
-          <button
-            type="button"
-            className="res-word-btn"
-            title="Numbered List"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              execFormatCommand("insertOrderedList");
-            }}
-          >
-            <ListOrdered size={14} />
-          </button>
+        <div className="res-word-region" role="group" aria-label="Indentation and lists">
+          <span className="res-word-region__label">Lists &amp; Indent</span>
+          <div className="res-word-group">
+            <button
+              type="button"
+              className="res-word-btn"
+              title="Insert Tab Indent (or press Tab)"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                insertTabStopAtCaret();
+              }}
+            >
+              <Indent size={14} />
+            </button>
+            <button
+              type="button"
+              className="res-word-btn"
+              title="Decrease Indent (Shift+Tab)"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                removeLeadingTabOrIndent();
+              }}
+            >
+              <Outdent size={14} />
+            </button>
+            <button
+              type="button"
+              className="res-word-btn"
+              title="Bulleted List"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                execFormatCommand("insertUnorderedList");
+              }}
+            >
+              <List size={14} />
+            </button>
+            <button
+              type="button"
+              className="res-word-btn"
+              title="Numbered List"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                execFormatCommand("insertOrderedList");
+              }}
+            >
+              <ListOrdered size={14} />
+            </button>
+          </div>
         </div>
 
-        <span className="res-word-sep" />
-
-        <div className="res-word-group">
-          <UnifiedSelect
-            compact
-            preserveFocus
-            className="res-word-select"
-            aria-label="Line spacing"
-            title="Line Spacing"
-            value={toolbarState.lineHeight}
-            onChange={(e) => applyLineHeight(e.target.value)}
-          >
-            {LINE_SPACING_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                LS: {opt.label}
-              </option>
-            ))}
-          </UnifiedSelect>
-          <UnifiedSelect
-            compact
-            preserveFocus
-            className="res-word-select"
-            aria-label="Paragraph spacing"
-            title="Space After Paragraph"
-            value={toolbarState.paraSpacingPt}
-            onChange={(e) => applyParagraphSpacing(e.target.value)}
-          >
-            {PARAGRAPH_SPACING_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                Gap: {opt.label}
-              </option>
-            ))}
-          </UnifiedSelect>
+        <div className="res-word-region" role="group" aria-label="Line and paragraph spacing">
+          <span className="res-word-region__label">Spacing</span>
+          <div className="res-word-group">
+            <UnifiedSelect
+              compact
+              preserveFocus
+              className="res-word-select"
+              aria-label="Line spacing"
+              title="Line Spacing"
+              value={toolbarState.lineHeight}
+              onChange={(e) => applyLineHeight(e.target.value)}
+            >
+              {LINE_SPACING_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  LS: {opt.label}
+                </option>
+              ))}
+            </UnifiedSelect>
+            <UnifiedSelect
+              compact
+              preserveFocus
+              className="res-word-select"
+              aria-label="Paragraph spacing"
+              title="Space After Paragraph"
+              value={toolbarState.paraSpacingPt}
+              onChange={(e) => applyParagraphSpacing(e.target.value)}
+            >
+              {PARAGRAPH_SPACING_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  Gap: {opt.label}
+                </option>
+              ))}
+            </UnifiedSelect>
+          </div>
         </div>
 
         {onResetTemplate && (
-          <button
-            type="button"
-            className="res-word-reset-btn"
-            title="Restore formal letter template with auto-bolded student & offense terms"
-            onClick={onResetTemplate}
-          >
-            <RotateCcw size={12} />
-            <span>Reset Formal Template</span>
-          </button>
+          <div className="res-word-region res-word-region--reset">
+            <span className="res-word-region__label">Template</span>
+            <button
+              type="button"
+              className="res-word-reset-btn"
+              title="Restore formal letter template with auto-bolded student & offense terms"
+              onClick={onResetTemplate}
+            >
+              <RotateCcw size={12} />
+              <span>Reset Formal Template</span>
+            </button>
+          </div>
         )}
       </div>
 

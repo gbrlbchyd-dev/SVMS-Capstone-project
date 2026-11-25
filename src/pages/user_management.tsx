@@ -15,9 +15,11 @@ import { useNavigate } from "react-router-dom";
 import AppHeader from "../components/AppHeader";
 import AdminSidebar from "../components/AdminSidebar";
 import { useSettingsSubmoduleSwitch } from "../lib/settingsNavigation";
+import { SettingsBreadcrumb } from "../components/SettingsSubmoduleBar";
 import AssociateSuperAdminModal from "../components/auth/AssociateSuperAdminModal";
 import SubAdminEnrollmentModal from "../components/auth/SubAdminEnrollmentModal";
-import { FloatingPopupToast } from "../components/PopupSystem";
+import { FloatingPopupToast, PopupAlertBanner, UnifiedModal } from "../components/PopupSystem";
+import { CONTACT_NUMBER_MAX_DIGITS, sanitizeContactNumber } from "../lib/contactNumber";
 import { handleFormalNameInput } from "../lib/nameFormat";
 
 interface User {
@@ -229,7 +231,6 @@ export default function UserManagement() {
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
-    window.setTimeout(() => setToast(null), 3200);
   }, []);
 
   const formatAdminUser = (row: AdminUserRow): User => ({
@@ -489,7 +490,7 @@ export default function UserManagement() {
       username: user.username,
       fullName: user.fullName,
       role: user.role,
-      contact: user.contact,
+      contact: sanitizeContactNumber(user.contact || ""),
       address: user.address,
       profile: user.profile,
       email: user.email,
@@ -544,15 +545,16 @@ export default function UserManagement() {
         }),
       });
 
-      const data = await readApiResponse<{ account?: AdminUserRow }>(
+      const data = await readApiResponse<{ account?: AdminUserRow } & Partial<AdminUserRow>>(
         response,
         "Failed to update department counselor account.",
       );
-      if (!data.account) {
+      const accountPayload = data.account ?? (typeof data.id === "number" ? (data as AdminUserRow) : null);
+      if (!accountPayload) {
         throw new Error("The server returned an invalid account payload.");
       }
 
-      const updatedUser = formatAdminUser(data.account);
+      const updatedUser = formatAdminUser(accountPayload);
       setDepts((prev) =>
         prev.map((d) =>
           d.id === modal.deptId
@@ -638,18 +640,17 @@ export default function UserManagement() {
         method: "DELETE",
       });
 
-      if (!response.ok) {
-        const message = await response.text();
-        throw new Error(message || "Failed to delete department counselor.");
-      }
+      await readApiResponse<{ success?: boolean }>(
+        response,
+        "Failed to delete department counselor.",
+      );
 
       const deletedUser = modal.user;
       setDepts((prev) =>
-        prev.map((d) =>
-          d.id === modal.deptId
-            ? { ...d, users: d.users.filter((u) => u.id !== deletedUser.id) }
-            : d,
-        ),
+        prev.map((d) => ({
+          ...d,
+          users: d.users.filter((u) => u.id !== deletedUser.id),
+        })),
       );
       setModal({ type: null, deptId: null, user: null });
       showToast("Department counselor account removed.");
@@ -661,6 +662,8 @@ export default function UserManagement() {
   };
 
   // ── Filtering & Derived Counts ──────────────────────────────────────────────
+  const filteredAssociates = associateSuperAdmins;
+
   const filteredDepartments = useMemo(() => {
     return depts
       .map((dept) => ({
@@ -717,19 +720,20 @@ export default function UserManagement() {
             {/* Enterprise Header Bar (matches Activity Log & Academic Settings) */}
             <header className="um-header-bar">
               <div className="um-header-left">
+                <SettingsBreadcrumb variant="super-admin" currentLabel="User Accounts" />
                 <div className="um-header-title-row">
-                  <h1 className="um-header-title">User & Authority Management</h1>
+                  <h1 className="um-header-title">User Accounts</h1>
                   <span className="um-header-chip">
                     {totalSuperAdminsCount + totalCounselors} Accounts · {4 - vacantDepartmentsCount}/4 Staffed
                   </span>
                 </div>
                 <p className="um-header-sub">
-                  Administer Super Admin authorities and department Guidance Counselor seats with
-                  mandatory two-factor enrollment.
+                  Manage Super Admin accounts and assign Guidance Counselors to each academic
+                  department with two-factor authentication.
                 </p>
               </div>
 
-              <div className="um-header-actions">
+              <div className="um-header-actions svms-common-region" role="group" aria-label="User management actions">
                 <button
                   type="button"
                   className="um-btn um-btn-secondary"
@@ -799,14 +803,17 @@ export default function UserManagement() {
                 </div>
 
                 <span className="um-toolbar-meta um-mono">
-                  TOTP Handover Policy: Enforced
+                  2FA Security: Required for All Accounts
                 </span>
               </section>
 
               {error && (
-                <div className="modal-banner is-danger" role="alert">
-                  {error}
-                </div>
+                <PopupAlertBanner
+                  kind="error"
+                  compact
+                  message={error}
+                  onDismiss={() => setError(null)}
+                />
               )}
 
               {/* Asymmetric 70% / 30% Desktop Workspace Split */}
@@ -818,19 +825,22 @@ export default function UserManagement() {
                       <div className="um-panel-header">
                         <div className="um-section-title-group">
                           <h2 id="um-super-admin-heading" className="um-section-title">
-                            Super Admin Authority
+                            Super Admin Accounts
                           </h2>
                           <p className="um-section-subtitle">
-                            Primary governance seat and delegated Associate Super Admin accounts
+                            Main Super Admin and backup Associate Super Admin accounts
                           </p>
                         </div>
                       </div>
 
                       <div className="um-panel-body">
                         {associateError && (
-                          <div className="modal-banner is-danger" role="alert">
-                            {associateError}
-                          </div>
+                          <PopupAlertBanner
+                            kind="error"
+                            compact
+                            message={associateError}
+                            onDismiss={() => setAssociateError("")}
+                          />
                         )}
 
                         {/* Elevated Primary Authority Row */}
@@ -843,7 +853,7 @@ export default function UserManagement() {
                                 </h3>
                                 <span className="um-governor-badge">
                                   <Crown size={12} strokeWidth={2} aria-hidden="true" />
-                                  Primary Authority
+                                  Main Super Admin
                                 </span>
                               </div>
                               <div className="um-primary-meta">
@@ -851,7 +861,7 @@ export default function UserManagement() {
                                   @{primarySuperAdmin.username}
                                 </span>
                                 <span className="um-primary-meta-item um-mono">
-                                  {primarySuperAdmin.email || "No institutional email set"}
+                                  {primarySuperAdmin.email || "No school email set"}
                                 </span>
                               </div>
                             </div>
@@ -870,7 +880,7 @@ export default function UserManagement() {
                               >
                                 {primarySuperAdmin.two_factor_enabled === true ||
                                   Number(primarySuperAdmin.two_factor_enabled) === 1
-                                  ? "TOTP Enrolled"
+                                  ? "2FA Active"
                                   : "2FA Pending"}
                               </span>
                             </div>
@@ -881,13 +891,13 @@ export default function UserManagement() {
 
                         <div className="um-sub-heading-row">
                           <h3 className="um-sub-heading">
-                            Associate Super Admins ({associateSuperAdmins.length})
+                            Associate Super Admins ({filteredAssociates.length})
                           </h3>
                         </div>
 
-                        {associateSuperAdmins.length > 0 ? (
+                        {filteredAssociates.length > 0 ? (
                           <div className="um-associates-grid">
-                            {associateSuperAdmins.map((account) => {
+                            {filteredAssociates.map((account) => {
                               const isPermanentlyRevoked = Boolean(account.permanently_disabled);
                               const isActive = Boolean(account.is_active) && !isPermanentlyRevoked;
                               const hasTwoFactor =
@@ -934,7 +944,7 @@ export default function UserManagement() {
 
                                   <div className="um-associate-details">
                                     <div className="um-detail-pair">
-                                      <span className="um-detail-label">Institutional Email</span>
+                                      <span className="um-detail-label">School Email</span>
                                       <span className="um-detail-value um-mono" title={account.email || "—"}>
                                         {account.email || "—"}
                                       </span>
@@ -946,7 +956,7 @@ export default function UserManagement() {
                                           className={`um-security-badge ${hasTwoFactor ? "is-enrolled" : "is-pending"
                                             }`}
                                         >
-                                          {hasTwoFactor ? "TOTP Enrolled" : "2FA Pending"}
+                                          {hasTwoFactor ? "2FA Active" : "2FA Pending"}
                                         </span>
                                       </span>
                                     </div>
@@ -957,8 +967,8 @@ export default function UserManagement() {
                                       </span>
                                     </div>
                                     <div className="um-detail-pair">
-                                      <span className="um-detail-label">Governance Scope</span>
-                                      <span className="um-detail-value">Delegated Review & Audit</span>
+                                      <span className="um-detail-label">Access Level</span>
+                                      <span className="um-detail-value">Full Review &amp; Reports</span>
                                     </div>
                                   </div>
 
@@ -1070,19 +1080,26 @@ export default function UserManagement() {
                             Department Guidance Counselors
                           </h2>
                           <p className="um-section-subtitle">
-                            Assigned Sub-Admin counselor seats and succession handover across 4
-                            academic departments
+                            Assigned Guidance Counselors across the 4 academic departments
                           </p>
                         </div>
                       </div>
 
                       <div className="um-panel-body">
                         {loading ? (
-                          <div className="um-empty-panel">Loading department governance roster...</div>
+                          <div className="um-roster-matrix" aria-label="Loading counselor accounts">
+                            {[0, 1, 2, 3].map((idx) => (
+                              <div key={idx} className="um-dept-card" style={{ gap: 12 }}>
+                                <span className="svms-skeleton" style={{ width: "48%", height: 18 }} />
+                                <span className="svms-skeleton" style={{ width: "85%", height: 14 }} />
+                                <span className="svms-skeleton" style={{ width: "68%", height: 14 }} />
+                              </div>
+                            ))}
+                          </div>
                         ) : filteredDepartments.length === 0 ? (
                           <div className="um-empty-panel">
                             {activeFilter === "vacant" && vacantDepartmentsCount === 0
-                              ? "Every academic department currently has an enrolled Guidance Counselor."
+                              ? "Every academic department currently has an assigned Guidance Counselor."
                               : "No department counselor records match your selected filter."}
                           </div>
                         ) : (
@@ -1110,8 +1127,8 @@ export default function UserManagement() {
                                   {dept.users.length === 0 ? (
                                     <div className="um-vacant-state">
                                       <p className="um-vacant-text">
-                                        Position Vacant — Enroll a department guidance counselor with
-                                        authenticator-enforced onboarding.
+                                        No counselor assigned yet — Add a guidance counselor for this
+                                        department.
                                       </p>
                                       <button
                                         type="button"
@@ -1119,7 +1136,7 @@ export default function UserManagement() {
                                         onClick={() => setNewSubAdminDepartment(dept.name)}
                                       >
                                         <Plus size={15} strokeWidth={1.75} />
-                                        Enroll Counselor with 2FA
+                                        Add Counselor
                                       </button>
                                     </div>
                                   ) : (
@@ -1143,7 +1160,7 @@ export default function UserManagement() {
                                             className={`um-security-badge ${user.twoFactorEnabled ? "is-enrolled" : "is-pending"
                                               }`}
                                           >
-                                            {user.twoFactorEnabled ? "TOTP Enrolled" : "2FA Pending"}
+                                            {user.twoFactorEnabled ? "2FA Active" : "2FA Pending"}
                                           </span>
                                         </div>
 
@@ -1163,12 +1180,12 @@ export default function UserManagement() {
                                           </div>
 
                                           <div className="um-detail-pair" style={{ gridColumn: "1 / -1" }}>
-                                            <span className="um-detail-label">Institutional Email</span>
+                                            <span className="um-detail-label">School Email</span>
                                             <span
                                               className="um-detail-value um-mono"
                                               title={user.email || "—"}
                                             >
-                                              {user.email || "No institutional email set"}
+                                              {user.email || "No school email set"}
                                             </span>
                                           </div>
                                         </div>
@@ -1181,7 +1198,7 @@ export default function UserManagement() {
                                               onClick={() => openTransferUser(dept.id, user)}
                                             >
                                               <RefreshCw size={15} strokeWidth={1.75} />
-                                              Succession / Handover
+                                              Replace Counselor
                                             </button>
                                           )}
 
@@ -1216,11 +1233,11 @@ export default function UserManagement() {
                   )}
                 </div>
 
-                {/* Right 30% Contextual Governance Rail */}
-                <aside className="um-rail-column" aria-label="Governance telemetry and compliance">
+                {/* Right 30% Account Summary Rail */}
+                <aside className="um-rail-column" aria-label="Account summary and security status">
                   <section className="um-panel">
                     <div className="um-rail-panel-header">
-                      <h2 className="um-rail-panel-title">Governance Summary</h2>
+                      <h2 className="um-rail-panel-title">Account Summary</h2>
                       <span className="um-status-pill um-status-active">
                         <span className="um-status-dot" aria-hidden="true" />
                         Live
@@ -1229,7 +1246,7 @@ export default function UserManagement() {
                     <div className="um-rail-panel-body">
                       <ul className="um-kv-list">
                         <li className="um-kv-row">
-                          <span className="um-kv-label">Primary Authority</span>
+                          <span className="um-kv-label">Main Super Admin</span>
                           <span className="um-kv-value">{primarySuperAdmin ? "1 Assigned" : "0"}</span>
                         </li>
                         <li className="um-kv-row">
@@ -1239,7 +1256,7 @@ export default function UserManagement() {
                           </span>
                         </li>
                         <li className="um-kv-row">
-                          <span className="um-kv-label">Enrolled Counselors</span>
+                          <span className="um-kv-label">Assigned Counselors</span>
                           <span className="um-kv-value">{totalCounselors}</span>
                         </li>
                         <li className="um-kv-row">
@@ -1247,7 +1264,7 @@ export default function UserManagement() {
                           <span className="um-kv-value">{vacantDepartmentsCount} / 4</span>
                         </li>
                         <li className="um-kv-row">
-                          <span className="um-kv-label">Counselor TOTP Coverage</span>
+                          <span className="um-kv-label">Counselors with 2FA</span>
                           <span className="um-kv-value">
                             {totalCounselors > 0
                               ? `${totpEnrolledCounselors}/${totalCounselors}`
@@ -1260,7 +1277,7 @@ export default function UserManagement() {
 
                   <section className="um-panel">
                     <div className="um-rail-panel-header">
-                      <h2 className="um-rail-panel-title">Department 2FA Matrix</h2>
+                      <h2 className="um-rail-panel-title">Department 2FA Status</h2>
                     </div>
                     <div className="um-rail-panel-body">
                       <table className="um-matrix-table">
@@ -1306,21 +1323,21 @@ export default function UserManagement() {
 
                   <section className="um-panel">
                     <div className="um-rail-panel-header">
-                      <h2 className="um-rail-panel-title">Authority & Access Policy</h2>
+                      <h2 className="um-rail-panel-title">Account Security Rules</h2>
                     </div>
                     <div className="um-rail-panel-body">
                       <ul className="um-policy-list">
                         <li>
-                          <strong>Single Primary Authority:</strong> Only one Primary Super Admin
-                          holds promotion and revocation keys at any time.
+                          <strong>One Main Super Admin:</strong> Only one Main Super Admin can
+                          promote, suspend, or remove other admin accounts.
                         </li>
                         <li>
-                          <strong>Mandatory TOTP Enrollment:</strong> Every new Sub-Admin and Associate
-                          must verify a 6-digit authenticator code prior to activation.
+                          <strong>2FA Required:</strong> Every new counselor and associate must
+                          verify a 6-digit app code before the account is created.
                         </li>
                         <li>
-                          <strong>Auditable Handover:</strong> Counselor succession preserves case
-                          continuity while issuing a clean credential set.
+                          <strong>Safe Account Replacement:</strong> Replacing a counselor keeps
+                          all department student cases intact while issuing a fresh login for the new counselor.
                         </li>
                       </ul>
                     </div>
@@ -1341,272 +1358,318 @@ export default function UserManagement() {
             const deptName = newSubAdminDepartment;
             setNewSubAdminDepartment(null);
             await loadUsers();
-            showToast(`Enrolled Sub Admin with 2FA in ${deptName}.`);
+            showToast(`Created counselor account with 2FA in ${deptName}.`);
           }}
         />
       )}
 
       {/* Edit Department Counselor Modal */}
-      {modal.type === "edit" && modal.user && (
-        <div
-          className="modal-overlay"
-          onClick={() => !saving && setModal({ type: null, deptId: null, user: null })}
-        >
-          <div className="modal modal-wide" onClick={(e) => e.stopPropagation()}>
-            <h2>Edit Department Counselor</h2>
-            <p>
+      <UnifiedModal
+        open={modal.type === "edit" && Boolean(modal.user)}
+        onClose={() => setModal({ type: null, deptId: null, user: null })}
+        busy={saving}
+        size="lg"
+        className="svms-modal-card--w620"
+        tone="emerald"
+        eyebrow={depts.find((d) => d.id === modal.deptId)?.badgeLabel || "Department Counselor"}
+        title="Edit Department Counselor"
+        subtitle={
+          modal.user ? (
+            <>
               Update profile metadata for <strong>{modal.user.fullName}</strong> in{" "}
               <strong>{depts.find((d) => d.id === modal.deptId)?.name}</strong>.
-            </p>
-
-            <div className="modal-grid-2">
-              <div className="modal-field">
-                <label htmlFor="um-edit-fullname">Full Name</label>
-                <input
-                  id="um-edit-fullname"
-                  type="text"
-                  value={form.fullName}
-                  onChange={(e) =>
-                    handleFormalNameInput(e.target, (fullName) =>
-                      setForm((f) => ({ ...f, fullName })),
-                    )
-                  }
-                />
-              </div>
-              <div className="modal-field">
-                <label htmlFor="um-edit-role">Title / Position</label>
-                <input
-                  id="um-edit-role"
-                  type="text"
-                  placeholder="e.g. RGC"
-                  value={form.role}
-                  onChange={(e) => setForm((f) => ({ ...f, role: e.target.value }))}
-                />
-              </div>
-              <div className="modal-field">
-                <label htmlFor="um-edit-username">Username</label>
-                <input
-                  id="um-edit-username"
-                  type="text"
-                  value={form.username}
-                  onChange={(e) => setForm((f) => ({ ...f, username: e.target.value }))}
-                />
-              </div>
-              <div className="modal-field">
-                <label htmlFor="um-edit-email">Institutional Email</label>
-                <input
-                  id="um-edit-email"
-                  type="email"
-                  value={form.email}
-                  onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
-                />
-              </div>
-              <div className="modal-field">
-                <label htmlFor="um-edit-contact">Contact Number</label>
-                <input
-                  id="um-edit-contact"
-                  type="text"
-                  value={form.contact}
-                  onChange={(e) => setForm((f) => ({ ...f, contact: e.target.value }))}
-                />
-              </div>
-              <div className="modal-field">
-                <label htmlFor="um-edit-address">Office / Address</label>
-                <input
-                  id="um-edit-address"
-                  type="text"
-                  value={form.address}
-                  onChange={(e) => setForm((f) => ({ ...f, address: e.target.value }))}
-                />
-              </div>
-            </div>
-
-            {modalError && (
-              <div className="modal-error" role="alert">
-                {modalError}
-              </div>
-            )}
-
-            <div className="modal-buttons">
-              <button
-                type="button"
-                className="modal-btn-cancel"
-                disabled={saving}
-                onClick={() => setModal({ type: null, deptId: null, user: null })}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="modal-btn-confirm"
-                disabled={saving}
-                onClick={() => void handleEditUser()}
-              >
-                {saving ? "Saving..." : "Save Changes"}
-              </button>
-            </div>
+            </>
+          ) : undefined
+        }
+        icon={<Edit3 size={19} />}
+        onSubmit={(e) => {
+          e.preventDefault();
+          void handleEditUser();
+        }}
+        footer={
+          <>
+            <button
+              type="button"
+              className="svms-popup-btn svms-popup-btn--secondary"
+              disabled={saving}
+              onClick={() => setModal({ type: null, deptId: null, user: null })}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="svms-popup-btn svms-popup-btn--primary"
+              disabled={saving}
+            >
+              {saving ? "Saving..." : "Save Changes"}
+            </button>
+          </>
+        }
+      >
+        <div className="svms-popup-grid">
+          <div className="svms-popup-field">
+            <label className="svms-popup-label" htmlFor="um-edit-fullname">
+              Full Name
+            </label>
+            <input
+              id="um-edit-fullname"
+              className="svms-popup-input"
+              type="text"
+              autoFocus
+              value={form.fullName}
+              onChange={(e) =>
+                handleFormalNameInput(e.target, (fullName) =>
+                  setForm((f) => ({ ...f, fullName })),
+                )
+              }
+            />
+          </div>
+          <div className="svms-popup-field">
+            <label className="svms-popup-label" htmlFor="um-edit-role">
+              Title / Position
+            </label>
+            <input
+              id="um-edit-role"
+              className="svms-popup-input"
+              type="text"
+              placeholder="e.g. RGC"
+              value={form.role}
+              onChange={(e) => setForm((f) => ({ ...f, role: e.target.value }))}
+            />
+          </div>
+          <div className="svms-popup-field">
+            <label className="svms-popup-label" htmlFor="um-edit-username">
+              Username
+            </label>
+            <input
+              id="um-edit-username"
+              className="svms-popup-input"
+              type="text"
+              value={form.username}
+              onChange={(e) => setForm((f) => ({ ...f, username: e.target.value }))}
+            />
+          </div>
+          <div className="svms-popup-field">
+            <label className="svms-popup-label" htmlFor="um-edit-email">
+              Institutional Email
+            </label>
+            <input
+              id="um-edit-email"
+              className="svms-popup-input"
+              type="email"
+              value={form.email}
+              onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
+            />
+          </div>
+          <div className="svms-popup-field">
+            <label className="svms-popup-label" htmlFor="um-edit-contact">
+              Contact Number
+            </label>
+            <input
+              id="um-edit-contact"
+              className="svms-popup-input"
+              type="text"
+              inputMode="numeric"
+              maxLength={CONTACT_NUMBER_MAX_DIGITS}
+              placeholder="09XXXXXXXXX"
+              value={form.contact}
+              onChange={(e) => setForm((f) => ({ ...f, contact: sanitizeContactNumber(e.target.value) }))}
+            />
+          </div>
+          <div className="svms-popup-field">
+            <label className="svms-popup-label" htmlFor="um-edit-address">
+              Office / Address
+            </label>
+            <input
+              id="um-edit-address"
+              className="svms-popup-input"
+              type="text"
+              value={form.address}
+              onChange={(e) => setForm((f) => ({ ...f, address: e.target.value }))}
+            />
           </div>
         </div>
-      )}
 
-      {/* Counselor Succession & Account Handover Modal */}
-      {modal.type === "transfer" && modal.user && (
-        <div
-          className="modal-overlay"
-          onClick={() => !saving && setModal({ type: null, deptId: null, user: null })}
-        >
-          <div className="modal modal-wide" onClick={(e) => e.stopPropagation()}>
-            <h2>Counselor Succession / Handover</h2>
-            <p>
-              Transferring <strong>{modal.user.fullName}</strong>'s{" "}
-              <strong>{depts.find((d) => d.id === modal.deptId)?.name}</strong> department account
-              to an incoming counselor.
-            </p>
+        {modalError && <PopupAlertBanner kind="error" compact message={modalError} />}
+      </UnifiedModal>
 
-            <div className="modal-banner is-info">
-              <strong>Successor Provisioning:</strong> Transfers this department's management rights
-              to the new counselor. Historical violation dockets, complaints, and investigation notes
-              are permanently preserved under this department.
-              <ul className="modal-banner-list">
-                <li>
-                  Automatically invalidates the former counselor's active sessions, password, and
-                  TOTP secret.
-                </li>
-                <li>
-                  Prompts the successor to register a fresh authenticator on their first sign-in.
-                </li>
-              </ul>
-            </div>
+      {/* Replace Department Counselor Modal */}
+      <UnifiedModal
+        open={modal.type === "transfer" && Boolean(modal.user)}
+        onClose={() => setModal({ type: null, deptId: null, user: null })}
+        busy={saving}
+        size="lg"
+        className="svms-modal-card--w620"
+        tone="emerald"
+        eyebrow="Department Account Replacement"
+        title="Replace Department Counselor"
+        subtitle={
+          modal.user ? (
+            <>
+              Assigning a new counselor to replace <strong>{modal.user.fullName}</strong> in{" "}
+              <strong>{depts.find((d) => d.id === modal.deptId)?.name}</strong>.
+            </>
+          ) : undefined
+        }
+        icon={<RefreshCw size={19} />}
+        onSubmit={(e) => {
+          e.preventDefault();
+          void handleTransferUser();
+        }}
+        footer={
+          <>
+            <button
+              type="button"
+              className="svms-popup-btn svms-popup-btn--secondary"
+              disabled={saving}
+              onClick={() => setModal({ type: null, deptId: null, user: null })}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="svms-popup-btn svms-popup-btn--primary"
+              disabled={saving}
+            >
+              {saving ? "Replacing Counselor..." : "Replace Counselor"}
+            </button>
+          </>
+        }
+      >
+        <PopupAlertBanner kind="info" compact title="What happens when you replace a counselor">
+          Transfers this department&apos;s account to the incoming counselor. All existing student
+          violation records, complaints, and investigation notes in this department are kept intact.
+          <ul className="modal-banner-list">
+            <li>
+              Immediately signs out the previous counselor and resets their password and
+              authenticator app link.
+            </li>
+            <li>
+              Prompts the new counselor to link their phone authenticator on their first sign-in.
+            </li>
+          </ul>
+        </PopupAlertBanner>
 
-            <div className="modal-grid-2">
-              <div className="modal-field">
-                <label htmlFor="um-transfer-fullname">Incoming Counselor Full Name</label>
-                <input
-                  id="um-transfer-fullname"
-                  type="text"
-                  placeholder="Full Name"
-                  value={form.fullName}
-                  onChange={(e) =>
-                    handleFormalNameInput(e.target, (fullName) =>
-                      setForm((f) => ({ ...f, fullName })),
-                    )
-                  }
-                />
-              </div>
-              <div className="modal-field">
-                <label htmlFor="um-transfer-role">Title / Position</label>
-                <input
-                  id="um-transfer-role"
-                  type="text"
-                  placeholder="e.g. RGC"
-                  value={form.role}
-                  onChange={(e) => setForm((f) => ({ ...f, role: e.target.value }))}
-                />
-              </div>
-              <div className="modal-field">
-                <label htmlFor="um-transfer-username">New Username</label>
-                <input
-                  id="um-transfer-username"
-                  type="text"
-                  placeholder="Username"
-                  value={form.username}
-                  onChange={(e) => setForm((f) => ({ ...f, username: e.target.value }))}
-                />
-              </div>
-              <div className="modal-field">
-                <label htmlFor="um-transfer-email">Institutional Email</label>
-                <input
-                  id="um-transfer-email"
-                  type="email"
-                  placeholder="counselor@school.edu"
-                  value={form.email}
-                  onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
-                />
-              </div>
-            </div>
-
-            <div className="modal-field">
-              <label htmlFor="um-transfer-password">Initial Temporary Password (min. 8 characters)</label>
-              <input
-                id="um-transfer-password"
-                type="password"
-                placeholder="At least 8 characters"
-                value={form.password}
-                onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))}
-              />
-            </div>
-
-            {modalError && (
-              <div className="modal-error" role="alert">
-                {modalError}
-              </div>
-            )}
-
-            <div className="modal-buttons">
-              <button
-                type="button"
-                className="modal-btn-cancel"
-                disabled={saving}
-                onClick={() => setModal({ type: null, deptId: null, user: null })}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="modal-btn-confirm"
-                disabled={saving}
-                onClick={() => void handleTransferUser()}
-              >
-                {saving ? "Completing Handover..." : "Complete Handover"}
-              </button>
-            </div>
+        <div className="svms-popup-grid">
+          <div className="svms-popup-field">
+            <label className="svms-popup-label" htmlFor="um-transfer-fullname">
+              Incoming Counselor Full Name
+            </label>
+            <input
+              id="um-transfer-fullname"
+              className="svms-popup-input"
+              type="text"
+              autoFocus
+              placeholder="Full Name"
+              value={form.fullName}
+              onChange={(e) =>
+                handleFormalNameInput(e.target, (fullName) =>
+                  setForm((f) => ({ ...f, fullName })),
+                )
+              }
+            />
+          </div>
+          <div className="svms-popup-field">
+            <label className="svms-popup-label" htmlFor="um-transfer-role">
+              Title / Position
+            </label>
+            <input
+              id="um-transfer-role"
+              className="svms-popup-input"
+              type="text"
+              placeholder="e.g. RGC"
+              value={form.role}
+              onChange={(e) => setForm((f) => ({ ...f, role: e.target.value }))}
+            />
+          </div>
+          <div className="svms-popup-field">
+            <label className="svms-popup-label" htmlFor="um-transfer-username">
+              New Username
+            </label>
+            <input
+              id="um-transfer-username"
+              className="svms-popup-input"
+              type="text"
+              placeholder="Username"
+              value={form.username}
+              onChange={(e) => setForm((f) => ({ ...f, username: e.target.value }))}
+            />
+          </div>
+          <div className="svms-popup-field">
+            <label className="svms-popup-label" htmlFor="um-transfer-email">
+              Institutional Email
+            </label>
+            <input
+              id="um-transfer-email"
+              className="svms-popup-input"
+              type="email"
+              placeholder="counselor@school.edu"
+              value={form.email}
+              onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
+            />
+          </div>
+          <div className="svms-popup-field svms-popup-span-full">
+            <label className="svms-popup-label" htmlFor="um-transfer-password">
+              Initial Temporary Password (min. 8 characters)
+            </label>
+            <input
+              id="um-transfer-password"
+              className="svms-popup-input"
+              type="password"
+              placeholder="At least 8 characters"
+              value={form.password}
+              onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))}
+            />
           </div>
         </div>
-      )}
+
+        {modalError && <PopupAlertBanner kind="error" compact message={modalError} />}
+      </UnifiedModal>
 
       {/* Delete Department Counselor Modal */}
-      {modal.type === "delete" && modal.user && (
-        <div
-          className="modal-overlay"
-          onClick={() => !saving && setModal({ type: null, deptId: null, user: null })}
-        >
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h2>Remove Department Counselor</h2>
-            <div className="modal-banner is-danger">
-              Are you sure you want to remove{" "}
-              <strong>{modal.user.fullName || modal.user.username}</strong> from{" "}
-              <strong>{depts.find((d) => d.id === modal.deptId)?.name}</strong>? This revokes their
-              account sign-in immediately and marks the department vacant until a replacement is
-              enrolled.
-            </div>
+      <UnifiedModal
+        open={modal.type === "delete" && Boolean(modal.user)}
+        onClose={() => setModal({ type: null, deptId: null, user: null })}
+        busy={saving}
+        role="alertdialog"
+        size="sm"
+        tone="danger"
+        eyebrow="Account Removal"
+        title="Remove Department Counselor"
+        icon={<Trash2 size={19} />}
+        footer={
+          <>
+            <button
+              type="button"
+              className="svms-popup-btn svms-popup-btn--secondary"
+              disabled={saving}
+              onClick={() => setModal({ type: null, deptId: null, user: null })}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="svms-popup-btn svms-popup-btn--danger"
+              disabled={saving}
+              onClick={() => void handleDeleteUser()}
+            >
+              {saving ? "Removing..." : "Remove Counselor"}
+            </button>
+          </>
+        }
+      >
+        {modal.user && (
+          <PopupAlertBanner kind="danger" compact>
+            Are you sure you want to remove{" "}
+            <strong>{modal.user.fullName || modal.user.username}</strong> from{" "}
+            <strong>{depts.find((d) => d.id === modal.deptId)?.name}</strong>? This revokes their
+            account sign-in immediately and marks the department vacant until a replacement is
+            enrolled.
+          </PopupAlertBanner>
+        )}
 
-            {modalError && (
-              <div className="modal-error" role="alert">
-                {modalError}
-              </div>
-            )}
-
-            <div className="modal-buttons">
-              <button
-                type="button"
-                className="modal-btn-cancel"
-                disabled={saving}
-                onClick={() => setModal({ type: null, deptId: null, user: null })}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="modal-btn-danger"
-                disabled={saving}
-                onClick={() => void handleDeleteUser()}
-              >
-                {saving ? "Removing..." : "Remove Counselor"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+        {modalError && <PopupAlertBanner kind="error" compact message={modalError} />}
+      </UnifiedModal>
 
       {/* Add Associate Super Admin Wizard */}
       {showAssociateModal && (
@@ -1621,182 +1684,222 @@ export default function UserManagement() {
       )}
 
       {/* Make Primary Confirmation Modal (Password + TOTP) */}
-      {associateToMakePrimary && (
-        <div
-          className="modal-overlay"
-          onClick={() =>
-            updatingAssociateId !== associateToMakePrimary.id && setAssociateToMakePrimary(null)
-          }
-        >
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h2>Transfer Primary Authority</h2>
-            <p>
-              Transfer Primary System Governor authority to{" "}
+      <UnifiedModal
+        open={Boolean(associateToMakePrimary)}
+        onClose={() => setAssociateToMakePrimary(null)}
+        busy={Boolean(associateToMakePrimary && updatingAssociateId === associateToMakePrimary.id)}
+        size="md"
+        tone="warning"
+        eyebrow="Main Super Admin Transfer"
+        title="Transfer Main Super Admin Role"
+        subtitle={
+          associateToMakePrimary ? (
+            <>
+              Make{" "}
               <strong>
                 {associateToMakePrimary.full_name || associateToMakePrimary.username}
-              </strong>
-              ?
-            </p>
-            <div className="modal-banner is-warning">
-              Your account will become an Associate Super Admin, and both accounts will be signed out
-              immediately for security verification.
-            </div>
+              </strong>{" "}
+              the new Main Super Admin?
+            </>
+          ) : undefined
+        }
+        icon={<Crown size={19} />}
+        onSubmit={(e) => {
+          e.preventDefault();
+          void confirmTransferPrimaryPrivileges();
+        }}
+        footer={
+          <>
+            <button
+              type="button"
+              className="svms-popup-btn svms-popup-btn--secondary"
+              disabled={Boolean(associateToMakePrimary && updatingAssociateId === associateToMakePrimary.id)}
+              onClick={() => setAssociateToMakePrimary(null)}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="svms-popup-btn svms-popup-btn--warning"
+              disabled={Boolean(associateToMakePrimary && updatingAssociateId === associateToMakePrimary.id)}
+            >
+              {associateToMakePrimary && updatingAssociateId === associateToMakePrimary.id
+                ? "Transferring..."
+                : "Confirm Make Primary"}
+            </button>
+          </>
+        }
+      >
+        <PopupAlertBanner
+          kind="warning"
+          compact
+          message="Your account will become an Associate Super Admin, and both accounts will be signed out immediately for security verification."
+        />
 
-            <div className="modal-field">
-              <label htmlFor="um-primary-password">Your Current Password</label>
-              <input
-                id="um-primary-password"
-                type="password"
-                autoComplete="current-password"
-                placeholder="Enter Primary Super Admin password"
-                value={primaryConfirmPassword}
-                onChange={(e) => setPrimaryConfirmPassword(e.target.value)}
-              />
-            </div>
-
-            <div className="modal-field">
-              <label htmlFor="um-primary-totp">6-Digit Authenticator Code</label>
-              <input
-                id="um-primary-totp"
-                type="text"
-                inputMode="numeric"
-                maxLength={6}
-                placeholder="000000"
-                value={primaryConfirmTotp}
-                onChange={(e) =>
-                  setPrimaryConfirmTotp(e.target.value.replace(/\D+/g, "").slice(0, 6))
-                }
-              />
-            </div>
-
-            {primaryTransferError && (
-              <div className="modal-error" role="alert">
-                {primaryTransferError}
-              </div>
-            )}
-
-            <div className="modal-buttons">
-              <button
-                type="button"
-                className="modal-btn-cancel"
-                disabled={updatingAssociateId === associateToMakePrimary.id}
-                onClick={() => setAssociateToMakePrimary(null)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="modal-btn-confirm"
-                disabled={updatingAssociateId === associateToMakePrimary.id}
-                onClick={() => void confirmTransferPrimaryPrivileges()}
-              >
-                {updatingAssociateId === associateToMakePrimary.id
-                  ? "Transferring..."
-                  : "Confirm Make Primary"}
-              </button>
-            </div>
-          </div>
+        <div className="svms-popup-field">
+          <label className="svms-popup-label" htmlFor="um-primary-password">
+            Your Current Password
+          </label>
+          <input
+            id="um-primary-password"
+            className="svms-popup-input"
+            type="password"
+            autoFocus
+            autoComplete="current-password"
+            placeholder="Enter Primary Super Admin password"
+            value={primaryConfirmPassword}
+            onChange={(e) => setPrimaryConfirmPassword(e.target.value)}
+          />
         </div>
-      )}
+
+        <div className="svms-popup-field">
+          <label className="svms-popup-label" htmlFor="um-primary-totp">
+            6-Digit Authenticator Code
+          </label>
+          <input
+            id="um-primary-totp"
+            className="svms-popup-input um-mono"
+            type="text"
+            inputMode="numeric"
+            maxLength={6}
+            placeholder="000000"
+            value={primaryConfirmTotp}
+            onChange={(e) =>
+              setPrimaryConfirmTotp(e.target.value.replace(/\D+/g, "").slice(0, 6))
+            }
+          />
+        </div>
+
+        {primaryTransferError && (
+          <PopupAlertBanner kind="error" compact message={primaryTransferError} />
+        )}
+      </UnifiedModal>
 
       {/* Suspend / Restore Associate Access Modal */}
-      {associateToToggle && (
-        <div
-          className="modal-overlay"
-          onClick={() =>
-            updatingAssociateId !== associateToToggle.account.id && setAssociateToToggle(null)
-          }
-        >
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h2>{associateToToggle.nextActive ? "Restore Associate Access" : "Suspend Associate Access"}</h2>
-            <div
-              className={`modal-banner ${associateToToggle.nextActive ? "is-info" : "is-warning"}`}
+      <UnifiedModal
+        open={Boolean(associateToToggle)}
+        onClose={() => setAssociateToToggle(null)}
+        busy={Boolean(associateToToggle && updatingAssociateId === associateToToggle.account.id)}
+        role="alertdialog"
+        size="sm"
+        tone={associateToToggle?.nextActive ? "info" : "warning"}
+        eyebrow="Associate Access Control"
+        title={associateToToggle?.nextActive ? "Restore Associate Access" : "Suspend Associate Access"}
+        icon={associateToToggle?.nextActive ? <RotateCcw size={19} /> : <Ban size={19} />}
+        footer={
+          <>
+            <button
+              type="button"
+              className="svms-popup-btn svms-popup-btn--secondary"
+              disabled={Boolean(associateToToggle && updatingAssociateId === associateToToggle.account.id)}
+              onClick={() => setAssociateToToggle(null)}
             >
-              {associateToToggle.nextActive ? (
-                Boolean(associateToToggle.account.permanently_disabled) ? (
-                  <>
-                    Restore sign-in access for{" "}
-                    <strong>
-                      {associateToToggle.account.full_name || associateToToggle.account.username}
-                    </strong>
-                    ? Their password and enrolled two-factor authenticator remain intact, and new
-                    emergency recovery keys will be generated immediately.
-                  </>
-                ) : (
-                  <>
-                    Restore sign-in access for{" "}
-                    <strong>
-                      {associateToToggle.account.full_name || associateToToggle.account.username}
-                    </strong>
-                    ? Their enrolled two-factor credentials remain intact.
-                  </>
-                )
-              ) : (
+              Cancel
+            </button>
+            <button
+              type="button"
+              className={`svms-popup-btn ${associateToToggle?.nextActive ? "svms-popup-btn--primary" : "svms-popup-btn--danger"
+                }`}
+              disabled={Boolean(associateToToggle && updatingAssociateId === associateToToggle.account.id)}
+              onClick={() => void confirmToggleAssociateAccess()}
+            >
+              {associateToToggle && updatingAssociateId === associateToToggle.account.id
+                ? "Updating..."
+                : associateToToggle?.nextActive
+                  ? "Restore Access"
+                  : "Suspend Access"}
+            </button>
+          </>
+        }
+      >
+        {associateToToggle && (
+          <PopupAlertBanner kind={associateToToggle.nextActive ? "info" : "warning"} compact>
+            {associateToToggle.nextActive ? (
+              Boolean(associateToToggle.account.permanently_disabled) ? (
                 <>
-                  Temporarily suspend sign-in access for{" "}
+                  Restore sign-in access for{" "}
                   <strong>
                     {associateToToggle.account.full_name || associateToToggle.account.username}
                   </strong>
-                  ? Active sessions will be blocked immediately while retaining all historical audit
-                  logs.
+                  ? Their password and enrolled two-factor authenticator remain intact, and new
+                  emergency recovery keys will be generated immediately.
                 </>
-              )}
-            </div>
-
-            {associateToggleError && (
-              <div className="modal-error" role="alert">
-                {associateToggleError}
-              </div>
+              ) : (
+                <>
+                  Restore sign-in access for{" "}
+                  <strong>
+                    {associateToToggle.account.full_name || associateToToggle.account.username}
+                  </strong>
+                  ? Their enrolled two-factor credentials remain intact.
+                </>
+              )
+            ) : (
+              <>
+                Temporarily suspend sign-in access for{" "}
+                <strong>
+                  {associateToToggle.account.full_name || associateToToggle.account.username}
+                </strong>
+                ? Active sessions will be blocked immediately while retaining all historical audit
+                logs.
+              </>
             )}
+          </PopupAlertBanner>
+        )}
 
-            <div className="modal-buttons">
-              <button
-                type="button"
-                className="modal-btn-cancel"
-                disabled={updatingAssociateId === associateToToggle.account.id}
-                onClick={() => setAssociateToToggle(null)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className={
-                  associateToToggle.nextActive ? "modal-btn-confirm" : "modal-btn-danger"
-                }
-                disabled={updatingAssociateId === associateToToggle.account.id}
-                onClick={() => void confirmToggleAssociateAccess()}
-              >
-                {updatingAssociateId === associateToToggle.account.id
-                  ? "Updating..."
-                  : associateToToggle.nextActive
-                    ? "Restore Access"
-                    : "Suspend Access"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+        {associateToggleError && (
+          <PopupAlertBanner kind="error" compact message={associateToggleError} />
+        )}
+      </UnifiedModal>
 
       {/* Restored Associate Recovery Keys Modal */}
-      {restoredAssociateRecovery && (
-        <div className="modal-overlay" onClick={() => setRestoredAssociateRecovery(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h2>Associate Access &amp; Recovery Keys Restored</h2>
-            <div className="modal-banner is-info">
+      <UnifiedModal
+        open={Boolean(restoredAssociateRecovery)}
+        onClose={() => setRestoredAssociateRecovery(null)}
+        size="md"
+        tone="emerald"
+        eyebrow="Emergency Access Vault"
+        title="Associate Access & Recovery Keys Restored"
+        icon={<RotateCcw size={19} />}
+        footer={
+          <>
+            <button
+              type="button"
+              className="svms-popup-btn svms-popup-btn--secondary"
+              onClick={() => {
+                if (!restoredAssociateRecovery) return;
+                const text = restoredAssociateRecovery.codes.join("\n");
+                void navigator.clipboard?.writeText(text);
+                setRestoredAssociateRecovery((prev) => (prev ? { ...prev, copied: true } : prev));
+              }}
+            >
+              {restoredAssociateRecovery?.copied ? "Copied Keys" : "Copy Keys"}
+            </button>
+            <button
+              type="button"
+              className="svms-popup-btn svms-popup-btn--primary"
+              onClick={() => setRestoredAssociateRecovery(null)}
+            >
+              Done
+            </button>
+          </>
+        }
+      >
+        {restoredAssociateRecovery && (
+          <>
+            <PopupAlertBanner kind="info" compact>
               Sign-in access for{" "}
               <strong>
                 {restoredAssociateRecovery.account.full_name ||
                   restoredAssociateRecovery.account.username}
               </strong>{" "}
               is active again. Save or share these newly issued single-use emergency recovery keys:
-            </div>
+            </PopupAlertBanner>
 
             <div
               style={{
                 display: "grid",
                 gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))",
                 gap: 8,
-                margin: "12px 0 18px",
               }}
             >
               {restoredAssociateRecovery.codes.map((code) => (
@@ -1804,7 +1907,7 @@ export default function UserManagement() {
                   key={code}
                   style={{
                     padding: "8px 10px",
-                    borderRadius: 6,
+                    borderRadius: 8,
                     border: "1px solid #cbd5e1",
                     background: "#f8fafc",
                     color: "#0f172a",
@@ -1819,129 +1922,112 @@ export default function UserManagement() {
                 </code>
               ))}
             </div>
-
-            <div className="modal-buttons">
-              <button
-                type="button"
-                className="modal-btn-cancel"
-                onClick={() => {
-                  const text = restoredAssociateRecovery.codes.join("\n");
-                  void navigator.clipboard?.writeText(text);
-                  setRestoredAssociateRecovery((prev) => (prev ? { ...prev, copied: true } : prev));
-                }}
-              >
-                {restoredAssociateRecovery.copied ? "Copied Keys" : "Copy Keys"}
-              </button>
-              <button
-                type="button"
-                className="modal-btn-confirm"
-                onClick={() => setRestoredAssociateRecovery(null)}
-              >
-                Done
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </UnifiedModal>
 
       {/* Revoke Associate Modal */}
-      {associateToDisable && (
-        <div
-          className="modal-overlay"
-          onClick={() =>
-            updatingAssociateId !== associateToDisable.id && setAssociateToDisable(null)
-          }
-        >
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h2>Revoke Associate Access</h2>
-            <div className="modal-banner is-danger">
-              Revoke{" "}
-              <strong>{associateToDisable.full_name || associateToDisable.username}</strong>? This
-              invalidates all active sessions and emergency recovery keys and blocks sign-in until
-              restored or permanently deleted by the Primary Super Admin, while preserving historical
-              audit records.
-            </div>
+      <UnifiedModal
+        open={Boolean(associateToDisable)}
+        onClose={() => setAssociateToDisable(null)}
+        busy={Boolean(associateToDisable && updatingAssociateId === associateToDisable.id)}
+        role="alertdialog"
+        size="sm"
+        tone="danger"
+        eyebrow="Remove Access"
+        title="Remove Associate Access"
+        icon={<AlertTriangle size={19} />}
+        footer={
+          <>
+            <button
+              type="button"
+              className="svms-popup-btn svms-popup-btn--secondary"
+              disabled={Boolean(associateToDisable && updatingAssociateId === associateToDisable.id)}
+              onClick={() => setAssociateToDisable(null)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="svms-popup-btn svms-popup-btn--danger"
+              disabled={Boolean(associateToDisable && updatingAssociateId === associateToDisable.id)}
+              onClick={() => void confirmPermanentDisableAssociate()}
+            >
+              {associateToDisable && updatingAssociateId === associateToDisable.id
+                ? "Removing..."
+                : "Remove Access"}
+            </button>
+          </>
+        }
+      >
+        {associateToDisable && (
+          <PopupAlertBanner kind="danger" compact>
+            Remove access for{" "}
+            <strong>{associateToDisable.full_name || associateToDisable.username}</strong>? This
+            signs out active sessions and blocks sign-in until restored or deleted by the Primary
+            Super Admin, while keeping past activity records.
+          </PopupAlertBanner>
+        )}
 
-            {associateDisableError && (
-              <div className="modal-error" role="alert">
-                {associateDisableError}
-              </div>
-            )}
-
-            <div className="modal-buttons">
-              <button
-                type="button"
-                className="modal-btn-cancel"
-                disabled={updatingAssociateId === associateToDisable.id}
-                onClick={() => setAssociateToDisable(null)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="modal-btn-danger"
-                disabled={updatingAssociateId === associateToDisable.id}
-                onClick={() => void confirmPermanentDisableAssociate()}
-              >
-                {updatingAssociateId === associateToDisable.id
-                  ? "Revoking..."
-                  : "Revoke Access"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+        {associateDisableError && (
+          <PopupAlertBanner kind="error" compact message={associateDisableError} />
+        )}
+      </UnifiedModal>
 
       {/* Delete Permanently Revoked Associate Modal */}
-      {associateToDelete && (
-        <div
-          className="modal-overlay"
-          onClick={() => updatingAssociateId !== associateToDelete.id && setAssociateToDelete(null)}
-        >
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h2>Delete Associate Super Admin Account</h2>
-            <div className="modal-banner is-danger">
-              Delete{" "}
-              <strong>{associateToDelete.full_name || associateToDelete.username}</strong>{" "}
-              permanently? Historical activity logs remain intact with preserved detail notes, while
-              this account row is removed.
-            </div>
+      <UnifiedModal
+        open={Boolean(associateToDelete)}
+        onClose={() => setAssociateToDelete(null)}
+        busy={Boolean(associateToDelete && updatingAssociateId === associateToDelete.id)}
+        role="alertdialog"
+        size="sm"
+        tone="danger"
+        eyebrow="Permanent Account Deletion"
+        title="Delete Associate Super Admin Account"
+        icon={<Trash2 size={19} />}
+        footer={
+          <>
+            <button
+              type="button"
+              className="svms-popup-btn svms-popup-btn--secondary"
+              disabled={Boolean(associateToDelete && updatingAssociateId === associateToDelete.id)}
+              onClick={() => setAssociateToDelete(null)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="svms-popup-btn svms-popup-btn--danger"
+              disabled={Boolean(associateToDelete && updatingAssociateId === associateToDelete.id)}
+              onClick={() => void confirmDeleteAssociate()}
+            >
+              {associateToDelete && updatingAssociateId === associateToDelete.id
+                ? "Deleting..."
+                : "Delete Account"}
+            </button>
+          </>
+        }
+      >
+        {associateToDelete && (
+          <PopupAlertBanner kind="danger" compact>
+            Delete{" "}
+            <strong>{associateToDelete.full_name || associateToDelete.username}</strong>{" "}
+            permanently? Historical activity logs remain intact with preserved detail notes, while
+            this account row is removed.
+          </PopupAlertBanner>
+        )}
 
-            {associateDeleteError && (
-              <div className="modal-error" role="alert">
-                {associateDeleteError}
-              </div>
-            )}
-
-            <div className="modal-buttons">
-              <button
-                type="button"
-                className="modal-btn-cancel"
-                disabled={updatingAssociateId === associateToDelete.id}
-                onClick={() => setAssociateToDelete(null)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="modal-btn-danger"
-                disabled={updatingAssociateId === associateToDelete.id}
-                onClick={() => void confirmDeleteAssociate()}
-              >
-                {updatingAssociateId === associateToDelete.id
-                  ? "Deleting..."
-                  : "Delete Account"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+        {associateDeleteError && (
+          <PopupAlertBanner kind="error" compact message={associateDeleteError} />
+        )}
+      </UnifiedModal>
 
       {toast && (
         <FloatingPopupToast
           kind="success"
-          title="Account Governance"
+          title="User Accounts"
           message={toast}
+          durationMs={3600}
           onDismiss={() => setToast(null)}
         />
       )}

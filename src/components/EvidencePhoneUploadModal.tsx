@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useModalClosing } from "../lib/useModalClosing";
+import { PopupAlertBanner, UnifiedModal } from "./PopupSystem";
 import {
   Smartphone,
   Wifi,
@@ -8,7 +9,6 @@ import {
   Clock,
   RefreshCw,
   AlertCircle,
-  X,
   FileText,
   Copy,
   Check,
@@ -306,63 +306,159 @@ export default function EvidencePhoneUploadModal({
     requestClose();
   };
 
-  if (!isOpen && !isClosing) return null;
+  const statusLabel =
+    status === "verified"
+      ? `${syncedItems.length} Synced`
+      : status === "waiting"
+        ? "Awaiting Phone"
+        : status === "expired"
+          ? "Expired"
+          : loading
+            ? "Starting…"
+            : "Error";
+
+  const modalFooter = (() => {
+    if (!loading && status === "error") {
+      return (
+        <>
+          <button
+            type="button"
+            className="svms-popup-btn svms-popup-btn--secondary"
+            onClick={requestClose}
+          >
+            Close
+          </button>
+          <button
+            type="button"
+            onClick={initSession}
+            className="svms-popup-btn svms-popup-btn--primary"
+          >
+            <RefreshCw size={15} aria-hidden="true" />
+            <span>Retry Session</span>
+          </button>
+        </>
+      );
+    }
+
+    if (!loading && status === "expired") {
+      return (
+        <>
+          <button
+            type="button"
+            className="svms-popup-btn svms-popup-btn--secondary"
+            onClick={requestClose}
+          >
+            Close
+          </button>
+          <button
+            type="button"
+            onClick={initSession}
+            className="svms-popup-btn svms-popup-btn--primary"
+          >
+            <RefreshCw size={15} aria-hidden="true" />
+            <span>Generate Fresh QR Code</span>
+          </button>
+        </>
+      );
+    }
+
+    if (!loading && session && status === "waiting") {
+      return (
+        <>
+          <span
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "8px",
+              fontSize: "0.78rem",
+              fontWeight: 600,
+              color: "#065f46",
+            }}
+          >
+            <ShieldCheck size={15} style={{ color: "#059669", flexShrink: 0 }} aria-hidden="true" />
+            <span>
+              {downloadingCount > 0
+                ? `Downloading ${downloadingCount} incoming item(s) over LAN…`
+                : "Listening for incoming smartphone uploads in real time…"}
+            </span>
+          </span>
+          <button
+            type="button"
+            className="svms-popup-btn svms-popup-btn--secondary svms-popup-btn--sm"
+            onClick={requestClose}
+          >
+            Cancel
+          </button>
+        </>
+      );
+    }
+
+    if (!loading && session && status === "verified") {
+      return (
+        <>
+          <button
+            type="button"
+            className="svms-popup-btn svms-popup-btn--secondary"
+            onClick={requestClose}
+          >
+            Discard All
+          </button>
+          <button
+            type="button"
+            onClick={handleConfirmAttach}
+            disabled={syncedItems.length === 0}
+            className="svms-popup-btn svms-popup-btn--primary"
+          >
+            <CheckCircle2 size={16} aria-hidden="true" />
+            <span>
+              Attach {syncedItems.length} Evidence File{syncedItems.length === 1 ? "" : "s"} to Complaint
+            </span>
+          </button>
+        </>
+      );
+    }
+
+    return (
+      <button
+        type="button"
+        className="svms-popup-btn svms-popup-btn--secondary"
+        onClick={requestClose}
+      >
+        Cancel
+      </button>
+    );
+  })();
 
   return (
-    <div
-      className={`svms-popup-backdrop p2p-modal-backdrop ${isClosing ? "is-closing" : ""}`}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="p2p-modal-title"
-    >
-      <div className={`svms-popup-card p2p-modal-card ${isClosing ? "is-closing" : ""}`}>
-        {/* Forest-Emerald Command Header */}
-        <div className="p2p-modal-header">
-          <div className="p2p-modal-brand">
-            <div className="p2p-modal-badge-icon">
-              <Smartphone size={21} />
-            </div>
-            <div>
-              <div className="p2p-modal-eyebrow">MFMC Guidance Office · Local Wi-Fi Sync</div>
-              <h3 id="p2p-modal-title" className="p2p-modal-title">
-                Peer-to-Peer Phone Evidence Transfer
-              </h3>
-              <p className="p2p-modal-subtitle">
-                Scan the pairing QR code to stream incident photos, videos, or PDFs directly to this kiosk.
-              </p>
-            </div>
-          </div>
-
-          <div className="p2p-modal-header-right">
-            <span className="p2p-modal-status-pill">
-              <span className={`p2p-modal-status-dot ${status === "verified" ? "is-verified" : ""}`} />
-              {status === "verified"
-                ? `${syncedItems.length} Synced`
-                : status === "waiting"
-                  ? "Awaiting Phone"
-                  : status === "expired"
-                    ? "Expired"
-                    : loading
-                      ? "Starting…"
-                      : "Error"}
-            </span>
-            <button
-              type="button"
-              onClick={requestClose}
-              aria-label="Close P2P pairing modal"
-              className="p2p-modal-close"
-            >
-              <X size={17} />
-            </button>
-          </div>
-        </div>
-
-        {/* Live Telemetry Bar */}
-        {session && (status === "waiting" || status === "verified") && (
+    <UnifiedModal
+      open={isOpen}
+      isClosing={isClosing}
+      onClose={requestClose}
+      size="lg"
+      className="svms-modal-card--w640"
+      tone="emerald"
+      headerVariant="emerald-command"
+      eyebrow="MFMC Guidance Office · Local Wi-Fi Sync"
+      title="Peer-to-Peer Phone Evidence Transfer"
+      subtitle="Scan the pairing QR code to stream incident photos, videos, or PDFs directly to this kiosk."
+      icon={<Smartphone size={21} />}
+      zIndex={9999}
+      closeLabel="Close P2P pairing modal"
+      footerAlign={!loading && session && status === "waiting" ? "between" : "end"}
+      headerRight={
+        <span className="p2p-modal-status-pill">
+          <span className={`p2p-modal-status-dot ${status === "verified" ? "is-verified" : ""}`} />
+          {statusLabel}
+        </span>
+      }
+      subHeader={
+        session && (status === "waiting" || status === "verified") ? (
           <div className="p2p-modal-telemetry">
             <span className="p2p-modal-telemetry-item">
-              <Wifi size={14} />
-              LAN Kiosk Session: <strong>{session.sessionId.slice(0, 8)}</strong>
+              <Wifi size={14} aria-hidden="true" />
+              <span>
+                LAN Kiosk Session: <strong>{session.sessionId.slice(0, 8)}</strong>
+              </span>
             </span>
             <span className="p2p-modal-telemetry-item">
               <span>Queue Slots:</span>
@@ -371,312 +467,253 @@ export default function EvidencePhoneUploadModal({
               </strong>
             </span>
             <span className="p2p-modal-telemetry-item">
-              <Clock size={14} />
+              <Clock size={14} aria-hidden="true" />
               <span>Expires in</span>
               <strong>{formatTime(secondsRemaining)}</strong>
             </span>
           </div>
-        )}
+        ) : undefined
+      }
+      footer={modalFooter}
+    >
+      {loading && (
+        <div className="p2p-modal-center-state">
+          <RefreshCw
+            size={28}
+            className="animate-spin"
+            style={{ color: "#059669", margin: "0 auto 12px" }}
+            aria-hidden="true"
+          />
+          <div style={{ fontWeight: 700, fontSize: "0.95rem", color: "#0f172a" }}>
+            Initializing Local Wi-Fi Session…
+          </div>
+          <p style={{ margin: "6px 0 0", fontSize: "0.8rem", color: "#64748b" }}>
+            Binding ephemeral session token &amp; generating encrypted LAN QR endpoint
+          </p>
+        </div>
+      )}
 
-        {/* Modal Body */}
-        <div className="p2p-modal-body">
-          {loading && (
-            <div className="p2p-modal-center-state">
-              <RefreshCw
-                size={28}
-                className="animate-spin"
-                style={{ color: "#059669", margin: "0 auto 12px" }}
+      {!loading && status === "error" && (
+        <div className="p2p-modal-center-state">
+          <AlertCircle size={34} style={{ color: "#ef4444", margin: "0 auto 10px" }} aria-hidden="true" />
+          <div style={{ fontWeight: 700, fontSize: "0.95rem", color: "#991b1b" }}>
+            Session Initialization Failed
+          </div>
+          <div style={{ marginTop: 12, textAlign: "left" }}>
+            <PopupAlertBanner
+              kind="error"
+              compact
+              message={errorMsg || "Unable to reach the local kiosk server."}
+            />
+          </div>
+        </div>
+      )}
+
+      {!loading && status === "expired" && (
+        <div className="p2p-modal-center-state">
+          <AlertCircle size={34} style={{ color: "#d97706", margin: "0 auto 10px" }} aria-hidden="true" />
+          <div style={{ fontWeight: 700, fontSize: "0.95rem", color: "#92400e" }}>
+            Pairing Session Expired
+          </div>
+          <div style={{ marginTop: 12, textAlign: "left" }}>
+            <PopupAlertBanner
+              kind="warning"
+              compact
+              message="For intake privacy, temporary kiosk pairing sessions expire automatically. Generate a fresh QR code to continue."
+            />
+          </div>
+        </div>
+      )}
+
+      {!loading && session && status === "waiting" && (
+        <div className="p2p-pairing-grid">
+          <div className="p2p-qr-stage">
+            <div className="p2p-qr-frame">
+              <img
+                src={session.qrCodeDataUrl}
+                alt="Scan QR code with phone camera to upload evidence"
+                className="p2p-qr-image"
               />
-              <div style={{ fontWeight: 700, fontSize: "0.95rem", color: "#0f172a" }}>
-                Initializing Local Wi-Fi Session…
-              </div>
-              <p style={{ margin: "6px 0 0", fontSize: "0.8rem", color: "#64748b" }}>
-                Binding ephemeral session token &amp; generating encrypted LAN QR endpoint
-              </p>
             </div>
-          )}
+            <div className="p2p-qr-caption">Point Smartphone Camera Here</div>
+            <div style={{ fontSize: "0.7rem", color: "#64748b", marginTop: "2px", textAlign: "center" }}>
+              No app install · Works offline on school Wi-Fi
+            </div>
+          </div>
 
-          {!loading && status === "error" && (
-            <div className="p2p-modal-center-state">
-              <AlertCircle size={34} style={{ color: "#ef4444", margin: "0 auto 10px" }} />
-              <div style={{ fontWeight: 700, fontSize: "0.95rem", color: "#991b1b" }}>
-                Session Initialization Failed
+          <div className="p2p-pairing-info">
+            <div className="p2p-pin-card">
+              <div>
+                <div className="p2p-pin-eyebrow">One-Time Kiosk PIN</div>
+                <div className="p2p-pin-digits">{session.pin}</div>
               </div>
-              <p style={{ margin: "6px 0 16px", fontSize: "0.82rem", color: "#b91c1c" }}>
-                {errorMsg || "Unable to reach the local kiosk server."}
-              </p>
-              <button type="button" onClick={initSession} className="p2p-kiosk-btn">
-                <RefreshCw size={15} /> Retry Session
+              <button
+                type="button"
+                className="p2p-copy-chip"
+                onClick={() => handleCopyHash(session.pin, "__pin__")}
+              >
+                {copiedHashKey === "__pin__" ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+                <span>{copiedHashKey === "__pin__" ? "Copied" : "Copy PIN"}</span>
               </button>
             </div>
-          )}
 
-          {!loading && status === "expired" && (
-            <div className="p2p-modal-center-state">
-              <AlertCircle size={34} style={{ color: "#d97706", margin: "0 auto 10px" }} />
-              <div style={{ fontWeight: 700, fontSize: "0.95rem", color: "#92400e" }}>
-                Pairing Session Expired
-              </div>
-              <p style={{ margin: "6px 0 16px", fontSize: "0.82rem", color: "#64748b" }}>
-                For intake privacy, temporary kiosk pairing sessions expire automatically. Generate a fresh QR code to continue.
-              </p>
-              <button type="button" onClick={initSession} className="p2p-kiosk-btn">
-                <RefreshCw size={15} /> Generate Fresh QR Code
+            <div className="p2p-steps-card">
+              <ol className="p2p-steps-list">
+                <li className="p2p-step-item">
+                  <span className="p2p-step-num">1</span>
+                  <span>Connect your smartphone to the same local school Wi-Fi network.</span>
+                </li>
+                <li className="p2p-step-item">
+                  <span className="p2p-step-num">2</span>
+                  <span>Scan the QR code (or open the LAN link below) — the 4-digit PIN fills automatically.</span>
+                </li>
+                <li className="p2p-step-item">
+                  <span className="p2p-step-num">3</span>
+                  <span>Capture photos or pick PDFs/videos (max 10 MB each); items appear here immediately.</span>
+                </li>
+              </ol>
+            </div>
+
+            <div className="p2p-url-strip" title={session.uploadUrl}>
+              <span className="p2p-url-code">{session.uploadUrl}</span>
+              <button
+                type="button"
+                className="p2p-copy-chip"
+                onClick={() => handleCopyHash(session.uploadUrl, "__url__")}
+              >
+                {copiedHashKey === "__url__" ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+                <span>{copiedHashKey === "__url__" ? "Copied" : "Copy Link"}</span>
               </button>
             </div>
-          )}
+          </div>
+        </div>
+      )}
 
-          {!loading && session && status === "waiting" && (
-            <>
-              <div className="p2p-pairing-grid">
-                <div className="p2p-qr-stage">
-                  <div className="p2p-qr-frame">
-                    <img
-                      src={session.qrCodeDataUrl}
-                      alt="Scan QR code with phone camera to upload evidence"
-                      className="p2p-qr-image"
-                    />
-                  </div>
-                  <div className="p2p-qr-caption">Point Smartphone Camera Here</div>
-                  <div style={{ fontSize: "0.7rem", color: "#64748b", marginTop: "2px", textAlign: "center" }}>
-                    No app install · Works offline on school Wi-Fi
-                  </div>
+      {!loading && session && status === "verified" && (
+        <>
+          <div className="p2p-verified-banner" style={{ marginBottom: 0 }}>
+            <div className="p2p-verified-lead">
+              <div className="p2p-verified-icon">
+                <CheckCircle2 size={19} aria-hidden="true" />
+              </div>
+              <div>
+                <div style={{ fontSize: "0.875rem", fontWeight: 700, color: "#064e3b" }}>
+                  {syncedItems.length} Evidence File{syncedItems.length === 1 ? "" : "s"} Verified &amp; Staged
                 </div>
+                <div style={{ fontSize: "0.74rem", color: "#047857" }}>
+                  {downloadingCount > 0
+                    ? `Receiving ${downloadingCount} more file(s)…`
+                    : "SHA-256 integrity confirmed · Continue sending on phone or attach below."}
+                </div>
+              </div>
+            </div>
 
-                <div className="p2p-pairing-info">
-                  <div className="p2p-pin-card">
-                    <div>
-                      <div className="p2p-pin-eyebrow">One-Time Kiosk PIN</div>
-                      <div className="p2p-pin-digits">{session.pin}</div>
+            {syncedItems.length < availableSlots && (
+              <button
+                type="button"
+                className="p2p-copy-chip"
+                onClick={() => setShowQrInVerified((prev) => !prev)}
+              >
+                <QrCode size={13} aria-hidden="true" />
+                <span>{showQrInVerified ? "Hide QR" : "Show QR"}</span>
+              </button>
+            )}
+          </div>
+
+          {showQrInVerified && (
+            <div className="p2p-qr-drawer" style={{ marginBottom: 0 }}>
+              <img
+                src={session.qrCodeDataUrl}
+                alt="QR Code for another phone"
+                style={{
+                  width: "92px",
+                  height: "92px",
+                  borderRadius: "8px",
+                  border: "1px solid #cbd5e1",
+                  flexShrink: 0,
+                }}
+              />
+              <div style={{ fontSize: "0.76rem", color: "#334155" }}>
+                <div style={{ fontWeight: 700, color: "#0f3d2b", fontSize: "0.82rem" }}>
+                  Active PIN: <span style={{ letterSpacing: "0.14em" }}>{session.pin}</span>
+                </div>
+                <div style={{ color: "#64748b", marginTop: "3px", lineHeight: 1.4 }}>
+                  Scan with another device or keep submitting from your open smartphone browser tab.
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="p2p-evidence-list">
+            {syncedItems.map(({ meta, previewUrl }) => (
+              <div key={meta.fileName} className="p2p-evidence-item">
+                <div className="p2p-evidence-top">
+                  {previewUrl ? (
+                    <img src={previewUrl} alt={meta.originalName} className="p2p-evidence-thumb" />
+                  ) : (
+                    <div className="p2p-evidence-filebox">
+                      <FileText size={22} aria-hidden="true" />
                     </div>
-                    <button
-                      type="button"
-                      className="p2p-copy-chip"
-                      onClick={() => handleCopyHash(session.pin, "__pin__")}
-                    >
-                      {copiedHashKey === "__pin__" ? <Check size={12} /> : <Copy size={12} />}
-                      <span>{copiedHashKey === "__pin__" ? "Copied" : "Copy PIN"}</span>
-                    </button>
+                  )}
+                  <div className="p2p-evidence-meta">
+                    <div className="p2p-evidence-name" title={meta.originalName}>
+                      {meta.originalName}
+                    </div>
+                    <div className="p2p-evidence-sub">
+                      {formatFileSize(meta.fileSize)} · {meta.mimeType || "Document"}
+                    </div>
+                    {meta.description && (
+                      <div style={{ fontSize: "0.72rem", color: "#065f46", marginTop: "3px" }}>
+                        Note: &ldquo;{meta.description}&rdquo;
+                      </div>
+                    )}
                   </div>
-
-                  <div className="p2p-steps-card">
-                    <ol className="p2p-steps-list">
-                      <li className="p2p-step-item">
-                        <span className="p2p-step-num">1</span>
-                        <span>Connect your smartphone to the same local school Wi-Fi network.</span>
-                      </li>
-                      <li className="p2p-step-item">
-                        <span className="p2p-step-num">2</span>
-                        <span>Scan the QR code (or open the LAN link below) — the 4-digit PIN fills automatically.</span>
-                      </li>
-                      <li className="p2p-step-item">
-                        <span className="p2p-step-num">3</span>
-                        <span>Capture photos or pick PDFs/videos (max 10 MB each); items appear here immediately.</span>
-                      </li>
-                    </ol>
-                  </div>
-
-                  <div className="p2p-url-strip" title={session.uploadUrl}>
-                    <span className="p2p-url-code">{session.uploadUrl}</span>
-                    <button
-                      type="button"
-                      className="p2p-copy-chip"
-                      onClick={() => handleCopyHash(session.uploadUrl, "__url__")}
-                    >
-                      {copiedHashKey === "__url__" ? <Check size={12} /> : <Copy size={12} />}
-                      <span>{copiedHashKey === "__url__" ? "Copied" : "Copy Link"}</span>
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveSyncedItem(meta.fileName)}
+                    title="Remove from attachment queue"
+                    aria-label={`Remove ${meta.originalName} from attachment queue`}
+                    style={{
+                      background: "#fef2f2",
+                      border: "1px solid #fecaca",
+                      color: "#dc2626",
+                      width: "28px",
+                      height: "28px",
+                      borderRadius: "8px",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      cursor: "pointer",
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Trash2 size={14} aria-hidden="true" />
+                  </button>
                 </div>
-              </div>
 
-              <div className="p2p-modal-footer-wait">
-                <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
-                  <ShieldCheck size={15} style={{ color: "#059669", flexShrink: 0 }} />
-                  <span>
-                    {downloadingCount > 0
-                      ? `Downloading ${downloadingCount} incoming item(s) over LAN…`
-                      : "Listening for incoming smartphone uploads in real time…"}
+                <div className="p2p-hash-row">
+                  <span className="p2p-hash-text" title={meta.sha256Hash}>
+                    <strong style={{ color: "#065f46" }}>SHA-256:</strong> {meta.sha256Hash}
                   </span>
-                </span>
-                <button
-                  type="button"
-                  onClick={requestClose}
-                  style={{
-                    background: "none",
-                    border: "1px solid #cbd5e1",
-                    borderRadius: "8px",
-                    padding: "5px 12px",
-                    fontSize: "0.75rem",
-                    fontWeight: 600,
-                    color: "#475569",
-                    cursor: "pointer",
-                  }}
-                >
-                  Cancel
-                </button>
-              </div>
-            </>
-          )}
-
-          {!loading && session && status === "verified" && (
-            <>
-              <div className="p2p-verified-banner">
-                <div className="p2p-verified-lead">
-                  <div className="p2p-verified-icon">
-                    <CheckCircle2 size={19} />
-                  </div>
-                  <div>
-                    <div style={{ fontSize: "0.875rem", fontWeight: 700, color: "#064e3b" }}>
-                      {syncedItems.length} Evidence File{syncedItems.length === 1 ? "" : "s"} Verified &amp; Staged
-                    </div>
-                    <div style={{ fontSize: "0.74rem", color: "#047857" }}>
-                      {downloadingCount > 0
-                        ? `Receiving ${downloadingCount} more file(s)…`
-                        : "SHA-256 integrity confirmed · Continue sending on phone or attach below."}
-                    </div>
-                  </div>
-                </div>
-
-                {syncedItems.length < availableSlots && (
                   <button
                     type="button"
                     className="p2p-copy-chip"
-                    onClick={() => setShowQrInVerified((prev) => !prev)}
-                  >
-                    <QrCode size={13} />
-                    <span>{showQrInVerified ? "Hide QR" : "Show QR"}</span>
-                  </button>
-                )}
-              </div>
-
-              {showQrInVerified && (
-                <div className="p2p-qr-drawer">
-                  <img
-                    src={session.qrCodeDataUrl}
-                    alt="QR Code for another phone"
                     style={{
-                      width: "92px",
-                      height: "92px",
-                      borderRadius: "8px",
-                      border: "1px solid #cbd5e1",
-                      flexShrink: 0,
+                      padding: "3px 8px",
+                      fontSize: "0.68rem",
+                      color: copiedHashKey === meta.fileName ? "#16a34a" : "#475569",
                     }}
-                  />
-                  <div style={{ fontSize: "0.76rem", color: "#334155" }}>
-                    <div style={{ fontWeight: 700, color: "#0f3d2b", fontSize: "0.82rem" }}>
-                      Active PIN: <span style={{ letterSpacing: "0.14em" }}>{session.pin}</span>
-                    </div>
-                    <div style={{ color: "#64748b", marginTop: "3px", lineHeight: 1.4 }}>
-                      Scan with another device or keep submitting from your open smartphone browser tab.
-                    </div>
-                  </div>
+                    onClick={() => handleCopyHash(meta.sha256Hash, meta.fileName)}
+                  >
+                    {copiedHashKey === meta.fileName ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
+                    <span>{copiedHashKey === meta.fileName ? "Copied" : "Copy"}</span>
+                  </button>
                 </div>
-              )}
-
-              <div className="p2p-evidence-list">
-                {syncedItems.map(({ meta, previewUrl }) => (
-                  <div key={meta.fileName} className="p2p-evidence-item">
-                    <div className="p2p-evidence-top">
-                      {previewUrl ? (
-                        <img src={previewUrl} alt={meta.originalName} className="p2p-evidence-thumb" />
-                      ) : (
-                        <div className="p2p-evidence-filebox">
-                          <FileText size={22} />
-                        </div>
-                      )}
-                      <div className="p2p-evidence-meta">
-                        <div className="p2p-evidence-name" title={meta.originalName}>
-                          {meta.originalName}
-                        </div>
-                        <div className="p2p-evidence-sub">
-                          {formatFileSize(meta.fileSize)} · {meta.mimeType || "Document"}
-                        </div>
-                        {meta.description && (
-                          <div style={{ fontSize: "0.72rem", color: "#065f46", marginTop: "3px" }}>
-                            Note: &ldquo;{meta.description}&rdquo;
-                          </div>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveSyncedItem(meta.fileName)}
-                        title="Remove from attachment queue"
-                        style={{
-                          background: "#fef2f2",
-                          border: "1px solid #fecaca",
-                          color: "#dc2626",
-                          width: "28px",
-                          height: "28px",
-                          borderRadius: "8px",
-                          display: "inline-flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          cursor: "pointer",
-                          flexShrink: 0,
-                        }}
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </div>
-
-                    <div className="p2p-hash-row">
-                      <span className="p2p-hash-text" title={meta.sha256Hash}>
-                        <strong style={{ color: "#065f46" }}>SHA-256:</strong> {meta.sha256Hash}
-                      </span>
-                      <button
-                        type="button"
-                        className="p2p-copy-chip"
-                        style={{
-                          padding: "3px 8px",
-                          fontSize: "0.68rem",
-                          color: copiedHashKey === meta.fileName ? "#16a34a" : "#475569",
-                        }}
-                        onClick={() => handleCopyHash(meta.sha256Hash, meta.fileName)}
-                      >
-                        {copiedHashKey === meta.fileName ? <Check size={11} /> : <Copy size={11} />}
-                        <span>{copiedHashKey === meta.fileName ? "Copied" : "Copy"}</span>
-                      </button>
-                    </div>
-                  </div>
-                ))}
               </div>
-
-              <div className="p2p-modal-actions">
-                <button
-                  type="button"
-                  onClick={requestClose}
-                  style={{
-                    background: "#ffffff",
-                    border: "1px solid #cbd5e1",
-                    borderRadius: "10px",
-                    padding: "9px 16px",
-                    fontSize: "0.82rem",
-                    fontWeight: 600,
-                    color: "#475569",
-                    cursor: "pointer",
-                  }}
-                >
-                  Discard All
-                </button>
-                <button
-                  type="button"
-                  onClick={handleConfirmAttach}
-                  disabled={syncedItems.length === 0}
-                  className="p2p-kiosk-btn"
-                  style={{
-                    opacity: syncedItems.length === 0 ? 0.55 : 1,
-                    cursor: syncedItems.length === 0 ? "not-allowed" : "pointer",
-                  }}
-                >
-                  <CheckCircle2 size={16} />
-                  Attach {syncedItems.length} Evidence File{syncedItems.length === 1 ? "" : "s"} to Complaint
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-      </div>
-    </div>
+            ))}
+          </div>
+        </>
+      )}
+    </UnifiedModal>
   );
 }

@@ -1,6 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import * as XLSX from "xlsx";
 import {
   BookOpen,
   ChevronRight,
@@ -15,13 +14,28 @@ import {
 } from "lucide-react";
 import AppHeader from "../components/AppHeader";
 import AdminSidebar, { type SidebarVariant } from "../components/AdminSidebar";
-import { downloadDepartmentPdf } from "../lib/downloadDepartmentPdf";
 import { fetchDepartmentMetrics, type DepartmentMetrics } from "../lib/departmentMetrics";
 import { logActivity } from "../lib/logActivity";
 import { getStudentIdFieldLabel, isDepEdDepartment } from "../lib/studentNumber";
-import { FloatingPopupToast, type PopupKind } from "../components/PopupSystem";
+import {
+  SHS_STRAND_CODES,
+  inferStrandFromSection,
+  isSeniorHighDepartment,
+} from "../lib/shsStrands";
+import { FloatingPopupToast, PopupAlertBanner, type PopupKind } from "../components/PopupSystem";
 import StudentDatabaseImportModal from "../components/StudentDatabaseImportModal";
+import TablePagination from "../components/TablePagination";
 import UnifiedSelect from "../components/UnifiedSelect";
+import {
+  ActiveFilterChips,
+  SortableTh,
+  StudentAvatarBadge,
+  TableLoadingRows,
+  TablePanelControls,
+  useTableLayoutPrefs,
+  useWorkspaceSearchShortcut,
+  type FilterChipItem,
+} from "../components/TableEnhancements";
 
 export type DepartmentKey =
   | "Elementary"
@@ -56,7 +70,9 @@ interface StudentRecord {
   gender: string;
   department: string;
   year_level: string;
+  strand?: string;
   section: string;
+  photo_url?: string | null;
   created_at: string;
   violations_count: number;
   complaints_count?: number;
@@ -263,8 +279,14 @@ export default function DepartmentRosterWorkspace({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [search, setSearch] = useState("");
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  useWorkspaceSearchShortcut(searchInputRef, () => setSearch(""));
   const [selectedSeverity, setSelectedSeverity] = useState<SeverityKey | null>(null);
+  const [yearLevelFilter, setYearLevelFilter] = useState("all");
+  const [strandFilter, setStrandFilter] = useState("all");
   const [sortBy, setSortBy] = useState<SortOption>("newest");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+  const { railCollapsed, toggleRail, dense, toggleDense } = useTableLayoutPrefs("dept-roster");
   const [isDownloading, setIsDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState("");
   const [toastNotice, setToastNotice] = useState<{ kind: PopupKind; title?: string; message: string } | null>(null);
@@ -451,43 +473,107 @@ export default function DepartmentRosterWorkspace({
     return { moderate, average, severe, totalOffenses };
   }, [students]);
 
+  const yearLevelOptions = useMemo(() => {
+    const set = new Set<string>();
+    students.forEach((s) => {
+      const yl = String(s.year_level || "").trim();
+      if (yl && yl.toLowerCase() !== "null") set.add(yl);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
+  }, [students]);
+
+  const deferredSearch = useDeferredValue(search);
+
   const sortedStudents = useMemo(() => {
-    const query = search.trim().toLowerCase();
+    const query = deferredSearch.trim().toLowerCase();
     const activeRule = SEVERITY_LEVELS.find((item) => item.key === selectedSeverity);
 
     const filtered = students.filter((student) => {
+      const studentStrand = inferStrandFromSection(student.section, student.strand);
       const matchesSearch =
         !query ||
         student.full_name.toLowerCase().includes(query) ||
         (student.student_number || "").toLowerCase().includes(query) ||
         student.year_level.toLowerCase().includes(query) ||
+        studentStrand.toLowerCase().includes(query) ||
         student.section.toLowerCase().includes(query);
       const matchesSeverity = !activeRule || activeRule.test(student.violations_count);
-      return matchesSearch && matchesSeverity;
+      const matchesYear =
+        yearLevelFilter === "all" ||
+        String(student.year_level || "").trim().toLowerCase() === yearLevelFilter.toLowerCase();
+      const matchesStrand =
+        strandFilter === "all" ||
+        !isSeniorHighDepartment(department) ||
+        studentStrand === strandFilter;
+      return matchesSearch && matchesSeverity && matchesYear && matchesStrand;
     });
 
+    const mult = sortDir === "asc" ? 1 : -1;
     return [...filtered].sort((left, right) => {
       switch (sortBy) {
         case "newest":
-          return toTime(right.created_at) - toTime(left.created_at);
+          return (toTime(left.created_at) - toTime(right.created_at)) * mult;
         case "az":
-          return left.full_name.localeCompare(right.full_name, undefined, {
-            sensitivity: "base",
-          });
+          return (
+            left.full_name.localeCompare(right.full_name, undefined, {
+              sensitivity: "base",
+            }) * mult
+          );
         case "violations":
           return (
-            right.violations_count - left.violations_count ||
+            (left.violations_count - right.violations_count) * mult ||
             left.full_name.localeCompare(right.full_name, undefined, { sensitivity: "base" })
           );
       }
     });
-  }, [students, search, selectedSeverity, sortBy]);
+  }, [students, deferredSearch, selectedSeverity, yearLevelFilter, sortBy, sortDir]);
+
+  const handleColumnSort = (col: SortOption) => {
+    if (sortBy === col) {
+      setSortDir((prev) => (prev === "asc" ? "desc" : "asc"));
+    } else {
+      setSortBy(col);
+      setSortDir(col === "az" ? "asc" : "desc");
+    }
+  };
+
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const tableScrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setYearLevelFilter("all");
+    setStrandFilter("all");
+  }, [department]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [department, search, selectedSeverity, yearLevelFilter, sortBy, sortDir, rosterViewMode, pageSize]);
+
+  const totalPages = Math.max(1, Math.ceil(sortedStudents.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedStudents = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return sortedStudents.slice(start, start + pageSize);
+  }, [sortedStudents, safePage, pageSize]);
+
+  const handlePageChange = (nextPage: number) => {
+    setCurrentPage(Math.min(Math.max(1, nextPage), totalPages));
+    tableScrollRef.current?.scrollTo({ top: 0 });
+  };
+
+  const handlePageSizeChange = (nextSize: number) => {
+    setPageSize(nextSize);
+    setCurrentPage(1);
+    tableScrollRef.current?.scrollTo({ top: 0 });
+  };
 
   const handleDownload = async () => {
     if (isDownloading) return;
     setIsDownloading(true);
     setDownloadError("");
     try {
+      const { downloadDepartmentPdf } = await import("../lib/downloadDepartmentPdf");
       await downloadDepartmentPdf(
         department,
         sortedStudents.map((s) => ({
@@ -520,24 +606,92 @@ export default function DepartmentRosterWorkspace({
     }
   };
 
+  const buildRosterTabularPayload = async (ext: "csv" | "xlsx") => {
+    const idColName = getStudentIdFieldLabel(department);
+    const withViolations = sortedStudents.filter((s) => (s.violations_count ?? 0) > 0).length;
+    const totalViolationEntries = sortedStudents.reduce((sum, s) => sum + (s.violations_count ?? 0), 0);
+    const slug = department.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    const { getExportActorDisplayName } = await import("../lib/pdfBranding");
+
+    return {
+      filename: `MFMC-${slug}-student-report-${new Date().toISOString().slice(0, 10)}.${ext}`,
+      sheetName: `${department.slice(0, 22)} Roster`,
+      eyebrow: "Department Student Roster",
+      title: `${department} Department Student Report`,
+      department,
+      statusBadge: `${sortedStudents.length} Students`,
+      metadata: [
+        { label: "Department", value: department },
+        { label: "Exported By", value: getExportActorDisplayName("Administrator") },
+        { label: "Total Records", value: String(sortedStudents.length) },
+        {
+          label: "Date Generated",
+          value: new Date().toLocaleDateString("en-US", {
+            year: "numeric",
+            month: "short",
+            day: "2-digit",
+          }),
+        },
+      ],
+      kpis: [
+        { label: "Enrolled Listed", value: String(sortedStudents.length) },
+        { label: "With Violations", value: String(withViolations) },
+        { label: "Clean Standing", value: String(Math.max(0, sortedStudents.length - withViolations)) },
+        { label: "Total Logged Offenses", value: String(totalViolationEntries) },
+      ],
+      includeCaseLegend: true,
+      sectionTitle: "Student Roster & Violation Summary",
+      headers: [
+        idColName,
+        "Full Name",
+        "Gender",
+        "Year Level",
+        "Section",
+        "Department",
+        "Recorded Date",
+        "Active Violations",
+      ],
+      rows: sortedStudents.map((s) => {
+        const shsStrand = isSeniorHighDepartment(department)
+          ? inferStrandFromSection(s.section, s.strand)
+          : "";
+        return [
+          s.student_number || "—",
+          s.full_name || "Unknown Student",
+          s.gender || "N/A",
+          shsStrand ? `${s.year_level || "SHS"} · ${shsStrand}` : s.year_level || "N/A",
+          s.section || "N/A",
+          s.department || department,
+          formatRecordDate(s.created_at),
+          s.violations_count ?? 0,
+        ];
+      }),
+      footerTitle: `${department} Department — Official Student Report`,
+    };
+  };
+
+  const handleExportCsv = async () => {
+    if (loading || sortedStudents.length === 0) return;
+    const { exportOfficialCsv } = await import("../lib/officialTabularExport");
+    await exportOfficialCsv(await buildRosterTabularPayload("csv"));
+
+    void logActivity({
+      action: "download",
+      performed_by: localStorage.getItem("username") || (roleScope === "super-admin" ? "Super_Admin" : "Sub_Admin"),
+      affected: `${department} Department`,
+      detail: `Exported ${department} roster CSV (${sortedStudents.length} record(s))`,
+    });
+    setToastNotice({
+      kind: "success",
+      title: "CSV Export Ready",
+      message: `Exported ${department} roster (${sortedStudents.length} record(s)) in official MFMC CSV format.`,
+    });
+  };
+
   const handleExportExcel = async () => {
     if (loading || sortedStudents.length === 0) return;
-    const idColName = getStudentIdFieldLabel(department);
-    const rows = sortedStudents.map((s) => ({
-      [idColName]: s.student_number || "",
-      "Full Name": s.full_name || "",
-      Gender: s.gender || "",
-      "Year Level": s.year_level || "",
-      Section: s.section || "",
-      Department: s.department || department,
-      "Recorded Date": formatRecordDate(s.created_at),
-      "Active Violations": s.violations_count ?? 0,
-    }));
-    const ws = XLSX.utils.json_to_sheet(rows);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, `${department.slice(0, 26)} Roster`);
-    const slug = department.toLowerCase().replace(/[^a-z0-9]+/g, "-");
-    XLSX.writeFile(wb, `SVMS-${slug}-roster-${new Date().toISOString().slice(0, 10)}.xlsx`);
+    const { exportOfficialExcel } = await import("../lib/officialTabularExport");
+    await exportOfficialExcel(await buildRosterTabularPayload("xlsx"));
 
     void logActivity({
       action: "download",
@@ -548,14 +702,17 @@ export default function DepartmentRosterWorkspace({
     setToastNotice({
       kind: "success",
       title: "Excel Export Ready",
-      message: `Exported ${department} roster (${sortedStudents.length} record(s)) to Excel.`,
+      message: `Exported ${department} roster (${sortedStudents.length} record(s)) in official MFMC Excel format.`,
     });
   };
 
   const resetFilters = () => {
     setSearch("");
     selectSeverity(null);
+    setYearLevelFilter("all");
+    setStrandFilter("all");
     setSortBy("newest");
+    setSortDir("desc");
   };
 
   const handleRowOpen = (student: StudentRecord) => {
@@ -566,7 +723,25 @@ export default function DepartmentRosterWorkspace({
   };
 
   const hasActiveFilters =
-    search.trim().length > 0 || selectedSeverity !== null || sortBy !== "newest";
+    search.trim().length > 0 || selectedSeverity !== null || yearLevelFilter !== "all" || strandFilter !== "all" || sortBy !== "newest";
+
+  const activeFilterChips: FilterChipItem[] = useMemo(() => {
+    const chips: FilterChipItem[] = [];
+    if (selectedSeverity) {
+      const lbl = SEVERITY_LEVELS.find((l) => l.key === selectedSeverity)?.label || selectedSeverity;
+      chips.push({ key: "sev", label: `Severity: ${lbl}`, onRemove: () => selectSeverity(null) });
+    }
+    if (yearLevelFilter !== "all") {
+      chips.push({ key: "yr", label: `Level: ${yearLevelFilter}`, onRemove: () => setYearLevelFilter("all") });
+    }
+    if (strandFilter !== "all" && isSeniorHighDepartment(department)) {
+      chips.push({ key: "st", label: `Strand: ${strandFilter}`, onRemove: () => setStrandFilter("all") });
+    }
+    if (search.trim()) {
+      chips.push({ key: "q", label: `Search: "${search.trim()}"`, onRemove: () => setSearch("") });
+    }
+    return chips;
+  }, [selectedSeverity, yearLevelFilter, search]);
   const totalRoster = Math.max(students.length, 1);
   const resolvedScopeLabel =
     scopeLabel ||
@@ -585,12 +760,35 @@ export default function DepartmentRosterWorkspace({
           <div className="dm-workspace">
             <header className="dm-header-bar">
               <div key={`title-${department}`} className={`dm-header-title-group dm-switch-stage ${switchDirClass}`}>
+                {/* Jakob's Law: Familiar Interactive Breadcrumb Navigation */}
+                <nav className="svms-ux-breadcrumb" aria-label={`${department} roster breadcrumb`}>
+                  <Link
+                    to={
+                      roleScope === "super-admin"
+                        ? "/dash"
+                        : department === "Elementary"
+                          ? "/elemdash"
+                          : department === "Junior High School"
+                            ? "/jhdash"
+                            : department === "Senior High School"
+                              ? "/shdash"
+                              : "/collegedash"
+                    }
+                    className="svms-ux-crumb"
+                  >
+                    {roleScope === "super-admin" ? "Super Admin Dashboard" : `${department} Dashboard`}
+                  </Link>
+                  <span className="svms-ux-crumb-sep" aria-hidden="true">/</span>
+                  <span className="svms-ux-crumb">Academic Departments</span>
+                  <span className="svms-ux-crumb-sep" aria-hidden="true">/</span>
+                  <span className="svms-ux-crumb is-current">{title}</span>
+                </nav>
                 <div className="dm-title-row">
                   <span className="dm-scope-indicator">{resolvedScopeLabel}</span>
                 </div>
                 <h1 className="dm-title">{title}</h1>
                 <p className="dm-subtitle">
-                  Review recorded student violations, ongoing sanction monitoring, and department PDF exports.
+                  Review recorded student violations, ongoing action monitoring, and department PDF exports.
                 </p>
               </div>
 
@@ -613,41 +811,59 @@ export default function DepartmentRosterWorkspace({
                   </nav>
                 )}
 
-                <button
-                  type="button"
-                  className="dm-reset-btn"
-                  style={{ height: 36, padding: "0 13px", fontWeight: 600, gap: 6 }}
-                  onClick={() => void handleExportExcel()}
-                  disabled={loading || sortedStudents.length === 0}
-                >
-                  <FileSpreadsheet size={15} strokeWidth={1.75} aria-hidden="true" />
-                  <span>Export Excel</span>
-                </button>
+                {/* Law of Common Region: Grouped Official Export Controls */}
+                <div className="svms-common-region svms-common-region--export" role="group" aria-label="Official roster exports">
+                  <button
+                    type="button"
+                    className="dm-reset-btn"
+                    style={{ height: 36, padding: "0 13px", fontWeight: 600, gap: 6 }}
+                    onClick={() => void handleExportCsv()}
+                    disabled={loading || sortedStudents.length === 0}
+                  >
+                    <Download size={15} strokeWidth={1.75} aria-hidden="true" />
+                    <span>Export CSV</span>
+                  </button>
 
-                <button
-                  type="button"
-                  className="dm-export-btn"
-                  onClick={() => void handleDownload()}
-                  disabled={isDownloading || loading}
-                  aria-busy={isDownloading}
-                >
-                  {isDownloading ? (
-                    <LoaderCircle size={16} strokeWidth={1.75} className="dm-spin" aria-hidden="true" />
-                  ) : (
-                    <Download size={16} strokeWidth={1.75} aria-hidden="true" />
-                  )}
-                  <span>{isDownloading ? "Preparing PDF..." : "Export PDF"}</span>
-                </button>
+                  <button
+                    type="button"
+                    className="dm-reset-btn"
+                    style={{ height: 36, padding: "0 13px", fontWeight: 600, gap: 6 }}
+                    onClick={() => void handleExportExcel()}
+                    disabled={loading || sortedStudents.length === 0}
+                  >
+                    <FileSpreadsheet size={15} strokeWidth={1.75} aria-hidden="true" />
+                    <span>Export Excel</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="dm-export-btn"
+                    onClick={() => void handleDownload()}
+                    disabled={isDownloading || loading}
+                    aria-busy={isDownloading}
+                  >
+                    {isDownloading ? (
+                      <LoaderCircle size={16} strokeWidth={1.75} className="dm-spin" aria-hidden="true" />
+                    ) : (
+                      <Download size={16} strokeWidth={1.75} aria-hidden="true" />
+                    )}
+                    <span>{isDownloading ? "Preparing PDF..." : "Export PDF"}</span>
+                  </button>
+                </div>
               </div>
             </header>
 
             {downloadError && (
-              <div className="dm-alert-banner" role="alert">
-                {downloadError}
-              </div>
+              <PopupAlertBanner
+                kind="error"
+                compact
+                title="Export Failed"
+                message={downloadError}
+                onDismiss={() => setDownloadError("")}
+              />
             )}
 
-            <div key={`grid-${department}`} className={`dm-grid dm-switch-stage ${switchDirClass}`}>
+            <div key={`grid-${department}`} className={`dm-grid dm-switch-stage ${switchDirClass}${railCollapsed ? " is-rail-collapsed" : ""}`}>
               {/* Primary 70% Ledger Workspace */}
               <section
                 className={`dm-panel dm-roster-panel ${loading ? "is-loading" : ""}`}
@@ -662,7 +878,13 @@ export default function DepartmentRosterWorkspace({
                       {sortedStudents.length} of {students.length} shown
                     </span>
                   </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <TablePanelControls
+                      dense={dense}
+                      onToggleDense={toggleDense}
+                      railCollapsed={railCollapsed}
+                      onToggleRail={toggleRail}
+                    />
                     {sourceMode === "students" && (
                       <div
                         role="group"
@@ -726,6 +948,7 @@ export default function DepartmentRosterWorkspace({
                   <div className="dm-search-box">
                     <Search size={16} strokeWidth={1.75} className="dm-search-icon" aria-hidden="true" />
                     <input
+                      ref={searchInputRef}
                       type="text"
                       className="dm-search-input"
                       placeholder={
@@ -733,6 +956,7 @@ export default function DepartmentRosterWorkspace({
                           ? "Search by student name, 12-digit LRN, or section..."
                           : "Search by student name, ID number, or section..."
                       }
+                      title="Press / or Ctrl+K to focus search"
                       value={search}
                       onChange={(event) => setSearch(event.target.value)}
                       aria-label={`Search ${title} students`}
@@ -774,6 +998,37 @@ export default function DepartmentRosterWorkspace({
                       ))}
                     </div>
 
+                    {yearLevelOptions.length > 0 && (
+                      <UnifiedSelect
+                        className="dm-sort-select"
+                        aria-label="Filter by grade or year level"
+                        value={yearLevelFilter}
+                        onChange={(event) => setYearLevelFilter(event.target.value)}
+                      >
+                        <option value="all">All Levels</option>
+                        {yearLevelOptions.map((lvl) => (
+                          <option key={lvl} value={lvl}>
+                            {lvl}
+                          </option>
+                        ))}
+                      </UnifiedSelect>
+                    )}
+                    {isSeniorHighDepartment(department) && (
+                      <UnifiedSelect
+                        className="dm-sort-select"
+                        aria-label="Filter by Senior High strand"
+                        value={strandFilter}
+                        onChange={(event) => setStrandFilter(event.target.value)}
+                      >
+                        <option value="all">All Strands</option>
+                        {SHS_STRAND_CODES.map((code) => (
+                          <option key={code} value={code}>
+                            {code}
+                          </option>
+                        ))}
+                      </UnifiedSelect>
+                    )}
+
                     <div className="dm-sort-wrap">
                       <label className="dm-sort-label" htmlFor="dm-sort-select">
                         Sort
@@ -783,7 +1038,11 @@ export default function DepartmentRosterWorkspace({
                         className="dm-sort-select"
                         align="right"
                         value={sortBy}
-                        onChange={(event) => setSortBy(event.target.value as SortOption)}
+                        onChange={(event) => {
+                          const next = event.target.value as SortOption;
+                          setSortBy(next);
+                          setSortDir(next === "az" ? "asc" : "desc");
+                        }}
                       >
                         {SORT_OPTIONS.map((option) => (
                           <option key={option.key} value={option.key}>
@@ -795,24 +1054,40 @@ export default function DepartmentRosterWorkspace({
                   </div>
                 </div>
 
-                <div className="dm-table-scroll">
-                  <table className="dm-table">
+                <ActiveFilterChips chips={activeFilterChips} onClearAll={resetFilters} />
+
+                <div ref={tableScrollRef} className="dm-table-scroll">
+                  <table className={`dm-table dm-table--stacked-id${dense ? " is-dense" : ""}`}>
                     <colgroup>
-                      <col style={{ width: "136px" }} />
-                      <col />
-                      <col style={{ width: "210px" }} />
-                      <col style={{ width: "128px" }} />
-                      <col style={{ width: "96px" }} />
-                      <col style={{ width: "168px" }} />
+                      <col style={{ width: "36%" }} />
+                      <col style={{ width: "21%" }} />
+                      <col style={{ width: "15%" }} />
+                      <col style={{ width: "10%" }} />
+                      <col style={{ width: "18%" }} />
                     </colgroup>
                     <thead>
                       <tr>
-                        <th>{getStudentIdFieldLabel(department, { short: true })}</th>
-                        <th>Full Name</th>
+                        <SortableTh
+                          label={`Student & ${getStudentIdFieldLabel(department, { short: true })}`}
+                          active={sortBy === "az"}
+                          direction={sortDir}
+                          onClick={() => handleColumnSort("az")}
+                        />
                         <th>Year / Section</th>
-                        <th>Date Recorded</th>
+                        <SortableTh
+                          label="Date Recorded"
+                          active={sortBy === "newest"}
+                          direction={sortDir}
+                          onClick={() => handleColumnSort("newest")}
+                        />
                         <th>Gender</th>
-                        <th className="dm-col-right">Violations</th>
+                        <SortableTh
+                          label="Violations"
+                          active={sortBy === "violations"}
+                          direction={sortDir}
+                          align="right"
+                          onClick={() => handleColumnSort("violations")}
+                        />
                       </tr>
                     </thead>
                     <tbody
@@ -820,20 +1095,16 @@ export default function DepartmentRosterWorkspace({
                       className={`dm-tbody-stage ${severityDirClass}`}
                     >
                       {loading ? (
-                        <tr>
-                          <td colSpan={6} className="dm-table-status">
-                            Loading {department} student records...
-                          </td>
-                        </tr>
+                        <TableLoadingRows colSpan={5} rows={6} />
                       ) : loadError ? (
                         <tr>
-                          <td colSpan={6} className="dm-table-status dm-table-status--error">
+                          <td colSpan={5} className="dm-table-status dm-table-status--error">
                             {loadError}
                           </td>
                         </tr>
                       ) : sortedStudents.length === 0 ? (
                         <tr>
-                          <td colSpan={6}>
+                          <td colSpan={5}>
                             <div className="dm-empty-state">
                               <UsersRound size={18} strokeWidth={1.75} className="dm-empty-icon" aria-hidden="true" />
                               <div className="dm-empty-copy">
@@ -848,7 +1119,7 @@ export default function DepartmentRosterWorkspace({
                           </td>
                         </tr>
                       ) : (
-                        sortedStudents.map((student, index) => {
+                        paginatedStudents.map((student, index) => {
                           const severity = getSeverityMeta(student.violations_count);
                           return (
                             <tr
@@ -863,12 +1134,42 @@ export default function DepartmentRosterWorkspace({
                                 }
                               }}
                             >
-                              <td className="dm-mono">{student.student_number || "--"}</td>
-                              <td className="dm-cell-name dm-cell-truncate" title={student.full_name}>
-                                {student.full_name}
+                              <td className="dm-cell-name" title={student.full_name}>
+                                <div className="svms-avatar-cell">
+                                  <StudentAvatarBadge name={student.full_name} photoUrl={student.photo_url} />
+                                  <div className="svms-avatar-copy">
+                                    <span className="dm-cell-truncate">{student.full_name}</span>
+                                    <span className="svms-student-sub-id">{student.student_number || "—"}</span>
+                                    <div className="svms-mobile-meta">
+                                      <span>{formatRecordDate(student.created_at)}</span>
+                                      {student.gender && <span>{student.gender}</span>}
+                                    </div>
+                                  </div>
+                                </div>
                               </td>
-                              <td className="dm-cell-truncate" title={`${student.year_level} · ${student.section}`}>
-                                {`${student.year_level} · ${student.section}`}
+                              <td
+                                className="dm-cell-truncate"
+                                title={[
+                                  student.year_level,
+                                  isSeniorHighDepartment(department)
+                                    ? inferStrandFromSection(student.section, student.strand)
+                                    : "",
+                                  student.section,
+                                ]
+                                  .map((val) => String(val || "").trim())
+                                  .filter((val) => val && val.toLowerCase() !== "null")
+                                  .join(" · ") || "--"}
+                              >
+                                {[
+                                  student.year_level,
+                                  isSeniorHighDepartment(department)
+                                    ? inferStrandFromSection(student.section, student.strand)
+                                    : "",
+                                  student.section,
+                                ]
+                                  .map((val) => String(val || "").trim())
+                                  .filter((val) => val && val.toLowerCase() !== "null")
+                                  .join(" · ") || "--"}
                               </td>
                               <td className="dm-mono dm-cell-muted">
                                 {formatRecordDate(student.created_at)}
@@ -881,12 +1182,21 @@ export default function DepartmentRosterWorkspace({
                                     <span>{severity.label}</span>
                                   </span>
                                   <span className="dm-count-num">{student.violations_count}</span>
-                                  <ChevronRight
-                                    size={15}
-                                    strokeWidth={1.75}
-                                    className="dm-row-chevron"
-                                    aria-hidden="true"
-                                  />
+                                  {student.student_id != null && (
+                                    <button
+                                      type="button"
+                                      className="rpt-btn rpt-btn-ghost rpt-btn-sm"
+                                      style={{ padding: "2px 6px", height: 24, fontSize: 11 }}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleRowOpen(student);
+                                      }}
+                                      title="Open student profile"
+                                    >
+                                      <span>Profile</span>
+                                      <ChevronRight size={13} strokeWidth={1.9} aria-hidden="true" />
+                                    </button>
+                                  )}
                                 </span>
                               </td>
                             </tr>
@@ -896,6 +1206,17 @@ export default function DepartmentRosterWorkspace({
                     </tbody>
                   </table>
                 </div>
+
+                {!loading && !loadError && sortedStudents.length > 0 && (
+                  <TablePagination
+                    currentPage={safePage}
+                    totalItems={sortedStudents.length}
+                    pageSize={pageSize}
+                    itemLabel="students"
+                    onPageChange={handlePageChange}
+                    onPageSizeChange={handlePageSizeChange}
+                  />
+                )}
               </section>
 
               {/* Contextual 30% Department Oversight Rail */}

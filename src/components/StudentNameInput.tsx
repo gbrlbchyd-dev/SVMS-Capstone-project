@@ -8,6 +8,7 @@ export interface StudentNameOption {
   gender?: string;
   department?: string;
   year_level?: string;
+  strand?: string;
   section?: string;
   contactNo?: string;
   contact_no?: string;
@@ -23,6 +24,7 @@ interface StudentNameInputOption {
   gender?: string | null;
   department?: string | null;
   year_level?: string | null;
+  strand?: string | null;
   section?: string | null;
   contactNo?: string | null;
   contact_no?: string | null;
@@ -259,6 +261,7 @@ export default function StudentNameInput<T extends StudentNameInputOption>({
                     : `ID: ${student.student_number}`
                   : "No ID",
                 student.year_level || "",
+                student.strand || "",
                 student.section ? `Sec: ${student.section}` : "",
                 student.gender || "",
                 student.contactNo || student.contact_no || "",

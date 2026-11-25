@@ -12,6 +12,22 @@ export function createStudentIdHelpers({ normalizeDepartmentValue, runAsync, all
     );
   };
 
+  const isCollegeDepartment = (department) => normalizeDepartmentValue(department) === "College";
+
+  const isValidCollegeStudentId = (value) => {
+    const trimmed = String(value ?? "").trim();
+    if (trimmed.length < 5 || trimmed.length > 20) return false;
+    if (!/^[A-Za-z0-9-]+$/.test(trimmed)) return false;
+    return /[A-Za-z0-9]{4}/.test(trimmed.replace(/-/g, ""));
+  };
+
+  const sanitizeCollegeStudentId = (value) =>
+    String(value ?? "")
+      .trim()
+      .replace(/[^A-Za-z0-9-]/g, "")
+      .toUpperCase()
+      .slice(0, 20);
+
   const normalizeDepEdLrnInput = (value) => String(value ?? "").replace(/\D/g, "").slice(0, 12);
 
   const isValidDepEdLrn = (value) => /^\d{12}$/.test(String(value ?? "").trim());
@@ -98,6 +114,9 @@ export function createStudentIdHelpers({ normalizeDepartmentValue, runAsync, all
 
   return {
     isDepEdDepartment,
+    isCollegeDepartment,
+    isValidCollegeStudentId,
+    sanitizeCollegeStudentId,
     normalizeDepEdLrnInput,
     isValidDepEdLrn,
     generateUniqueDepEdLrn,

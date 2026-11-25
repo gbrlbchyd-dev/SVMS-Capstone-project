@@ -1,19 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import * as XLSX from "xlsx";
+import type * as XLSXTypes from "xlsx";
 import UnifiedSelect from "./UnifiedSelect";
-import { isDepEdDepartment, isValidDepEdLrn } from "../lib/studentNumber";
+import { PopupAlertBanner, UnifiedModal } from "./PopupSystem";
+import {
+  isCollegeDepartment,
+  isDepEdDepartment,
+  isValidDepEdLrn,
+  sanitizeStudentNumber,
+} from "../lib/studentNumber";
+import { inferStrandFromSection, isSeniorHighDepartment } from "../lib/shsStrands";
+import { sanitizeContactNumber } from "../lib/contactNumber";
 import { useModalClosing } from "../lib/useModalClosing";
 import {
-  AlertCircle,
   CheckCircle2,
   ClipboardPaste,
   Database,
   Download,
   FileSpreadsheet,
   RefreshCw,
-  Sparkles,
   Upload,
-  X,
 } from "lucide-react";
 
 export interface NormalizedImportStudent {
@@ -22,6 +27,7 @@ export interface NormalizedImportStudent {
   gender: string;
   department: string;
   year_level: string;
+  strand?: string;
   section: string;
   contactNo: string;
   email: string;
@@ -50,6 +56,7 @@ type FieldKey =
   | "gender"
   | "department"
   | "year_level"
+  | "strand"
   | "section"
   | "contactNo"
   | "email"
@@ -77,9 +84,13 @@ const FIELD_PATTERNS: Record<FieldKey, RegExp[]> = {
     /^(year[_\s-]*level|grade[_\s-]*level|year|grade|yr[_\s-]*level|grade\/year|level|yr)$/i,
     /(year.*level|grade.*level|\bgrade\b|yr.*level)/i,
   ],
+  strand: [
+    /^(strand|track|shs[_\s-]*strand|academic[_\s-]*track)$/i,
+    /(\bstrand\b|\btrack\b)/i,
+  ],
   section: [
-    /^(section|sec|block|strand|class[_\s-]*section|course[_\s-]*section|course|advisory|strand\/section)$/i,
-    /(\bsection\b|\bblock\b|\bstrand\b)/i,
+    /^(section|sec|block|class[_\s-]*section|course[_\s-]*section|course|advisory)$/i,
+    /(\bsection\b|\bblock\b)/i,
   ],
   contactNo: [
     /^(contact[_\s-]*no|contact[_\s-]*number|contact|phone|mobile|cellphone|cp[_\s-]*no|guardian[_\s-]*contact|parent[_\s-]*contact|tel|telephone)$/i,
@@ -316,7 +327,7 @@ function parseHtmlTableStudents(htmlText: string): Record<string, unknown>[] {
   return rows;
 }
 
-function parseFlexibleTextRows(rawText: string): Record<string, unknown>[] {
+async function parseFlexibleTextRows(rawText: string): Promise<Record<string, unknown>[]> {
   const trimmed = rawText.trim();
   if (!trimmed) return [];
 
@@ -363,6 +374,7 @@ function parseFlexibleTextRows(rawText: string): Record<string, unknown>[] {
   }
 
   // 5. Delimited text (CSV, TSV, semicolon, pipe) via SheetJS or custom splitter
+  const XLSX = await import("xlsx");
   const wb = XLSX.read(trimmed, { type: "string" });
   const firstSheet = wb.SheetNames[0];
   if (firstSheet) {
@@ -389,11 +401,14 @@ export default function StudentDatabaseImportModal({
   const [rawRows, setRawRows] = useState<Record<string, unknown>[]>([]);
   const [sheetNames, setSheetNames] = useState<string[]>([]);
   const [selectedSheet, setSelectedSheet] = useState<string>("__ALL__");
-  const [workbookRef, setWorkbookRef] = useState<XLSX.WorkBook | null>(null);
+  const [workbookRef, setWorkbookRef] = useState<XLSXTypes.WorkBook | null>(null);
 
   const [columnMap, setColumnMap] = useState<Partial<Record<FieldKey, string>>>({});
   const [fallbackDepartment, setFallbackDepartment] = useState<string>(defaultDepartment);
   const [importMode, setImportMode] = useState<"upsert" | "insert_only">("upsert");
+  const [rolloverAction, setRolloverAction] = useState<
+    "none" | "mark_graduated_seniors" | "mark_missing_inactive"
+  >("none");
   const [pasteText, setPasteText] = useState<string>("");
 
   const [parsing, setParsing] = useState(false);
@@ -404,6 +419,7 @@ export default function StudentDatabaseImportModal({
     insertedCount: number;
     updatedCount: number;
     skippedCount: number;
+    archivedCount?: number;
     totalProcessed: number;
   } | null>(null);
 
@@ -431,30 +447,68 @@ export default function StudentDatabaseImportModal({
     }
   }, [availableHeaders]);
 
-  const extractRowsFromWorkbook = (wb: XLSX.WorkBook, targetSheet: string) => {
+  const extractRowsFromWorkbook = async (wb: XLSXTypes.WorkBook, targetSheet: string) => {
+    const XLSX = await import("xlsx");
+    const parseSingleSheet = (sheet: XLSXTypes.WorkSheet | undefined, sheetName: string) => {
+      if (!sheet) return [];
+      const inferredSheetDept = normalizeImportDepartment(sheetName, "");
+      const aoa = XLSX.utils.sheet_to_json<Array<unknown>>(sheet, { header: 1, defval: "" });
+      // Detect if the sheet has an official MFMC letterhead above the actual column header row
+      let headerRowIdx = -1;
+      for (let r = 0; r < Math.min(aoa.length, 30); r += 1) {
+        const rowCells = (aoa[r] || []).map((c) => String(c ?? "").trim().toLowerCase()).filter(Boolean);
+        if (rowCells.length < 2) continue;
+        const headerMatches = rowCells.filter((cell) =>
+          /^(#|student\s*(no|number|id)|lrn|full\s*name|student\s*name|name|gender|sex|year\s*level|grade|section|department|contact|email)$/i.test(
+            cell.replace(/\s*\/\s*lrn$/i, ""),
+          ) || /(student.*(no|number|id)|lrn|full\s*name|student\s*name|year\s*level)/i.test(cell),
+        );
+        if (headerMatches.length >= 2) {
+          headerRowIdx = r;
+          break;
+        }
+      }
+
+      if (headerRowIdx > 0) {
+        const headers = (aoa[headerRowIdx] || []).map((c, idx) => String(c ?? "").trim() || `Col_${idx}`);
+        const records: Record<string, unknown>[] = [];
+        for (let r = headerRowIdx + 1; r < aoa.length; r += 1) {
+          const cells = (aoa[r] || []).map((c) => String(c ?? "").trim());
+          const firstNonEmpty = cells.find(Boolean) || "";
+          if (
+            !firstNonEmpty ||
+            /^(OFFICIAL CERTIFICATION|PREPARED \/ REVIEWED BY|APPROVED \/ NOTED BY|No records matched)/i.test(
+              firstNonEmpty,
+            )
+          ) {
+            if (/^(OFFICIAL CERTIFICATION|PREPARED \/ REVIEWED BY|APPROVED \/ NOTED BY)/i.test(firstNonEmpty)) {
+              break;
+            }
+            continue;
+          }
+          const rec: Record<string, unknown> = { __sheetDepartment: inferredSheetDept };
+          headers.forEach((h, cIdx) => {
+            rec[h] = cells[cIdx] ?? "";
+          });
+          records.push(rec);
+        }
+        return records;
+      }
+
+      return XLSX.utils
+        .sheet_to_json<Record<string, unknown>>(sheet, { defval: "" })
+        .map((r) => ({ ...r, __sheetDepartment: inferredSheetDept }));
+    };
+
     if (targetSheet === "__ALL__") {
       const combined: Record<string, unknown>[] = [];
       for (const sName of wb.SheetNames) {
-        const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[sName], {
-          defval: "",
-        });
-        const inferredSheetDept = normalizeImportDepartment(sName, "");
-        rows.forEach((r) => {
-          combined.push({
-            ...r,
-            __sheetDepartment: inferredSheetDept,
-          });
-        });
+        combined.push(...parseSingleSheet(wb.Sheets[sName], sName));
       }
       return combined;
     }
 
-    const sheet = wb.Sheets[targetSheet];
-    if (!sheet) return [];
-    const inferredSheetDept = normalizeImportDepartment(targetSheet, "");
-    return XLSX.utils
-      .sheet_to_json<Record<string, unknown>>(sheet, { defval: "" })
-      .map((r) => ({ ...r, __sheetDepartment: inferredSheetDept }));
+    return parseSingleSheet(wb.Sheets[targetSheet], targetSheet);
   };
 
   const handleFileChange = async (file: File | null) => {
@@ -489,7 +543,7 @@ export default function StudentDatabaseImportModal({
       // 2. Text-based structured formats (.json, .jsonl, .sql, .xml, .html, .htm, .csv, .tsv, .txt)
       if (["json", "jsonl", "ndjson", "sql", "xml", "html", "htm", "tsv", "txt"].includes(ext)) {
         const text = await file.text();
-        const rows = parseFlexibleTextRows(text);
+        const rows = await parseFlexibleTextRows(text);
         setDetectedFormat(ext.toUpperCase() + " Data File");
         setWorkbookRef(null);
         setSheetNames([]);
@@ -501,6 +555,7 @@ export default function StudentDatabaseImportModal({
       }
 
       // 3. Spreadsheet & Workbook formats (.xlsx, .xls, .ods, .csv, .xlsm, .xlsb, .dbf)
+      const XLSX = await import("xlsx");
       const buffer = await file.arrayBuffer();
       const wb = XLSX.read(buffer, { type: "array" });
       setWorkbookRef(wb);
@@ -512,11 +567,11 @@ export default function StudentDatabaseImportModal({
           ? `Spreadsheet Workbook (${wb.SheetNames.length} sheets)`
           : `Spreadsheet (${ext.toUpperCase() || "Auto"})`,
       );
-      const extracted = extractRowsFromWorkbook(wb, defaultSheet);
+      const extracted = await extractRowsFromWorkbook(wb, defaultSheet);
       if (extracted.length === 0) {
         // Fallback: try parsing as raw text
         const text = new TextDecoder().decode(buffer);
-        const fallbackRows = parseFlexibleTextRows(text);
+        const fallbackRows = await parseFlexibleTextRows(text);
         if (fallbackRows.length === 0) {
           throw new Error("No student records found in the uploaded file.");
         }
@@ -532,17 +587,17 @@ export default function StudentDatabaseImportModal({
     }
   };
 
-  const handleSheetSelectionChange = (nextSheet: string) => {
+  const handleSheetSelectionChange = async (nextSheet: string) => {
     setSelectedSheet(nextSheet);
     if (workbookRef) {
-      setRawRows(extractRowsFromWorkbook(workbookRef, nextSheet));
+      setRawRows(await extractRowsFromWorkbook(workbookRef, nextSheet));
     }
   };
 
-  const handleParsePaste = () => {
+  const handleParsePaste = async () => {
     setErrorMsg("");
     setResultSummary(null);
-    const rows = parseFlexibleTextRows(pasteText);
+    const rows = await parseFlexibleTextRows(pasteText);
     if (rows.length === 0) {
       setErrorMsg(
         "Could not parse student rows from pasted text. Paste rows from Excel/Google Sheets, CSV, JSON, SQL, or HTML table.",
@@ -591,13 +646,20 @@ export default function StudentDatabaseImportModal({
         String(row.__sheetDepartment || "") ||
         fallbackDepartment;
       const department = normalizeImportDepartment(rawDept, rawYear) || fallbackDepartment || "College";
-      const studentNumber = isDepEdDepartment(department) && rawStudentNumber
-        ? rawStudentNumber.replace(/\D/g, "")
-        : rawStudentNumber;
+      const studentNumber = rawStudentNumber
+        ? isDepEdDepartment(department)
+          ? rawStudentNumber.replace(/\D/g, "")
+          : isCollegeDepartment(department)
+            ? sanitizeStudentNumber(rawStudentNumber, department)
+            : rawStudentNumber
+        : "";
       const yearLevel = normalizeImportYearLevel(rawYear, department);
       const gender = normalizeImportGender(getVal("gender"));
       const section = getVal("section");
-      const contactNo = getVal("contactNo");
+      const strand = isSeniorHighDepartment(department)
+        ? inferStrandFromSection(section, getVal("strand"))
+        : "";
+      const contactNo = sanitizeContactNumber(getVal("contactNo"));
       const email = getVal("email");
       const guardianName = getVal("guardian_name");
       const address = getVal("address");
@@ -608,6 +670,7 @@ export default function StudentDatabaseImportModal({
         gender,
         department,
         year_level: yearLevel,
+        strand,
         section,
         contactNo,
         email,
@@ -639,14 +702,15 @@ export default function StudentDatabaseImportModal({
     return counts;
   }, [normalizedPreview]);
 
-  const handleDownloadSampleTemplate = () => {
+  const handleDownloadSampleTemplate = async () => {
     const sampleRows = [
       {
-        "Student Number / LRN": "2026001001",
+        "Student Number / LRN": "2026-00101",
         "Full Name": "Juan M. Dela Cruz",
         Gender: "Male",
         Department: "College",
         "Year Level": "3rd Year",
+        Strand: "",
         Section: "BSIT-3A",
         "Contact Number": "09171234567",
         Email: "juandelacruz@gmail.com",
@@ -657,6 +721,7 @@ export default function StudentDatabaseImportModal({
         Gender: "Female",
         Department: "Senior High School",
         "Year Level": "Grade 12",
+        Strand: "STEM",
         Section: "STEM-A",
         "Contact Number": "09187654321",
         Email: "mariaclara@gmail.com",
@@ -682,6 +747,7 @@ export default function StudentDatabaseImportModal({
         Email: "",
       },
     ];
+    const XLSX = await import("xlsx");
     const ws = XLSX.utils.json_to_sheet(sampleRows);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Students");
@@ -699,6 +765,7 @@ export default function StudentDatabaseImportModal({
         body: JSON.stringify({
           students: normalizedPreview,
           mode: importMode,
+          rolloverAction,
           defaultDepartment: fallbackDepartment,
         }),
       });
@@ -711,6 +778,7 @@ export default function StudentDatabaseImportModal({
         insertedCount: Number(data.insertedCount || 0),
         updatedCount: Number(data.updatedCount || 0),
         skippedCount: Number(data.skippedCount || 0),
+        archivedCount: Number(data.archivedCount || 0),
         totalProcessed: Number(data.totalProcessed || normalizedPreview.length),
       };
       setResultSummary(summary);
@@ -723,560 +791,55 @@ export default function StudentDatabaseImportModal({
     }
   };
 
-  if (!isOpen) return null;
-
   return (
-    <div
-      className={`rpt-modal-backdrop ${isClosing ? "is-closing" : ""}`}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="svms-student-import-title"
-      style={{ zIndex: 1200 }}
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) requestClose();
-      }}
-    >
-      <div
-        className="rpt-modal"
-        style={{
-          width: "min(1040px, 96vw)",
-          maxHeight: "90vh",
-          display: "flex",
-          flexDirection: "column",
-          borderRadius: 16,
-          overflow: "hidden",
-        }}
-      >
-        {/* Header */}
-        <div
-          className="rpt-modal-head"
+    <UnifiedModal
+      open={isOpen}
+      isClosing={isClosing}
+      onClose={requestClose}
+      busy={importing}
+      size="full"
+      tone="emerald"
+      headerVariant="emerald-command"
+      eyebrow="Institutional Masterlist Sync"
+      title="Upload & Sync Student Database Masterlist"
+      subtitle="Supports Excel (.xlsx, .xls, .ods), CSV, TSV, TXT, JSON, XML, HTML tables, SQL dumps, SQLite (.db/.sqlite), or direct copy-paste."
+      icon={<Database size={19} />}
+      zIndex={1200}
+      closeLabel="Close student import modal"
+      footerAlign="between"
+      headerRight={
+        <button
+          type="button"
+          onClick={handleDownloadSampleTemplate}
           style={{
-            background: "linear-gradient(135deg, #064e3b 0%, #0f172a 100%)",
-            color: "#ffffff",
-            padding: "16px 22px",
-            borderBottom: "1px solid rgba(255,255,255,0.1)",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-            <span
-              style={{
-                width: 38,
-                height: 38,
-                borderRadius: 10,
-                background: "rgba(16, 185, 129, 0.2)",
-                border: "1px solid rgba(16, 185, 129, 0.4)",
-                display: "grid",
-                placeItems: "center",
-                color: "#34d399",
-              }}
-            >
-              <Database size={19} />
-            </span>
-            <div>
-              <h2
-                id="svms-student-import-title"
-                style={{ fontSize: 16, fontWeight: 700, margin: 0, color: "#f8fafc" }}
-              >
-                Upload &amp; Sync Student Database Masterlist
-              </h2>
-              <p style={{ fontSize: 12, color: "#cbd5e1", margin: "2px 0 0" }}>
-                Supports Excel (.xlsx, .xls, .ods), CSV, TSV, TXT, JSON, XML, HTML tables, SQL dumps, SQLite (.db/.sqlite), or direct copy-paste.
-              </p>
-            </div>
-          </div>
-
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <button
-              type="button"
-              onClick={handleDownloadSampleTemplate}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 6,
-                padding: "6px 12px",
-                borderRadius: 8,
-                border: "1px solid rgba(255,255,255,0.22)",
-                background: "rgba(255,255,255,0.08)",
-                color: "#f8fafc",
-                fontSize: 12,
-                fontWeight: 600,
-                cursor: "pointer",
-              }}
-            >
-              <Download size={14} />
-              <span>Sample Template (.xlsx)</span>
-            </button>
-            <button
-              type="button"
-              aria-label="Close student import modal"
-              onClick={requestClose}
-              style={{
-                background: "transparent",
-                border: "none",
-                color: "#cbd5e1",
-                cursor: "pointer",
-                padding: 6,
-              }}
-            >
-              <X size={18} />
-            </button>
-          </div>
-        </div>
-
-        {/* Body */}
-        <div
-          className="rpt-modal-body"
-          style={{
-            padding: "18px 22px",
-            overflowY: "auto",
-            display: "flex",
-            flexDirection: "column",
-            gap: 16,
-          }}
-        >
-          {/* Mode Tabs & Global Defaults */}
-          <div
-            style={{
-              display: "flex",
-              flexWrap: "wrap",
-              justifyContent: "space-between",
-              alignItems: "center",
-              gap: 12,
-            }}
-          >
-            <div style={{ display: "inline-flex", gap: 6, background: "#f1f5f9", padding: 4, borderRadius: 10 }}>
-              <button
-                type="button"
-                onClick={() => {
-                  if (activeTab === "file") return;
-                  setTabSwitchAnim("rpt-anim-left");
-                  setActiveTab("file");
-                }}
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 6,
-                  padding: "7px 14px",
-                  borderRadius: 7,
-                  border: "none",
-                  background: activeTab === "file" ? "#ffffff" : "transparent",
-                  color: activeTab === "file" ? "#0f172a" : "#64748b",
-                  boxShadow: activeTab === "file" ? "0 1px 3px rgba(0,0,0,0.08)" : "none",
-                  fontSize: 12.5,
-                  fontWeight: 600,
-                  cursor: "pointer",
-                  transition: "background-color 150ms ease, color 150ms ease, box-shadow 150ms ease",
-                }}
-              >
-                <FileSpreadsheet size={15} />
-                <span>Upload Any File Format</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (activeTab === "paste") return;
-                  setTabSwitchAnim("rpt-anim-right");
-                  setActiveTab("paste");
-                }}
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 6,
-                  padding: "7px 14px",
-                  borderRadius: 7,
-                  border: "none",
-                  background: activeTab === "paste" ? "#ffffff" : "transparent",
-                  color: activeTab === "paste" ? "#0f172a" : "#64748b",
-                  boxShadow: activeTab === "paste" ? "0 1px 3px rgba(0,0,0,0.08)" : "none",
-                  fontSize: 12.5,
-                  fontWeight: 600,
-                  cursor: "pointer",
-                  transition: "background-color 150ms ease, color 150ms ease, box-shadow 150ms ease",
-                }}
-              >
-                <ClipboardPaste size={15} />
-                <span>Paste from Excel / Sheets / Text</span>
-              </button>
-            </div>
-
-            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
-              <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 600, color: "#475569" }}>
-                <span>Default Dept (if blank):</span>
-                <UnifiedSelect
-                  compact
-                  className="rpt-select"
-                  style={{ height: 32, padding: "0 10px", fontSize: 12, width: "auto" }}
-                  value={fallbackDepartment}
-                  onChange={(e) => setFallbackDepartment(e.target.value)}
-                >
-                  <option value="">Auto-Infer from Grade/Year</option>
-                  <option value="Elementary">Elementary</option>
-                  <option value="Junior High School">Junior High School</option>
-                  <option value="Senior High School">Senior High School</option>
-                  <option value="College">College</option>
-                </UnifiedSelect>
-              </label>
-
-              <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 600, color: "#475569" }}>
-                <span>Sync Mode:</span>
-                <UnifiedSelect
-                  compact
-                  className="rpt-select"
-                  style={{ height: 32, padding: "0 10px", fontSize: 12, width: "auto" }}
-                  value={importMode}
-                  onChange={(e) => setImportMode(e.target.value as "upsert" | "insert_only")}
-                >
-                  <option value="upsert">Upsert (Add new + Update existing info)</option>
-                  <option value="insert_only">Insert New Students Only</option>
-                </UnifiedSelect>
-              </label>
-            </div>
-          </div>
-
-          {/* Upload Dropzone OR Paste Box */}
-          <div key={activeTab} className={tabSwitchAnim}>
-          {activeTab === "file" ? (
-            <div
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => {
-                e.preventDefault();
-                const dropped = e.dataTransfer.files?.[0] || null;
-                void handleFileChange(dropped);
-              }}
-              onClick={() => fileInputRef.current?.click()}
-              style={{
-                border: "2px dashed #10b981",
-                borderRadius: 12,
-                background: "linear-gradient(180deg, #f0fdf4 0%, #ffffff 100%)",
-                padding: "22px 20px",
-                textAlign: "center",
-                cursor: "pointer",
-                transition: "background 0.15s",
-              }}
-            >
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".xlsx,.xls,.ods,.csv,.tsv,.txt,.json,.jsonl,.ndjson,.xml,.html,.htm,.sql,.sqlite,.db,.sqlite3,.xlsm,.xlsb,.dbf"
-                style={{ display: "none" }}
-                onChange={(e) => {
-                  const f = e.target.files?.[0] || null;
-                  void handleFileChange(f);
-                  e.target.value = "";
-                }}
-              />
-              <div style={{ display: "inline-flex", padding: 10, borderRadius: 999, background: "#d1fae5", color: "#047857", marginBottom: 8 }}>
-                <Upload size={22} />
-              </div>
-              <div style={{ fontSize: 14, fontWeight: 700, color: "#0f172a" }}>
-                {parsing
-                  ? "Reading and normalizing student records..."
-                  : sourceLabel
-                    ? `Loaded: ${sourceLabel}`
-                    : "Click to choose a Student Database file or drag & drop here"}
-              </div>
-              <div style={{ fontSize: 12, color: "#64748b", marginTop: 4 }}>
-                Accepted formats: <b>.xlsx, .xls, .ods, .csv, .tsv, .txt, .json, .xml, .html, .sql, .sqlite, .db</b>
-              </div>
-              {detectedFormat && (
-                <div style={{ marginTop: 8, display: "inline-flex", alignItems: "center", gap: 6, padding: "3px 10px", borderRadius: 999, background: "#ecfdf5", border: "1px solid #6ee7b7", color: "#047857", fontSize: 11.5, fontWeight: 700 }}>
-                  <Sparkles size={13} />
-                  <span>Detected Format: {detectedFormat}</span>
-                </div>
-              )}
-            </div>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <textarea
-                className="rpt-input"
-                rows={5}
-                style={{ fontFamily: "monospace", fontSize: 12, padding: 10, height: "auto" }}
-                placeholder={`Paste student rows directly from Excel, Google Sheets, CSV, JSON, or SQL...\nExample:\nStudent Number\tFull Name\tGender\tDepartment\tYear Level\tSection\tContact Number\n2026001001\tJuan Dela Cruz\tMale\tCollege\t3rd Year\tBSIT-3A\t09171234567`}
-                value={pasteText}
-                onChange={(e) => setPasteText(e.target.value)}
-              />
-              <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                <button
-                  type="button"
-                  className="rpt-btn rpt-btn-primary rpt-btn-sm"
-                  onClick={handleParsePaste}
-                >
-                  Parse Pasted Student Data
-                </button>
-              </div>
-            </div>
-          )}
-          </div>
-
-          {/* Multi-Sheet Selector if Workbook has multiple sheets */}
-          {sheetNames.length > 1 && (
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 10,
-                padding: "10px 14px",
-                background: "#f8fafc",
-                border: "1px solid #e2e8f0",
-                borderRadius: 10,
-                fontSize: 12.5,
-              }}
-            >
-              <strong style={{ color: "#0f172a" }}>Workbook Sheets Detected:</strong>
-              <UnifiedSelect
-                compact
-                className="rpt-select"
-                style={{ height: 32, width: "auto", fontSize: 12.5 }}
-                value={selectedSheet}
-                onChange={(e) => handleSheetSelectionChange(e.target.value)}
-              >
-                <option value="__ALL__">All Sheets Combined ({sheetNames.length} sheets)</option>
-                {sheetNames.map((s) => (
-                  <option key={s} value={s}>
-                    Sheet: {s}
-                  </option>
-                ))}
-              </UnifiedSelect>
-            </div>
-          )}
-
-          {/* Error Alert */}
-          {errorMsg && (
-            <div
-              role="alert"
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 10,
-                padding: "12px 14px",
-                borderRadius: 10,
-                background: "#fef2f2",
-                border: "1px solid #fecaca",
-                color: "#b91c1c",
-                fontSize: 12.5,
-                fontWeight: 600,
-              }}
-            >
-              <AlertCircle size={16} />
-              <span>{errorMsg}</span>
-            </div>
-          )}
-
-          {/* Success Banner */}
-          {resultSummary && (
-            <div
-              role="status"
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 12,
-                padding: "12px 16px",
-                borderRadius: 10,
-                background: "#ecfdf5",
-                border: "1px solid #6ee7b7",
-                color: "#065f46",
-                fontSize: 13,
-                fontWeight: 600,
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                <CheckCircle2 size={18} color="#059669" />
-                <span>
-                  Student Database Synced! <b>{resultSummary.insertedCount}</b> new student(s) added,{" "}
-                  <b>{resultSummary.updatedCount}</b> existing updated ({resultSummary.totalProcessed} total rows processed).
-                  Auto-fill is now active across all violation and complaint forms!
-                </span>
-              </div>
-            </div>
-          )}
-
-          {/* Column Mapping & Preview Section */}
-          {rawRows.length > 0 && (
-            <>
-              <div
-                style={{
-                  background: "#f8fafc",
-                  border: "1px solid #e2e8f0",
-                  borderRadius: 12,
-                  padding: "14px 16px",
-                }}
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    marginBottom: 10,
-                    flexWrap: "wrap",
-                    gap: 8,
-                  }}
-                >
-                  <span style={{ fontSize: 12.5, fontWeight: 700, color: "#0f172a" }}>
-                    Smart Column Mapping (Auto-Matched from Your File Headers)
-                  </span>
-                  <span style={{ fontSize: 11.5, color: "#64748b" }}>
-                    Adjust any dropdown below if your file uses custom column titles
-                  </span>
-                </div>
-
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "repeat(auto-fit, minmax(175px, 1fr))",
-                    gap: 10,
-                  }}
-                >
-                  {(
-                    [
-                      { key: "student_number", label: "Student No. / LRN" },
-                      { key: "full_name", label: "Full Name" },
-                      { key: "first_name", label: "First Name (if split)" },
-                      { key: "last_name", label: "Last Name (if split)" },
-                      { key: "gender", label: "Gender / Sex" },
-                      { key: "department", label: "Department" },
-                      { key: "year_level", label: "Year / Grade Level" },
-                      { key: "section", label: "Section / Strand" },
-                      { key: "contactNo", label: "Contact Number" },
-                      { key: "email", label: "Email (Optional)" },
-                    ] as { key: FieldKey; label: string }[]
-                  ).map(({ key, label }) => (
-                    <div key={key} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                      <label style={{ fontSize: 11, fontWeight: 700, color: "#475569" }}>{label}</label>
-                      <UnifiedSelect
-                        compact
-                        className="rpt-select"
-                        style={{ height: 30, fontSize: 12, padding: "0 8px" }}
-                        value={columnMap[key] || ""}
-                        onChange={(e) =>
-                          setColumnMap((prev) => ({
-                            ...prev,
-                            [key]: e.target.value || undefined,
-                          }))
-                        }
-                      >
-                        <option value="">— Not Mapped / Auto —</option>
-                        {availableHeaders.map((h) => (
-                          <option key={h} value={h}>
-                            {h}
-                          </option>
-                        ))}
-                      </UnifiedSelect>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Preview Table */}
-              <div
-                style={{
-                  border: "1px solid #e2e8f0",
-                  borderRadius: 12,
-                  overflow: "hidden",
-                }}
-              >
-                <div
-                  style={{
-                    padding: "10px 14px",
-                    background: "#f1f5f9",
-                    borderBottom: "1px solid #e2e8f0",
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    flexWrap: "wrap",
-                    gap: 8,
-                  }}
-                >
-                  <span style={{ fontSize: 12.5, fontWeight: 700, color: "#0f172a" }}>
-                    Ready to Import: {normalizedPreview.length.toLocaleString()} Valid Student Record(s)
-                  </span>
-                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", fontSize: 11.5, fontWeight: 600, color: "#475569" }}>
-                    <span>Elem: <b>{deptCounts.Elementary}</b></span>
-                    <span>• JHS: <b>{deptCounts["Junior High School"]}</b></span>
-                    <span>• SHS: <b>{deptCounts["Senior High School"]}</b></span>
-                    <span>• College: <b>{deptCounts.College}</b></span>
-                  </div>
-                </div>
-
-                {invalidDepEdLrnCount > 0 && (
-                  <div
-                    style={{
-                      padding: "8px 14px",
-                      background: "#fffbeb",
-                      borderBottom: "1px solid #fde68a",
-                      color: "#92400e",
-                      fontSize: 12,
-                      fontWeight: 600,
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 8,
-                    }}
-                  >
-                    <AlertCircle size={15} />
-                    <span>
-                      {invalidDepEdLrnCount} DepEd (Elem–SHS) row(s) do not have a 12-digit LRN and will be skipped during import.
-                    </span>
-                  </div>
-                )}
-
-                <div style={{ maxHeight: 240, overflowY: "auto" }}>
-                  <table className="rpt-table" style={{ fontSize: 12 }}>
-                    <thead>
-                      <tr>
-                        <th>Student No. / LRN</th>
-                        <th>Full Name</th>
-                        <th>Gender</th>
-                        <th>Department</th>
-                        <th>Year / Grade</th>
-                        <th>Section</th>
-                        <th>Contact No.</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {normalizedPreview.slice(0, 50).map((s, idx) => (
-                        <tr key={`${s.student_number}-${s.full_name}-${idx}`}>
-                          <td className="rpt-cell-mono">{s.student_number || "—"}</td>
-                          <td style={{ fontWeight: 600, color: "#0f172a" }}>{s.full_name}</td>
-                          <td>{s.gender || "—"}</td>
-                          <td>{s.department || "—"}</td>
-                          <td>{s.year_level || "—"}</td>
-                          <td>{s.section || "—"}</td>
-                          <td className="rpt-cell-mono">{s.contactNo || "—"}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                {normalizedPreview.length > 50 && (
-                  <div style={{ padding: "6px 12px", background: "#f8fafc", fontSize: 11.5, color: "#64748b", textAlign: "center", borderTop: "1px solid #e2e8f0" }}>
-                    Showing first 50 of {normalizedPreview.length.toLocaleString()} records. All {normalizedPreview.length.toLocaleString()} records will be imported.
-                  </div>
-                )}
-              </div>
-            </>
-          )}
-        </div>
-
-        {/* Footer */}
-        <div
-          className="rpt-modal-foot"
-          style={{
-            padding: "14px 22px",
-            background: "#f8fafc",
-            borderTop: "1px solid #e2e8f0",
-            display: "flex",
-            justifyContent: "space-between",
+            display: "inline-flex",
             alignItems: "center",
+            gap: 6,
+            padding: "7px 12px",
+            borderRadius: 9,
+            border: "1px solid rgba(255,255,255,0.24)",
+            background: "rgba(255,255,255,0.12)",
+            color: "#ffffff",
+            fontSize: 12,
+            fontWeight: 600,
+            cursor: "pointer",
+            whiteSpace: "nowrap",
           }}
         >
+          <Download size={14} aria-hidden="true" />
+          <span>Sample Template (.xlsx)</span>
+        </button>
+      }
+      footer={
+        <>
           <span style={{ fontSize: 12, color: "#64748b" }}>
             Once imported, clicking a student&apos;s name or ID in any form auto-fills all their existing information.
           </span>
 
-          <div style={{ display: "flex", gap: 10 }}>
+          <div className="svms-popup-actions">
             <button
               type="button"
-              className="rpt-btn rpt-btn-secondary"
+              className="svms-popup-btn svms-popup-btn--secondary"
               onClick={requestClose}
               disabled={importing}
             >
@@ -1284,26 +847,423 @@ export default function StudentDatabaseImportModal({
             </button>
             <button
               type="button"
-              className="rpt-btn rpt-btn-primary"
+              className="svms-popup-btn svms-popup-btn--primary"
               disabled={normalizedPreview.length === 0 || importing}
               onClick={() => void handleExecuteImport()}
-              style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
             >
               {importing ? (
                 <>
-                  <RefreshCw size={14} className="dm-spin" />
+                  <RefreshCw size={14} className="dm-spin" aria-hidden="true" />
                   <span>Importing {normalizedPreview.length.toLocaleString()} Students...</span>
                 </>
               ) : (
                 <>
-                  <Database size={14} />
+                  <Database size={14} aria-hidden="true" />
                   <span>Import {normalizedPreview.length.toLocaleString()} Student(s) to Database</span>
                 </>
               )}
             </button>
           </div>
+        </>
+      }
+    >
+      {/* Mode Tabs & Global Defaults */}
+      <div
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          justifyContent: "space-between",
+          alignItems: "center",
+          gap: 12,
+        }}
+      >
+        <div
+          role="tablist"
+          aria-label="Import source mode"
+          style={{ display: "inline-flex", gap: 6, background: "#f1f5f9", padding: 4, borderRadius: 10 }}
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "file"}
+            onClick={() => {
+              if (activeTab === "file") return;
+              setTabSwitchAnim("rpt-anim-left");
+              setActiveTab("file");
+            }}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              padding: "7px 14px",
+              borderRadius: 7,
+              border: "none",
+              background: activeTab === "file" ? "#ffffff" : "transparent",
+              color: activeTab === "file" ? "#0f172a" : "#64748b",
+              boxShadow: activeTab === "file" ? "0 1px 3px rgba(0,0,0,0.08)" : "none",
+              fontSize: 12.5,
+              fontWeight: 600,
+              cursor: "pointer",
+              transition: "background-color 150ms ease, color 150ms ease, box-shadow 150ms ease",
+            }}
+          >
+            <FileSpreadsheet size={15} aria-hidden="true" />
+            <span>Upload Any File Format</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "paste"}
+            onClick={() => {
+              if (activeTab === "paste") return;
+              setTabSwitchAnim("rpt-anim-right");
+              setActiveTab("paste");
+            }}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              padding: "7px 14px",
+              borderRadius: 7,
+              border: "none",
+              background: activeTab === "paste" ? "#ffffff" : "transparent",
+              color: activeTab === "paste" ? "#0f172a" : "#64748b",
+              boxShadow: activeTab === "paste" ? "0 1px 3px rgba(0,0,0,0.08)" : "none",
+              fontSize: 12.5,
+              fontWeight: 600,
+              cursor: "pointer",
+              transition: "background-color 150ms ease, color 150ms ease, box-shadow 150ms ease",
+            }}
+          >
+            <ClipboardPaste size={15} aria-hidden="true" />
+            <span>Paste from Excel / Sheets / Text</span>
+          </button>
+        </div>
+
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
+          <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 600, color: "#475569" }}>
+            <span>Default Dept (if blank):</span>
+            <UnifiedSelect
+              compact
+              className="rpt-select"
+              style={{ height: 32, padding: "0 10px", fontSize: 12, width: "auto" }}
+              value={fallbackDepartment}
+              onChange={(e) => setFallbackDepartment(e.target.value)}
+            >
+              <option value="">Auto-Infer from Grade/Year</option>
+              <option value="Elementary">Elementary</option>
+              <option value="Junior High School">Junior High School</option>
+              <option value="Senior High School">Senior High School</option>
+              <option value="College">College</option>
+            </UnifiedSelect>
+          </label>
+
+          <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 600, color: "#475569" }}>
+            <span>Sync Mode:</span>
+            <UnifiedSelect
+              compact
+              className="rpt-select"
+              style={{ height: 32, padding: "0 10px", fontSize: 12, width: "auto" }}
+              value={importMode}
+              onChange={(e) => setImportMode(e.target.value as "upsert" | "insert_only")}
+            >
+              <option value="upsert">Upsert (Add new + Update existing info)</option>
+              <option value="insert_only">Insert New Students Only</option>
+            </UnifiedSelect>
+          </label>
+
+          <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 600, color: "#475569" }}>
+            <span>Year-End Rollover:</span>
+            <UnifiedSelect
+              compact
+              className="rpt-select"
+              style={{ height: 32, padding: "0 10px", fontSize: 12, width: "auto" }}
+              value={rolloverAction}
+              onChange={(e) =>
+                setRolloverAction(
+                  e.target.value as "none" | "mark_graduated_seniors" | "mark_missing_inactive",
+                )
+              }
+            >
+              <option value="none">Keep unlisted students Active</option>
+              <option value="mark_graduated_seniors">Mark unlisted G6/G10/G12/4th Yr as Graduated</option>
+              <option value="mark_missing_inactive">Mark all unlisted in dept as Inactive</option>
+            </UnifiedSelect>
+          </label>
         </div>
       </div>
-    </div>
+
+      {/* Upload Dropzone OR Paste Box */}
+      <div key={activeTab} className={tabSwitchAnim}>
+        {activeTab === "file" ? (
+          <div
+            role="button"
+            tabIndex={0}
+            aria-label="Choose a student database file or drag and drop here"
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                fileInputRef.current?.click();
+              }
+            }}
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              const dropped = e.dataTransfer.files?.[0] || null;
+              void handleFileChange(dropped);
+            }}
+            onClick={() => fileInputRef.current?.click()}
+            style={{
+              border: "2px dashed #10b981",
+              borderRadius: 12,
+              background: "linear-gradient(180deg, #f0fdf4 0%, #ffffff 100%)",
+              padding: "22px 20px",
+              textAlign: "center",
+              cursor: "pointer",
+              transition: "background 0.15s",
+            }}
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".xlsx,.xls,.ods,.csv,.tsv,.txt,.json,.jsonl,.ndjson,.xml,.html,.htm,.sql,.sqlite,.db,.sqlite3,.xlsm,.xlsb,.dbf"
+              style={{ display: "none" }}
+              onChange={(e) => {
+                const f = e.target.files?.[0] || null;
+                void handleFileChange(f);
+                e.target.value = "";
+              }}
+            />
+            <div style={{ display: "inline-flex", padding: 10, borderRadius: 8, background: "#eef5f1", color: "#12472d", marginBottom: 8 }}>
+              <Upload size={22} aria-hidden="true" />
+            </div>
+            <div style={{ fontSize: 14, fontWeight: 700, color: "#0f172a" }}>
+              {parsing
+                ? "Reading and normalizing student records..."
+                : sourceLabel
+                  ? `Loaded: ${sourceLabel}`
+                  : "Click to choose a Student Database file or drag & drop here"}
+            </div>
+            <div style={{ fontSize: 12, color: "#64748b", marginTop: 4 }}>
+              Accepted formats: <b>.xlsx, .xls, .ods, .csv, .tsv, .txt, .json, .xml, .html, .sql, .sqlite, .db</b>
+            </div>
+            {detectedFormat && (
+              <div style={{ marginTop: 8, display: "inline-flex", alignItems: "center", gap: 6, padding: "3px 10px", borderRadius: 6, background: "#eef5f1", border: "1px solid #cde0d5", color: "#12472d", fontSize: 11.5, fontWeight: 700 }}>
+                <CheckCircle2 size={13} aria-hidden="true" />
+                <span>Detected Format: {detectedFormat}</span>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="svms-popup-field">
+            <textarea
+              className="svms-popup-textarea"
+              rows={5}
+              style={{ fontFamily: "var(--font-mono, monospace)", fontSize: 12, minHeight: 116 }}
+              placeholder={`Paste student rows directly from Excel, Google Sheets, CSV, JSON, or SQL...\nExample:\nStudent Number\tFull Name\tGender\tDepartment\tYear Level\tSection\tContact Number\n2026001001\tJuan Dela Cruz\tMale\tCollege\t3rd Year\tBSIT-3A\t09171234567`}
+              value={pasteText}
+              onChange={(e) => setPasteText(e.target.value)}
+              aria-label="Paste student rows"
+            />
+            <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                className="svms-popup-btn svms-popup-btn--primary svms-popup-btn--sm"
+                onClick={handleParsePaste}
+              >
+                Parse Pasted Student Data
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Multi-Sheet Selector if Workbook has multiple sheets */}
+      {sheetNames.length > 1 && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            padding: "10px 14px",
+            background: "#f8fafc",
+            border: "1px solid #e2e8f0",
+            borderRadius: 10,
+            fontSize: 12.5,
+          }}
+        >
+          <strong style={{ color: "#0f172a" }}>Workbook Sheets Detected:</strong>
+          <UnifiedSelect
+            compact
+            className="rpt-select"
+            style={{ height: 32, width: "auto", fontSize: 12.5 }}
+            value={selectedSheet}
+            onChange={(e) => handleSheetSelectionChange(e.target.value)}
+          >
+            <option value="__ALL__">All Sheets Combined ({sheetNames.length} sheets)</option>
+            {sheetNames.map((s) => (
+              <option key={s} value={s}>
+                Sheet: {s}
+              </option>
+            ))}
+          </UnifiedSelect>
+        </div>
+      )}
+
+      {/* Error Alert */}
+      {errorMsg && (
+        <PopupAlertBanner
+          kind="error"
+          compact
+          message={errorMsg}
+          onDismiss={() => setErrorMsg("")}
+        />
+      )}
+
+      {/* Success Banner */}
+      {resultSummary && (
+        <PopupAlertBanner
+          kind="success"
+          compact
+          title="Student Database Synced!"
+          message={
+            <>
+              <b>{resultSummary.insertedCount}</b> new student(s) added,{" "}
+              <b>{resultSummary.updatedCount}</b> existing updated
+              {Number(resultSummary.archivedCount || 0) > 0 ? (
+                <>
+                  , <b>{resultSummary.archivedCount}</b> unlisted alumni/student(s) transitioned out of active roster
+                </>
+              ) : null}{" "}
+              ({resultSummary.totalProcessed} total rows processed).
+              Auto-fill is now active across all violation and complaint forms!
+            </>
+          }
+        />
+      )}
+
+      {/* Column Mapping & Preview Section */}
+      {rawRows.length > 0 && (
+        <>
+          <section className="svms-popup-section">
+            <div className="svms-popup-section-head">
+              <h3 className="svms-popup-section-title">
+                Smart Column Mapping (Auto-Matched from Your File Headers)
+              </h3>
+              <span className="svms-popup-hint">
+                Adjust any dropdown below if your file uses custom column titles
+              </span>
+            </div>
+
+            <div className="svms-popup-section-body">
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(175px, 1fr))",
+                  gap: 10,
+                }}
+              >
+                {(
+                  [
+                    { key: "student_number", label: "Student No. / LRN" },
+                    { key: "full_name", label: "Full Name" },
+                    { key: "first_name", label: "First Name (if split)" },
+                    { key: "last_name", label: "Last Name (if split)" },
+                    { key: "gender", label: "Gender / Sex" },
+                    { key: "department", label: "Department" },
+                    { key: "year_level", label: "Year / Grade Level" },
+                    { key: "section", label: "Section / Strand" },
+                    { key: "contactNo", label: "Contact Number" },
+                    { key: "email", label: "Email (Optional)" },
+                  ] as { key: FieldKey; label: string }[]
+                ).map(({ key, label }) => (
+                  <div key={key} className="svms-popup-field">
+                    <label className="svms-popup-label" style={{ fontSize: 11 }}>{label}</label>
+                    <UnifiedSelect
+                      compact
+                      className="rpt-select"
+                      style={{ height: 30, fontSize: 12, padding: "0 8px" }}
+                      value={columnMap[key] || ""}
+                      onChange={(e) =>
+                        setColumnMap((prev) => ({
+                          ...prev,
+                          [key]: e.target.value || undefined,
+                        }))
+                      }
+                    >
+                      <option value="">— Not Mapped / Auto —</option>
+                      {availableHeaders.map((h) => (
+                        <option key={h} value={h}>
+                          {h}
+                        </option>
+                      ))}
+                    </UnifiedSelect>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </section>
+
+          {/* Preview Table */}
+          <section className="svms-popup-section">
+            <div className="svms-popup-section-head" style={{ flexWrap: "wrap" }}>
+              <h3 className="svms-popup-section-title">
+                Ready to Import: {normalizedPreview.length.toLocaleString()} Valid Student Record(s)
+              </h3>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", fontSize: 11.5, fontWeight: 600, color: "#475569" }}>
+                <span>Elem: <b>{deptCounts.Elementary}</b></span>
+                <span>• JHS: <b>{deptCounts["Junior High School"]}</b></span>
+                <span>• SHS: <b>{deptCounts["Senior High School"]}</b></span>
+                <span>• College: <b>{deptCounts.College}</b></span>
+              </div>
+            </div>
+
+            {invalidDepEdLrnCount > 0 && (
+              <div style={{ padding: "10px 14px", borderBottom: "1px solid #fde68a", background: "#fffbeb" }}>
+                <PopupAlertBanner
+                  kind="warning"
+                  compact
+                  message={`${invalidDepEdLrnCount} DepEd (Elem–SHS) row(s) do not have a 12-digit LRN and will be skipped during import.`}
+                />
+              </div>
+            )}
+
+            <div style={{ maxHeight: 240, overflowY: "auto" }}>
+              <table className="rpt-table" style={{ fontSize: 12 }}>
+                <thead>
+                  <tr>
+                    <th>Student No. / LRN</th>
+                    <th>Full Name</th>
+                    <th>Gender</th>
+                    <th>Department</th>
+                    <th>Year / Grade</th>
+                    <th>Section</th>
+                    <th>Contact No.</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {normalizedPreview.slice(0, 50).map((s, idx) => (
+                    <tr key={`${s.student_number}-${s.full_name}-${idx}`}>
+                      <td className="rpt-cell-mono">{s.student_number || "—"}</td>
+                      <td style={{ fontWeight: 600, color: "#0f172a" }}>{s.full_name}</td>
+                      <td>{s.gender || "—"}</td>
+                      <td>{s.department || "—"}</td>
+                      <td>{s.year_level || "—"}</td>
+                      <td>{s.section || "—"}</td>
+                      <td className="rpt-cell-mono">{s.contactNo || "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {normalizedPreview.length > 50 && (
+              <div style={{ padding: "6px 12px", background: "#f8fafc", fontSize: 11.5, color: "#64748b", textAlign: "center", borderTop: "1px solid #e2e8f0" }}>
+                Showing first 50 of {normalizedPreview.length.toLocaleString()} records. All {normalizedPreview.length.toLocaleString()} records will be imported.
+              </div>
+            )}
+          </section>
+        </>
+      )}
+    </UnifiedModal>
   );
 }

@@ -1,8 +1,18 @@
 import { useState, useRef } from "react";
 import EvidencePhoneUploadModal, { type TransferredEvidenceFile } from "../components/EvidencePhoneUploadModal";
-import { FloatingPopupToast, type PopupKind } from "../components/PopupSystem";
+import { FloatingPopupToast, PopupAlertBanner, type PopupKind } from "../components/PopupSystem";
 import { handleFormalNameInput } from "../lib/nameFormat";
+import { CONTACT_NUMBER_MAX_DIGITS, sanitizeContactNumber } from "../lib/contactNumber";
+import StagePipelineRail from "../components/StagePipelineRail";
 import UnifiedSelect from "../components/UnifiedSelect";
+import {
+  getStudentIdFieldLabel,
+  getStudentIdMaxLength,
+  getStudentIdPlaceholder,
+  isDepEdDepartment,
+  sanitizeStudentNumber,
+} from "../lib/studentNumber";
+import { SHS_STRAND_OPTIONS, isSeniorHighDepartment } from "../lib/shsStrands";
 import { UnifiedDatePicker, UnifiedTimePicker } from "../components/UnifiedDateTimePicker";
 import { useHandbookOffenseOptions } from "../lib/handbookOffensesClient";
 import NatureOfComplaintSelector from "../components/NatureOfComplaintSelector";
@@ -16,6 +26,8 @@ interface Step1Data {
   email: string;
   section: string;
   respondName: string;
+  respondentDept: string;
+  respondentStrand: string;
   respondentStudentNumber: string;
   witnessNames: string;
   witnessContact: string;
@@ -37,8 +49,8 @@ const css = `
   *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
   body {
-    font-family: 'DM Sans', sans-serif;
-    background: #f0f2ee;
+    font-family: var(--font-sans, 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif);
+    background: #f4f6f8;
     min-height: 100vh;
     display: flex;
     align-items: center;
@@ -48,38 +60,40 @@ const css = `
 
   .topbar {
     position: fixed; top: 0; left: 0; right: 0;
-    height: 10px;
-    background: linear-gradient(90deg, #2d5a1b, #4a8c2a);
+    height: 6px;
+    background: #12472d;
     z-index: 100;
   }
 
   .card {
     background: #fff;
-    border-radius: 16px;
-    padding: 20px 48px 36px;
+    border: 1px solid #cbd5e1;
+    border-radius: 12px;
+    padding: 24px 44px 34px;
     width: 100%;
     max-width: 820px;
-    box-shadow: 0 4px 32px rgba(0,0,0,0.09);
-    animation: fadeUp .35s ease both;
+    box-shadow: 0 4px 20px rgba(15, 23, 42, 0.07);
+    animation: fadeUp 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
   }
 
   @keyframes fadeUp {
-    from { opacity:0; transform: translateY(18px); }
+    from { opacity:0; transform: translateY(6px); }
     to   { opacity:1; transform: translateY(0); }
   }
 
   .card-title {
-    font-family: 'DM Serif Display', serif;
-    font-size: 2rem;
-    color: #1a2e10;
+    font-family: var(--font-heading, 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif);
+    font-size: 1.75rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: #0f172a;
     margin-bottom: 4px;
   }
 
   .card-subtitle {
-    font-size: .82rem;
-    color: #6b7a5e;
-    font-style: italic;
-    margin-bottom: 28px;
+    font-size: .85rem;
+    color: #475569;
+    margin-bottom: 24px;
   }
 
   /* Section blocks */
@@ -207,64 +221,7 @@ const css = `
     border-top: 1px solid #e6ece2;
   }
 
-  .stage-rail {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
-    margin: 0 0 22px;
-    padding: 10px;
-    border-radius: 12px;
-    background: #f5f9f2;
-    border: 1px solid #dce6d5;
-  }
-  .stage-btn {
-    display: flex;
-    align-items: center;
-    gap: 11px;
-    padding: 10px 12px;
-    border-radius: 9px;
-    border: 1px solid #dce6d5;
-    background: #ffffff;
-    text-align: left;
-    cursor: pointer;
-    font-family: 'DM Sans', sans-serif;
-    transition: border-color .18s, background-color .18s, box-shadow .18s;
-  }
-  .stage-btn:hover { border-color: #7ea368; }
-  .stage-btn.is-active {
-    border-color: #2d5a1b;
-    background: #ffffff;
-    box-shadow: 0 4px 12px -4px rgba(45, 90, 27, 0.2), inset 0 -2px 0 #2d5a1b;
-  }
-  .stage-btn.is-done {
-    border-color: #a7d48c;
-    background: #f2f9ed;
-  }
-  .stage-num {
-    width: 26px;
-    height: 26px;
-    border-radius: 999px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    font-size: .78rem;
-    font-weight: 700;
-    background: #eaf0e5;
-    color: #4a6340;
-    flex-shrink: 0;
-  }
-  .stage-btn.is-active .stage-num {
-    background: #2d5a1b;
-    color: #ffffff;
-    box-shadow: 0 0 0 3px rgba(45, 90, 27, 0.14);
-  }
-  .stage-btn.is-done .stage-num {
-    background: #3d7a1f;
-    color: #ffffff;
-  }
-  .stage-copy { display: flex; flex-direction: column; min-width: 0; }
-  .stage-title { font-size: .84rem; font-weight: 700; color: #1a2e12; line-height: 1.2; }
-  .stage-sub { font-size: .72rem; color: #5b6e52; margin-top: 2px; }
+  .footer-spacer { flex: 1; }
   .footer-step-meta {
     font-size: .78rem;
     font-weight: 600;
@@ -272,32 +229,27 @@ const css = `
   }
 
   .btn {
-    padding: 12px 32px;
+    padding: 10px 24px;
     border-radius: 8px;
-    font-family: 'DM Sans', sans-serif;
+    font-family: var(--font-sans, 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif);
     font-size: .9rem;
     font-weight: 600;
     cursor: pointer;
     border: none;
-    transition: var(--svms-btn-green-transition, background 180ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease);
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
   }
-  .btn:active:not(:disabled) { transform: translateY(0) scale(0.985); }
 
   .btn-primary {
-    border: 1px solid var(--svms-btn-green-border, hsl(158, 64%, 20%));
-    background: var(--svms-btn-green-bg, linear-gradient(180deg, hsl(158, 55%, 26%) 0%, hsl(158, 64%, 20%) 100%));
+    border: 1px solid var(--svms-btn-green-border, #0e3824);
+    background: var(--svms-btn-green-bg, #12472d);
     color: #fff;
-    box-shadow: var(--svms-btn-green-shadow, 0 2px 4px rgba(15, 23, 42, 0.08));
   }
   .btn-primary:hover:not(:disabled) {
-    background: var(--svms-btn-green-bg-hover, linear-gradient(180deg, hsl(158, 56%, 29%) 0%, hsl(158, 70%, 15%) 100%));
-    border-color: var(--svms-btn-green-border-hover, hsl(158, 70%, 15%));
-    transform: translateY(-1.5px);
-    box-shadow: var(--svms-btn-green-shadow-hover, 0 8px 18px -4px rgba(18, 84, 56, 0.34));
+    background: var(--svms-btn-green-bg-hover, #0e3824);
+    border-color: var(--svms-btn-green-border-hover, #0a2a1b);
   }
   .btn-primary:active:not(:disabled) {
-    background: var(--svms-btn-green-bg-active, linear-gradient(180deg, hsl(158, 64%, 20%) 0%, hsl(158, 74%, 13%) 100%));
-    box-shadow: var(--svms-btn-green-shadow-active, 0 2px 5px rgba(18, 84, 56, 0.24));
+    background: var(--svms-btn-green-bg-active, #0a2a1b);
   }
 
   .btn-secondary {
@@ -405,9 +357,14 @@ function Step1({
           <div className="field">
             <label>Contact number</label>
             <input
-              placeholder="+63 9XXX XXX XXXX"
+              type="text"
+              inputMode="numeric"
+              maxLength={CONTACT_NUMBER_MAX_DIGITS}
+              placeholder="09XXXXXXXXX"
               value={data.contactNumber}
-              onChange={set("contactNumber")}
+              onChange={(e) =>
+                onChange({ ...data, contactNumber: sanitizeContactNumber(e.target.value) })
+              }
             />
           </div>
         </div>
@@ -447,14 +404,62 @@ function Step1({
             />
           </div>
           <div className="field">
-            <label>Respondent Student No. / DepEd LRN</label>
+            <label>Respondent Department</label>
+            <UnifiedSelect
+              className={data.respondentDept ? "has-value" : ""}
+              value={data.respondentDept}
+              onChange={(e) => {
+                const nextDept = e.target.value;
+                onChange({
+                  ...data,
+                  respondentDept: nextDept,
+                  respondentStrand: isSeniorHighDepartment(nextDept) ? data.respondentStrand : "",
+                  respondentStudentNumber: sanitizeStudentNumber(data.respondentStudentNumber, nextDept),
+                });
+              }}
+            >
+              <option>Elementary</option>
+              <option>Junior High</option>
+              <option>Senior High</option>
+              <option>College</option>
+            </UnifiedSelect>
+          </div>
+        </div>
+        <div className="row-2" style={{ marginBottom: 14 }}>
+          <div className="field">
+            <label>{getStudentIdFieldLabel(data.respondentDept)}</label>
             <input
-              maxLength={12}
-              placeholder="e.g. 402620000103 (LRN) or 2024-0001"
+              inputMode={isDepEdDepartment(data.respondentDept) ? "numeric" : "text"}
+              maxLength={getStudentIdMaxLength(data.respondentDept)}
+              placeholder={getStudentIdPlaceholder(data.respondentDept)}
               value={data.respondentStudentNumber}
-              onChange={set("respondentStudentNumber")}
+              onChange={(e) =>
+                onChange({
+                  ...data,
+                  respondentStudentNumber: sanitizeStudentNumber(e.target.value, data.respondentDept),
+                })
+              }
             />
           </div>
+          {isSeniorHighDepartment(data.respondentDept) ? (
+            <div className="field">
+              <label>Senior High Strand</label>
+              <UnifiedSelect
+                className={data.respondentStrand ? "has-value" : ""}
+                value={data.respondentStrand}
+                onChange={(e) => onChange({ ...data, respondentStrand: e.target.value })}
+              >
+                <option value="">Select strand</option>
+                {SHS_STRAND_OPTIONS.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.label}
+                  </option>
+                ))}
+              </UnifiedSelect>
+            </div>
+          ) : (
+            <div />
+          )}
         </div>
         <div className="row-2">
           <div className="field">
@@ -470,9 +475,14 @@ function Step1({
           <div className="field">
             <label>Witness contact / section</label>
             <input
-              placeholder="Contact number or section"
+              placeholder="09XXXXXXXXX or section"
+              maxLength={/^\d+$/.test(data.witnessContact) ? CONTACT_NUMBER_MAX_DIGITS : 25}
               value={data.witnessContact}
-              onChange={set("witnessContact")}
+              onChange={(e) => {
+                const raw = e.target.value;
+                const next = /^\d+$/.test(raw) ? raw.slice(0, CONTACT_NUMBER_MAX_DIGITS) : raw;
+                onChange({ ...data, witnessContact: next });
+              }}
             />
           </div>
         </div>
@@ -760,6 +770,8 @@ export default function ComplaintForm() {
     email: "",
     section: "",
     respondName: "",
+    respondentDept: "College",
+    respondentStrand: "",
     respondentStudentNumber: "",
     witnessNames: "",
     witnessContact: "",
@@ -831,7 +843,12 @@ export default function ComplaintForm() {
         complainant_contact: step1.contactNumber,
         complainant_email: step1.email,
         complainant_section: step1.section,
-        respondents: [{ name: step1.respondName, student_number: step1.respondentStudentNumber }],
+        respondents: [{
+          name: step1.respondName,
+          department: step1.respondentDept,
+          strand: isSeniorHighDepartment(step1.respondentDept) ? step1.respondentStrand : "",
+          student_number: sanitizeStudentNumber(step1.respondentStudentNumber, step1.respondentDept),
+        }],
         witnesses: step1.witnessNames ? [{ name: step1.witnessNames, contact: step1.witnessContact }] : [],
         date_of_incident: step2.dateOfIncident,
         incident_time: step2.timeOfIncident,
@@ -898,76 +915,49 @@ export default function ComplaintForm() {
           Complete all required fields marked with * before submitting.
         </p>
 
-        <div className="stage-rail" role="tablist" aria-label="Complaint filing stages">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={step === 1}
-            className={`stage-btn ${step === 1
-              ? "is-active"
-              : Boolean(step1.fullName.trim() && step1.respondName.trim())
-                ? "is-done"
-                : ""
-              }`}
-            onClick={() => setStep(1)}
-          >
-            <span className="stage-num" aria-hidden="true">
-              {step !== 1 && step1.fullName.trim() && step1.respondName.trim() ? "✓" : "1"}
-            </span>
-            <span className="stage-copy">
-              <span className="stage-title">Stage 1: Parties Involved</span>
-              <span className="stage-sub">Complainant, respondent &amp; witnesses</span>
-            </span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={step === 2}
-            className={`stage-btn ${step === 2 ? "is-active" : step2.certified ? "is-done" : ""
-              }`}
-            onClick={() => setStep(2)}
-          >
-            <span className="stage-num" aria-hidden="true">
-              {step !== 2 && step2.certified ? "✓" : "2"}
-            </span>
-            <span className="stage-copy">
-              <span className="stage-title">Stage 2: Incident &amp; Evidence</span>
-              <span className="stage-sub">Timeline, narration, files &amp; sign-off</span>
-            </span>
-          </button>
+        <div style={{ margin: "0 0 22px", borderRadius: 12, overflow: "hidden", border: "1px solid #d7e3dc" }}>
+          <StagePipelineRail
+            ariaLabel="Complaint filing stages"
+            activeStep={step}
+            onSelectStep={(s) => setStep(s)}
+            stages={[
+              {
+                id: "parties",
+                stepNumber: 1,
+                label: "Parties Involved",
+                subtitle: "Complainant, respondent & witnesses",
+                done: Boolean(step1.fullName.trim() && step1.respondName.trim()),
+              },
+              {
+                id: "incident",
+                stepNumber: 2,
+                label: "Incident & Evidence",
+                subtitle: "Timeline, narration, files & sign-off",
+                done: step2.certified,
+              },
+            ]}
+          />
         </div>
 
         {submitSuccess && (
-          <div
-            style={{
-              background: "#ecfdf5",
-              border: "1px solid #a7f3d0",
-              color: "#065f46",
-              borderRadius: "8px",
-              padding: "12px 16px",
-              marginBottom: "18px",
-              fontWeight: 600,
-              fontSize: "0.875rem",
-            }}
-          >
-            ✅ {submitSuccess}
+          <div style={{ marginBottom: 18 }}>
+            <PopupAlertBanner
+              kind="success"
+              title="Complaint Recorded"
+              message={submitSuccess}
+              onDismiss={() => setSubmitSuccess(null)}
+            />
           </div>
         )}
 
         {submitError && (
-          <div
-            style={{
-              background: "#fef2f2",
-              border: "1px solid #fecaca",
-              color: "#991b1b",
-              borderRadius: "8px",
-              padding: "12px 16px",
-              marginBottom: "18px",
-              fontSize: "0.875rem",
-            }}
-          >
-            ⚠️ {submitError}
+          <div style={{ marginBottom: 18 }}>
+            <PopupAlertBanner
+              kind="error"
+              title="Submission Failed"
+              message={submitError}
+              onDismiss={() => setSubmitError("")}
+            />
           </div>
         )}
 

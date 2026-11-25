@@ -31,7 +31,7 @@ if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
     .catch(() => { });
 }
 
-import App from "./App";
+const App = lazy(() => import("./App"));
 import { GlobalSidebar } from "./components/AdminSidebar";
 import SessionTimeout from "./components/SessionTimeout";
 
@@ -51,6 +51,8 @@ const JuniorHigh = lazy(() => import("./pages/jh"));
 const Elementary = lazy(() => import("./pages/elementary"));
 const ComplaintForm = lazy(() => import("./pages/complain_form"));
 const Investigation = lazy(() => import("./pages/investigation"));
+const ResolvedCasesWorkspace = lazy(() => import("./workspaces/ResolvedCasesWorkspace"));
+const GoodMoralWorkspace = lazy(() => import("./workspaces/GoodMoralWorkspace"));
 const Complain = lazy(() => import("./pages/complain"));
 const InvestigationReport = lazy(() => import("./pages/investigation-report"));
 const ElemDashboard = lazy(() => import("./departments/elementary/elemdash"));
@@ -185,6 +187,8 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
           <Route path="/jh_sv" element={<JuniorHighRoute activeHref="/jh_sv"><JhStudentViolation /></JuniorHighRoute>} />
           <Route path="/jh_complain" element={<JuniorHighRoute activeHref="/jh_complain"><JhComplain /></JuniorHighRoute>} />
           <Route path="/jh_investigation" element={<JuniorHighRoute activeHref="/jh_investigation"><JhInvestigation /></JuniorHighRoute>} />
+          <Route path="/jh_resolved" element={<JuniorHighRoute activeHref="/jh_resolved"><ResolvedCasesWorkspace role="junior-high" /></JuniorHighRoute>} />
+          <Route path="/jh_good_moral" element={<JuniorHighRoute activeHref="/jh_good_moral"><GoodMoralWorkspace role="junior-high" /></JuniorHighRoute>} />
           <Route path="/jh_investigation-report" element={<JuniorHighRoute activeHref="/jh_investigation-report"><JhInvestigationReport /></JuniorHighRoute>} />
           <Route path="/junior_high" element={<JuniorHighRoute activeHref="/junior_high"><JhDepartment /></JuniorHighRoute>} />
           <Route path="/jh_handbook" element={<JuniorHighRoute activeHref="/jh_handbook"><JhHandbook /></JuniorHighRoute>} />
@@ -198,6 +202,8 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
           <Route path="/c_sv" element={<CollegeReportsLayout><CollegeStudentViolation /></CollegeReportsLayout>} />
           <Route path="/c_complain" element={<CollegeReportsLayout><CollegeComplaint /></CollegeReportsLayout>} />
           <Route path="/c_investigation" element={<CollegeReportsLayout><CollegeInvestigation /></CollegeReportsLayout>} />
+          <Route path="/c_resolved" element={<CollegeReportsLayout><ResolvedCasesWorkspace role="college" /></CollegeReportsLayout>} />
+          <Route path="/c_good_moral" element={<CollegeReportsLayout><GoodMoralWorkspace role="college" /></CollegeReportsLayout>} />
           <Route path="/c_investigationReport/:caseId?" element={<CollegeReportsLayout><CollegeInvestigationReport /></CollegeReportsLayout>} />
           <Route path="/college" element={<SuperAdminOnly><College /></SuperAdminOnly>} />
           <Route path="/ccollege" element={<CCollege />} />
@@ -210,6 +216,8 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
           <Route path="/sh_sv" element={<ShStudentViolation />} />
           <Route path="/sh_complain" element={<ShComplain />} />
           <Route path="/sh_investigation" element={<ShInvestigation />} />
+          <Route path="/sh_resolved" element={<ResolvedCasesWorkspace role="senior-high" />} />
+          <Route path="/sh_good_moral" element={<GoodMoralWorkspace role="senior-high" />} />
           <Route path="/sh_investigationReport/:caseId?" element={<ShInvestigationReport />} />
           <Route path="/senior_high" element={<SeniorHighDepartment />} />
           <Route path="/sh_handbook" element={<ShHandbook />} />
@@ -269,6 +277,8 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
           <Route path="/svelem" element={<ElementaryStudentViolation />} />
           <Route path="/elementary_profile/:studentId" element={<Profile />} />
           <Route path="/investigation_elem" element={<ElementaryInvestigation />} />
+          <Route path="/resolved_elem" element={<ResolvedCasesWorkspace role="elementary" />} />
+          <Route path="/good_moral_elem" element={<GoodMoralWorkspace role="elementary" />} />
           <Route path="/reportinvestigation_elem" element={<ElementaryInvestigationReport />} />
           <Route path="/complain_elem" element={<ElementaryComplaintForm />} />
           <Route path="/handbook_elem" element={<ElementaryHandbook />} />
@@ -280,6 +290,14 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
           {/* INVESTIGATION */}
           <Route path="/investigation" element={<Investigation />} />
           <Route path="/investigation" element={<SuperAdminOnly><Investigation /></SuperAdminOnly>} />
+
+          {/* RESOLVED CASES */}
+          <Route path="/resolved-cases" element={<SuperAdminOnly><ResolvedCasesWorkspace role="super-admin" /></SuperAdminOnly>} />
+          <Route path="/resolved" element={<Navigate to="/resolved-cases" replace />} />
+
+          {/* GOOD MORAL CERTIFICATES */}
+          <Route path="/good-moral" element={<SuperAdminOnly><GoodMoralWorkspace role="super-admin" /></SuperAdminOnly>} />
+          <Route path="/good-moral-certificates" element={<Navigate to="/good-moral" replace />} />
 
           {/* COMPLAIN */}
           <Route path="/complain" element={<Complain />} />

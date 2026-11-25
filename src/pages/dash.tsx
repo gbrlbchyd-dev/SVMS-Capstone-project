@@ -1,12 +1,31 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useMemo } from "react";
+import { Link } from "react-router-dom";
 import AdminSidebar from "../components/AdminSidebar";
 import AppHeader from "../components/AppHeader";
+import UnifiedSelect, { type UnifiedSelectOption } from "../components/UnifiedSelect";
 import { logActivity } from "../lib/logActivity";
-import { loadAcademicPeriod } from "../lib/academicPeriod";
+import { getStudentIdFieldLabel } from "../lib/studentNumber";
+import {
+  SHS_STRAND_OPTIONS,
+  formatYearSectionWithStrand,
+  inferStrandFromSection,
+  isSeniorHighDepartment,
+} from "../lib/shsStrands";
+import { createVisibilityRefreshGuard } from "../lib/refreshGuard";
 import { useViolationSeverityCounts } from "../lib/useViolationSeverityCounts";
-import { Activity, Building2, Calendar, Check, ChevronDown, Download, GraduationCap, School, University } from "lucide-react";
-import { renderDashboardAnalyticsIntoPdf } from "../lib/dashboardPdfAnalytics";
-import { createOfficialPdfDocument, downloadPdf, getExportActorDisplayName } from "../lib/pdfBranding";
+import {
+  AcademicArchiveBanner,
+  AcademicYearSelectorControl,
+  useAcademicYearContext,
+} from "../components/AcademicYearSelectorBanner";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Download,
+  FileSpreadsheet,
+  ShieldAlert,
+} from "lucide-react";
+import { getSidebarIcon } from "../lib/sidebarIcons";
 import {
   CASE_OFFENSE_ORDER,
   CASE_OFFENSE_THEMES,
@@ -21,9 +40,11 @@ import FrequentOffensesPanel from "../components/FrequentOffensesPanel";
 import {
   LineChart, Line,
   XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
-  BarChart, Bar, Cell,
+  BarChart, Bar, Cell, LabelList,
   PieChart, Pie,
 } from "recharts";
+
+const DepartmentsIcon = getSidebarIcon("Departments");
 
 // ─── TYPES ────────────────────────────────────────────────────────────────────
 
@@ -69,6 +90,7 @@ interface DashboardViolationRow {
   date_of_incident?: string;
   created_at?: string;
   year_level?: string;
+  strand?: string;
   section?: string;
 }
 
@@ -100,21 +122,21 @@ const DEPT_GRADES: Record<Exclude<DeptKey, "All Departments">, string[]> = {
 };
 
 const DEPT_QUARTERS: Record<Exclude<DeptKey, "All Departments">, string[]> = {
-  Elementary: ["1st Quarter", "2nd Quarter", "3rd Quarter", "4th Quarter"],
-  "Junior High": ["1st Quarter", "2nd Quarter", "3rd Quarter", "4th Quarter"],
-  "Senior High": ["1st Semester", "2nd Semester"],
+  Elementary: ["1st Term", "2nd Term", "3rd Term"],
+  "Junior High": ["1st Term", "2nd Term", "3rd Term"],
+  "Senior High": ["1st Term", "2nd Term", "3rd Term"],
   College: ["1st Semester", "2nd Semester"],
 };
 
 const DEPT_LINE_COLOR: Record<Exclude<DeptKey, "All Departments">, string> = {
-  Elementary: "#7b9ff9",
-  "Junior High": "#7b9ff9",
-  "Senior High": "#f9c74f",
-  College: "#f4845f",
+  Elementary: "#12472d",
+  "Junior High": "#1e6b45",
+  "Senior High": "#334155",
+  College: "#0f766e",
 };
 
-const GENDER_COLORS: Record<string, string> = { Male: "#2563eb", Female: "#f97316" };
-const CASE_COLORS = ["#14b8a6", "#3b82f6", "#f59e0b", "#f97316"];
+const GENDER_COLORS: Record<string, string> = { Male: "#12472d", Female: "#64748b" };
+const CASE_COLORS = ["#12472d", "#1e6b45", "#475569", "#64748b"];
 const CHART_TOOLTIP_STYLE = {
   background: "#0f172a",
   border: "1px solid #334155",
@@ -124,13 +146,6 @@ const CHART_TOOLTIP_STYLE = {
   fontWeight: "500",
   boxShadow: "0 10px 25px -5px rgba(15, 23, 42, 0.3), 0 8px 10px -6px rgba(15, 23, 42, 0.2)",
   padding: "8px 12px",
-};
-
-const DEPT_BADGE: Record<Exclude<DeptKey, "All Departments">, { bg: string; color: string; label: string }> = {
-  Elementary: { bg: "#ecfdf5", color: "#065f46", label: "Elem" },
-  "Junior High": { bg: "#eff6ff", color: "#1d4ed8", label: "JH" },
-  "Senior High": { bg: "#fffbeb", color: "#b45309", label: "SH" },
-  College: { bg: "#fff1f2", color: "#be123c", label: "Col" },
 };
 
 const DEPT_FIELD_MAP: Record<Exclude<DeptKey, "All Departments">, keyof MetricsByYear> = {
@@ -148,13 +163,13 @@ const DEPT_OPTIONS: DeptKey[] = [
 
 const DASHBOARD_YEARS: YearKey[] = ["2025-2026", "2026-2027"];
 
-// Quarter / Semester violations
+// Trimester (DepEd Basic Education) / Semester (College) violations
 function mockPeriodData(dept: Exclude<DeptKey, "All Departments">) {
   const bases: Record<string, number[]> = {
-    Elementary: [12, 18, 9, 14],   // 1st–4th Quarter
-    "Junior High": [10, 15, 11, 17],  // 1st–4th Quarter
-    "Senior High": [16, 14],          // 1st–2nd Semester
-    College: [28, 33],          // 1st–2nd Semester
+    Elementary: [12, 18, 14],    // 1st–3rd Term (Trimester)
+    "Junior High": [10, 15, 17], // 1st–3rd Term (Trimester)
+    "Senior High": [16, 14, 12], // 1st–3rd Term (Trimester)
+    College: [28, 33],           // 1st–2nd Semester
   };
   return DEPT_QUARTERS[dept].map((period, i) => ({
     period,
@@ -242,80 +257,69 @@ body{ background: var(--bg); color:var(--text); font-family:'Inter',sans-serif; 
 .dash-heading{ font-family:'Plus Jakarta Sans','Inter',sans-serif; font-size:clamp(1.45rem, 2.2vw, 1.8rem); color:var(--text); margin-bottom:0; letter-spacing:-0.025em; font-weight:700; line-height: 1.2; }
 .dash-subheading{ font-size:15px; color:var(--text-muted); font-weight:500; margin-bottom:22px; }
 
-/* UNIFIED OVERVIEW HEADER & CONTROLS */
+/* UNIFIED OVERVIEW HEADER & CONTROLS (Flush Institutional Header) */
 .dash-hero-header{
   position:relative; z-index:30;
-  display:flex; align-items:center; justify-content:space-between; gap:18px; flex-wrap:wrap;
-  padding:20px 24px; margin-bottom:22px;
-  background:linear-gradient(135deg, rgba(255, 255, 255, 0.97) 0%, rgba(242, 251, 246, 0.93) 100%);
-  backdrop-filter:blur(12px);
-  border:1px solid rgba(16, 185, 129, 0.22); border-radius:18px;
-  box-shadow:0 12px 30px -10px rgba(7, 34, 20, 0.1), 0 2px 6px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  display:flex; align-items:flex-end; justify-content:space-between; gap:16px; flex-wrap:wrap;
+  padding:0 0 16px; margin-bottom:20px;
+  background:transparent;
+  border:none;
+  border-bottom:1px solid #e2e8f0;
+  border-radius:0;
+  box-shadow:none;
 }
-.dash-hero-left{ display:flex; flex-direction:column; gap:5px; min-width:240px; flex:1 1 320px; }
-.dash-hero-eyebrow{
-  display:inline-flex; align-items:center; gap:7px; width:fit-content;
-  font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:0.065em;
-  color:#047857;
-}
-.dash-hero-dot{
-  width:7px; height:7px; border-radius:999px; background:#10b981;
-  box-shadow:0 0 0 3px rgba(16, 185, 129, 0.16);
-}
+.dash-hero-left{ display:flex; flex-direction:column; gap:4px; min-width:240px; flex:1 1 320px; }
 .dash-hero-sub{
-  margin:0; font-size:13px; color:#64748b; font-weight:500; line-height:1.4;
+  margin:0; font-size:13px; color:#64748b; font-weight:500; line-height:1.45;
 }
 .dash-hero-controls{
-  display:flex; align-items:center; gap:10px; flex-wrap:wrap; justify-content:flex-end;
+  display:flex; align-items:center; gap:8px; flex-wrap:wrap; justify-content:flex-end;
 }
 .dash-ay-pill{
-  display:inline-flex; align-items:center; gap:8px; height:40px; padding:0 14px;
-  border-radius:10px; background:#ecfdf5; border:1px solid #bbf7d0;
-  color:#065f46; font-size:13px; font-weight:600; white-space:nowrap;
+  display:inline-flex; align-items:center; gap:8px; height:36px; padding:0 12px;
+  border-radius:8px; background:#ffffff; border:1px solid #cbd5e1;
+  color:#0f172a; font-size:12.5px; font-weight:600; white-space:nowrap;
 }
-.dash-ay-label{ color:#047857; font-weight:500; font-size:12px; }
+.dash-ay-label{ color:#64748b; font-weight:500; font-size:12px; }
 .dash-dept-btn{
-  height:40px; min-width:176px; padding:0 14px; border-radius:10px;
+  height:36px; min-width:176px; padding:0 12px; border-radius:8px;
   background:#ffffff; border:1px solid #cbd5e1; color:#0f172a;
-  font-size:13px; font-weight:600; cursor:pointer;
+  font-size:12.5px; font-weight:600; cursor:pointer;
   display:inline-flex; align-items:center; justify-content:space-between; gap:9px; white-space:nowrap;
   box-shadow:0 1px 2px rgba(15, 23, 42, 0.04);
   transform:none !important;
-  transition:border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+  transition:border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
 }
 .dash-dept-btn:hover{ background:#f8fafc; border-color:#94a3b8; }
 .dash-dept-btn[aria-expanded="true"]{
-  border-color:#059669;
-  box-shadow:0 0 0 3px rgba(16, 185, 129, 0.14);
+  border-color:#12472d;
+  box-shadow:0 0 0 3px rgba(18, 71, 45, 0.14);
 }
 .dash-dept-chevron{
-  color:#64748b; transition:transform 180ms cubic-bezier(0.22, 1, 0.36, 1), color 160ms ease;
+  color:#64748b; transition:transform 180ms ease, color 160ms ease;
 }
 .dash-dept-btn[aria-expanded="true"] .dash-dept-chevron{
-  transform:rotate(180deg); color:#047857;
+  transform:rotate(180deg); color:#12472d;
 }
 .dash-pdf-btn{
-  height:40px; padding:0 16px; border-radius:10px;
-  border:1px solid var(--svms-btn-green-border, hsl(158, 64%, 20%));
-  background:var(--svms-btn-green-bg, linear-gradient(180deg, hsl(158, 55%, 26%) 0%, hsl(158, 64%, 20%) 100%));
-  color:#ffffff; font:600 13px 'Inter',sans-serif; cursor:pointer;
-  display:inline-flex; align-items:center; gap:8px; white-space:nowrap;
-  box-shadow:var(--svms-btn-green-shadow, 0 2px 4px rgba(15, 23, 42, 0.08));
-  transition:var(--svms-btn-green-transition, transform 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1), background 180ms ease);
+  height:36px; padding:0 14px; border-radius:8px;
+  border:1px solid #0e3824;
+  background:#12472d;
+  color:#ffffff; font:600 12.5px 'Inter',sans-serif; cursor:pointer;
+  display:inline-flex; align-items:center; gap:7px; white-space:nowrap;
+  box-shadow:0 1px 2px rgba(15, 23, 42, 0.08);
+  transition:background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
 }
 .dash-pdf-btn:hover:not(:disabled){
-  background:var(--svms-btn-green-bg-hover, linear-gradient(180deg, hsl(158, 56%, 29%) 0%, hsl(158, 70%, 15%) 100%));
-  border-color:var(--svms-btn-green-border-hover, hsl(158, 70%, 15%));
-  transform:translateY(-1.5px);
-  box-shadow:var(--svms-btn-green-shadow-hover, 0 8px 18px -4px rgba(18, 84, 56, 0.34));
+  background:#0e3824;
+  border-color:#0a2a1b;
+  box-shadow:0 3px 8px -2px rgba(18, 71, 45, 0.28);
 }
 .dash-pdf-btn:active:not(:disabled){
-  background:var(--svms-btn-green-bg-active, linear-gradient(180deg, hsl(158, 64%, 20%) 0%, hsl(158, 74%, 13%) 100%));
-  transform:translateY(0) scale(0.985);
-  box-shadow:var(--svms-btn-green-shadow-active, 0 2px 5px rgba(18, 84, 56, 0.24));
+  background:#0a2a1b;
 }
-.dash-pdf-btn:focus-visible{ outline:none; box-shadow:var(--svms-btn-green-shadow), 0 0 0 3px var(--svms-primary-focus-ring, rgba(16, 185, 129, 0.24)); }
-.dash-pdf-btn:disabled{ opacity:0.56; cursor:wait; transform:none; box-shadow:none; }
+.dash-pdf-btn:focus-visible{ outline:none; box-shadow:0 0 0 3px rgba(18, 71, 45, 0.22); }
+.dash-pdf-btn:disabled{ opacity:0.56; cursor:wait; box-shadow:none; }
 
 /* PICKER BAR LEGACY SUPPORT */
 .picker-bar{ position:relative; z-index:30; display:flex; align-items:center; gap:12px; margin-bottom:22px; flex-wrap:wrap; padding:12px 16px; background:#ffffff; border:1px solid var(--border); border-radius:var(--radius-md); box-shadow:0 1px 3px rgba(15,23,42,0.06); overflow:visible; }
@@ -376,138 +380,191 @@ body{ background: var(--bg); color:var(--text); font-family:'Inter',sans-serif; 
 .recharts-wrapper, .recharts-surface, .recharts-wrapper *:focus, .recharts-wrapper *:focus-visible, .recharts-sector:focus, .recharts-rectangle:focus, .recharts-dot:focus{ outline:none !important; }
 .recharts-wrapper svg{ outline:none !important; }
 
-/* QUARTER TABS */
-.quarter-tabs{ display:flex; gap:8px; margin-bottom:18px; flex-wrap:wrap; }
-.q-tab{
-  padding:7px 14px; border-radius:999px; font-size:13px; font-weight:600;
-  cursor:pointer; border:1px solid var(--border); background:#fff; color:#475569;
-  transition:all 0.15s ease; box-shadow:0 1px 2px rgba(15,23,42,0.04);
+/* QUARTER TABS & LAWS OF UX QUICK WORKFLOW STRIP */
+.dash-ux-quickbar{
+  display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;
+  padding:8px 0 12px; margin-bottom:14px;
+  background:transparent;
+  border:none;
+  border-bottom:1px solid #e2e8f0;
+  border-radius:0;
+  box-shadow:none;
 }
-.q-tab:hover{ background:#f8fafc; border-color:#94a3b8; color:var(--primary); }
-.q-tab.active{ background:var(--primary); color:#fff; border-color:var(--primary); }
+.dash-ux-quickbar__label{
+  font-size:11.5px; font-weight:600; color:#64748b;
+  display:inline-flex; align-items:center; gap:6px; white-space:nowrap;
+}
+.dash-ux-shortcuts{
+  display:flex; align-items:center; gap:7px; flex-wrap:wrap;
+}
+.dash-ux-pill{
+  display:inline-flex; align-items:center; gap:6px; height:32px; padding:0 12px;
+  border-radius:8px; border:1px solid #cbd5e1; background:#ffffff; color:#0f172a;
+  font-size:12px; font-weight:600; text-decoration:none; cursor:pointer; white-space:nowrap;
+  transition:background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.dash-ux-pill:hover{
+  background:#f8fafc; border-color:#94a3b8; color:#12472d;
+}
+.dash-ux-pill:focus-visible{ outline:none; box-shadow:0 0 0 3px rgba(18, 71, 45, 0.18); }
+.dash-ux-pill--back{
+  background:#ffffff; border-color:#cbd5e1; color:#334155; font-weight:600;
+}
+.dash-ux-pill--roster{
+  background:#12472d; border-color:#12472d; color:#ffffff; font-weight:600;
+}
+.dash-ux-pill--roster:hover{
+  background:#0e3824; border-color:#0e3824; color:#ffffff;
+}
+.dash-export-btn-sec{
+  height:36px; padding:0 12px; border-radius:8px;
+  border:1px solid #cbd5e1; background:#ffffff; color:#0f172a;
+  font:600 12.5px 'Inter',sans-serif; cursor:pointer;
+  display:inline-flex; align-items:center; gap:6px; white-space:nowrap;
+  box-shadow:0 1px 2px rgba(15, 23, 42, 0.04);
+  transition:background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.dash-export-btn-sec:hover:not(:disabled){
+  background:#f8fafc; border-color:#94a3b8; color:#12472d;
+}
+.dash-export-btn-sec:focus-visible{ outline:none; box-shadow:0 0 0 3px rgba(18, 71, 45, 0.18); }
+.dash-export-btn-sec:disabled{ opacity:0.55; cursor:not-allowed; }
+.q-tab-count{
+  display:inline-flex; align-items:center; justify-content:center;
+  min-width:19px; height:18px; padding:0 6px; margin-left:6px;
+  border-radius:5px; font-size:11px; font-weight:700; font-variant-numeric:tabular-nums;
+  background:rgba(15, 23, 42, 0.07); color:inherit;
+}
+.q-tab.active .q-tab-count{
+  background:rgba(255, 255, 255, 0.22); color:#ffffff;
+}
+.quarter-tabs{ display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:16px; flex-wrap:wrap; }
+.quarter-tabs__group{ display:inline-flex; align-items:center; gap:3px; flex-wrap:wrap; padding:3px; background:#ffffff; border:1px solid #e2e8f0; border-radius:8px; }
+.q-tab{
+  height:30px; padding:0 12px; border-radius:6px; font-size:12.5px; font-weight:600;
+  cursor:pointer; border:none; background:transparent; color:#475569;
+  transition:background-color 140ms ease, color 140ms ease;
+}
+.q-tab:hover{ background:#f1f5f9; color:#0f172a; }
+.q-tab:focus-visible{ outline:none; box-shadow:0 0 0 3px rgba(18, 71, 45, 0.18); }
+.q-tab.active{ background:#12472d; color:#fff; }
 
-/* GRADE CARDS */
-.grade-grid{ display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:14px; margin-bottom:22px; }
+/* GRADE CARDS (Clean Institutional Tiles) */
+.grade-grid{ display:grid; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:12px; margin-bottom:20px; }
 .grade-card{
-  background:linear-gradient(165deg, rgba(255, 255, 255, 0.98) 0%, rgba(245, 251, 247, 0.94) 100%);
-  color:var(--text); padding:18px 16px;
-  text-align:left; border-radius:16px; border:1px solid rgba(167, 215, 186, 0.72);
-  box-shadow:0 8px 22px -10px rgba(7, 34, 20, 0.1), 0 2px 6px rgba(15, 23, 42, 0.03), inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease, border-color 180ms ease;
+  display:flex; flex-direction:column; justify-content:space-between; width:100%; font-family:inherit;
+  background:#ffffff;
+  color:var(--text); padding:15px 16px;
+  text-align:left; border-radius:10px; border:1px solid #e2e8f0;
+  box-shadow:0 1px 2px rgba(15, 23, 42, 0.04);
+  transition: box-shadow 150ms ease, border-color 150ms ease;
   cursor: pointer;
   position: relative;
 }
-.grade-card:hover{ transform: translateY(-3px); box-shadow: 0 16px 32px -10px rgba(7, 34, 20, 0.16), 0 4px 10px rgba(15, 23, 42, 0.05); border-color: rgba(16, 185, 129, 0.45); }
-.grade-card p{ font-size:11px; color:#64748b; text-transform:uppercase; margin-bottom:8px; line-height:1.35; letter-spacing:0.04em; font-weight:600; }
-.grade-card h3{ font-family:'Plus Jakarta Sans','Inter',sans-serif; font-size:1.5rem; font-weight:700; color:#0f172a; font-feature-settings: "tnum" 1, "cv05" 1; }
-.grade-card .card-drill-pill{
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-top: 8px;
-  font-size: 10px;
-  font-weight: 700;
-  color: #14532d;
-  background: #ecfdf5;
-  padding: 3px 8px;
-  border-radius: 999px;
-  border: 1px solid #a7f3d0;
-  transition: all 0.15s ease;
-}
-.grade-card:hover .card-drill-pill{
-  background: #14532d;
-  color: #ffffff;
-  border-color: #14532d;
-}
+.grade-card:hover{ box-shadow: 0 4px 12px -2px rgba(15, 23, 42, 0.08); border-color: #94a3b8; }
+.grade-card:focus-visible{ outline: none; box-shadow: 0 0 0 3px rgba(18, 71, 45, 0.2); }
+.grade-card p{ font-size:12px; color:#64748b; text-transform:none; margin:0 0 8px; line-height:1.3; letter-spacing:0; font-weight:600; }
+.grade-card h3{ font-family:'Plus Jakarta Sans','Inter',sans-serif; font-size:1.55rem; font-weight:700; color:#0f172a; margin:0; font-feature-settings: "tnum" 1, "cv05" 1; letter-spacing:-0.02em; }
+.grade-card__foot{ display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:10px; }
+.grade-card__pct{ font-size:11.5px; font-weight:500; color:#64748b; font-variant-numeric:tabular-nums; }
 
-/* STAT CARDS */
-.stat-grid{ display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:16px; margin-bottom:24px; }
+/* Legacy .stat-grid fallback + dots (primary layout handled by global .svms-kpi-composite) */
+.stat-grid{ display:grid; grid-template-columns:repeat(5, minmax(0, 1fr)); gap:14px; margin-bottom:22px; }
+@media(max-width:1279px){
+  .stat-grid{ grid-template-columns:repeat(2, minmax(0, 1fr)); }
+  .stat-grid .stat-card.highlighted{ grid-column:1 / -1; }
+}
+@media(max-width:640px){
+  .stat-grid{ grid-template-columns:1fr; }
+}
 .stat-card{
-  position:relative; overflow:hidden;
-  background:linear-gradient(165deg, rgba(255, 255, 255, 0.98) 0%, rgba(245, 251, 247, 0.94) 100%);
+  position:relative; overflow:hidden; width:100%; font-family:inherit; display:flex; flex-direction:column; justify-content:space-between;
+  background:#ffffff;
   color:var(--text);
-  border:1px solid rgba(167, 215, 186, 0.72); border-radius:18px; padding:20px 22px;
-  box-shadow:0 10px 26px -10px rgba(7, 34, 20, 0.11), 0 2px 6px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.92);
-  transition:transform 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease, border-color 180ms ease; cursor:pointer;
+  border:1px solid #e2e8f0; border-radius:10px; padding:18px 20px;
+  box-shadow:0 1px 2px rgba(15, 23, 42, 0.04);
+  transition:box-shadow 150ms ease, border-color 150ms ease; cursor:pointer;
   text-align:left;
 }
-.stat-card::before{ content:""; position:absolute; inset:0 0 auto; height:4px; background:transparent; transition:background 0.15s ease; }
-.stat-card:hover{ transform:translateY(-3px); box-shadow:0 18px 34px -10px rgba(7, 34, 20, 0.16), 0 4px 10px rgba(15, 23, 42, 0.05); border-color:rgba(16, 185, 129, 0.45); }
-.stat-card.dept-elementary::before{ background:linear-gradient(90deg, #10b981, #34d399); }
-.stat-card.dept-elementary .stat-card__icon{ background:linear-gradient(135deg, #ecfdf5, #d1fae5); color:#059669; border-color:#a7f3d0; }
-.stat-card.dept-junior::before{ background:linear-gradient(90deg, #3b82f6, #60a5fa); }
-.stat-card.dept-junior .stat-card__icon{ background:linear-gradient(135deg, #eff6ff, #dbeafe); color:#2563eb; border-color:#bfdbfe; }
-.stat-card.dept-senior::before{ background:linear-gradient(90deg, #f59e0b, #fbbf24); }
-.stat-card.dept-senior .stat-card__icon{ background:linear-gradient(135deg, #fffbeb, #fef3c7); color:#d97706; border-color:#fde68a; }
-.stat-card.dept-college::before{ background:linear-gradient(90deg, #f43f5e, #fb7185); }
-.stat-card.dept-college .stat-card__icon{ background:linear-gradient(135deg, #fff1f2, #ffe4e6); color:#e11d48; border-color:#fecdd3; }
+.stat-card:hover{ box-shadow:0 4px 12px -2px rgba(15, 23, 42, 0.08); border-color:#94a3b8; }
+.stat-card:focus-visible{ outline:none; box-shadow:0 0 0 3px rgba(18, 71, 45, 0.2); }
+.stat-card__dot{ width:8px; height:8px; border-radius:9999px; flex-shrink:0; display:inline-block; }
+.stat-card.dept-elementary .stat-card__dot{ background:var(--dept-elem, #0d9488); }
+.stat-card.dept-junior .stat-card__dot{ background:var(--dept-jh, #2563eb); }
+.stat-card.dept-senior .stat-card__dot{ background:var(--dept-sh, #4f46e5); }
+.stat-card.dept-college .stat-card__dot{ background:var(--dept-college, #d97706); }
 
 .stat-card.highlighted{
-  background:
-    radial-gradient(circle at 88% 18%, rgba(34, 197, 94, 0.26) 0%, transparent 56%),
-    linear-gradient(145deg, #072214 0%, #0d3822 48%, #14532d 100%);
-  border-color:rgba(134, 239, 172, 0.28); color:#fff;
-  box-shadow:0 14px 32px -10px rgba(7, 34, 20, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  background:#103b25;
+  border-color:#0c2e1d; color:#fff;
+  box-shadow:0 2px 6px rgba(15, 23, 42, 0.14);
 }
-.stat-card.highlighted::before{ background:linear-gradient(90deg, #4ade80, #10b981); }
-.stat-card.highlighted:hover{ box-shadow:0 20px 38px -10px rgba(7, 34, 20, 0.5); border-color:rgba(134, 239, 172, 0.48); }
-.stat-card.highlighted .stat-card__icon{ color:#ecfdf5; background:rgba(134, 239, 172, 0.16); border-color:rgba(134, 239, 172, 0.34); }
-.stat-card.highlighted .stat-card__eyebrow{ color:#86efac; }
+.stat-card.highlighted:hover{ background:#0d311f; border-color:#082215; box-shadow:0 6px 14px -2px rgba(16, 59, 37, 0.28); }
+.stat-card.highlighted .stat-card__icon{ color:rgba(255, 255, 255, 0.72); }
+.stat-card.highlighted .stat-card__eyebrow{ color:rgba(255, 255, 255, 0.8); }
 .stat-card.highlighted .stat-card__value{ color:#ffffff; }
-.stat-card.highlighted .stat-card__meta{ color:#d1fae5; }
-.stat-card.highlighted .stat-card__action{ color:#ffffff; }
+.stat-card.highlighted .stat-card__meta{ color:rgba(255, 255, 255, 0.78); }
 
-.stat-card__head{ display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:16px; }
-.stat-card__icon{ display:grid; place-items:center; width:40px; height:40px; border:1px solid transparent; border-radius:11px; flex-shrink:0; }
-.stat-card__eyebrow{ margin:0; color:#64748b; font-size:11px; font-weight:600; letter-spacing:0.04em; text-transform:uppercase; text-align:left; }
-.stat-card__value{ margin:0; font-family:'Plus Jakarta Sans','Inter',sans-serif; font-size:2rem; line-height:1.1; font-weight:700; letter-spacing:-0.03em; font-feature-settings: "tnum" 1, "cv05" 1; text-align:left; }
-.stat-card__meta{ display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:14px; color:#64748b; font-size:11px; text-align:left; }
-.stat-card__action{ font-weight:600; color:var(--primary); display:inline-flex; align-items:center; gap:4px; }
+.stat-card__head{ display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px; }
+.stat-card__label-row{ display:inline-flex; align-items:center; gap:7px; min-width:0; }
+.stat-card__icon{ display:inline-flex; align-items:center; justify-content:center; color:#64748b; flex-shrink:0; }
+.stat-card__eyebrow{ margin:0; color:#475569; font-size:12px; font-weight:600; letter-spacing:0; text-transform:none; text-align:left; }
+.stat-card__value{ margin:0; font-family:'Plus Jakarta Sans','Inter',sans-serif; font-size:1.85rem; line-height:1.1; font-weight:700; letter-spacing:-0.025em; font-variant-numeric:tabular-nums lining-nums; text-align:left; }
+.stat-card__meta{ display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:10px; color:#64748b; font-size:12px; font-weight:500; text-align:left; }
 
 /* CHARTS */
-.charts-container{ display:grid; grid-template-columns:1fr 1fr; grid-template-areas:"pie bar" "line line"; gap:20px; background:linear-gradient(165deg, rgba(255, 255, 255, 0.98) 0%, rgba(245, 251, 247, 0.94) 100%); border:1px solid rgba(167, 215, 186, 0.72); border-radius:18px; padding:24px; box-shadow:0 12px 28px -10px rgba(7, 34, 20, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.9); }
+.charts-container{ display:grid; grid-template-columns:1fr 1fr; grid-template-areas:"pie bar" "line line"; gap:16px; background:#ffffff; border:1px solid #e2e8f0; border-radius:10px; padding:20px; box-shadow:0 1px 2px rgba(15, 23, 42, 0.04); }
 @media(max-width:768px){ .charts-container{ grid-template-columns:1fr; grid-template-areas:"pie""bar""line"; } }
 
-.dept-charts{ display:grid; grid-template-columns:1fr 1fr; gap:20px; margin-bottom:24px; }
+.dept-charts{ display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-bottom:20px; }
 @media(max-width:768px){ .dept-charts{ grid-template-columns:1fr; } }
 
-.chart-box{ display:flex; flex-direction:column; height:260px; min-height:260px; min-width:0; background:linear-gradient(165deg, rgba(255, 255, 255, 0.98) 0%, rgba(245, 251, 247, 0.94) 100%); border:1px solid rgba(167, 215, 186, 0.72); border-radius:18px; padding:22px; box-shadow:0 10px 26px -10px rgba(7, 34, 20, 0.09), 0 2px 6px rgba(15, 23, 42, 0.03), inset 0 1px 0 rgba(255, 255, 255, 0.92); transition: box-shadow 180ms ease, border-color 180ms ease; }
-.chart-box:hover{ box-shadow:0 16px 32px -12px rgba(7, 34, 20, 0.13); border-color:rgba(16, 185, 129, 0.35); }
+.chart-box{ display:flex; flex-direction:column; height:260px; min-height:260px; min-width:0; background:#ffffff; border:1px solid #e2e8f0; border-radius:10px; padding:20px; box-shadow:0 1px 2px rgba(15, 23, 42, 0.04); transition: border-color 150ms ease; }
+.chart-box:hover{ border-color:#cbd5e1; }
 .chart-box > .chart-inner{ flex:1; min-height:180px; height:180px; min-width:0; width:100%; }
 .chart-box.pie-area{ grid-area:pie; } .chart-box.bar-area{ grid-area:bar; } .chart-box.line-area{ grid-area:line; height:220px; min-height:220px; }
-.chart-title{ display:flex; align-items:center; justify-content:flex-start; gap:8px; font-family:'Plus Jakarta Sans','Inter',sans-serif; font-size:12px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase; color:#0f172a; margin-bottom:14px; text-align:left; }
-.chart-title::before{ content:""; width:8px; height:8px; border-radius:50%; background:hsl(158, 64%, 20%); box-shadow:0 0 0 3px rgba(18,84,56,0.12); }
-.chart-drilldown-hint{ margin-left:auto; font-size:10px; font-weight:600; color:#14532d; background:#ecfdf5; border:1px solid #a7f3d0; padding:2px 7px; border-radius:999px; text-transform:none; letter-spacing:normal; white-space:nowrap; }
+.chart-title{ display:flex; align-items:center; justify-content:flex-start; gap:8px; font-family:'Plus Jakarta Sans','Inter',sans-serif; font-size:14px; font-weight:600; letter-spacing:-0.01em; text-transform:none; color:#0f172a; margin-bottom:12px; text-align:left; }
+.chart-drilldown-hint{ margin-left:auto; font-size:11.5px; font-weight:500; color:#64748b; background:transparent; border:none; padding:0; white-space:nowrap; }
 
-.analytics-heading{ display:flex; flex-direction:row; align-items:flex-end; justify-content:space-between; text-align:left; gap:16px; margin:28px 0 14px; }
-.analytics-heading__title{ margin:0; font-family:'Plus Jakarta Sans','Inter',sans-serif; color:#0f172a; font-size:1.125rem; font-weight:700; letter-spacing:-0.015em; }
-.analytics-heading__copy{ margin:4px 0 0; color:#64748b; font-size:13px; }
-.analytics-heading__tag{ flex:0 0 auto; padding:5px 10px; border:1px solid #a7f3d0; border-radius:999px; background:#ecfdf5; color:#065f46; font-size:10px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase; }
+.analytics-heading{ display:flex; flex-direction:row; align-items:flex-end; justify-content:space-between; text-align:left; gap:16px; margin:24px 0 12px; }
+.analytics-heading__title{ margin:0; font-family:'Plus Jakarta Sans','Inter',sans-serif; color:#0f172a; font-size:15px; font-weight:600; letter-spacing:-0.01em; }
+.analytics-heading__copy{ margin:3px 0 0; color:#64748b; font-size:12.5px; }
 @media(max-width:560px){ .analytics-heading{ align-items:flex-start; flex-direction:column; } }
 
-.trend-badge{ display:inline-flex; align-items:center; gap:3px; font-size:11px; font-weight:600; padding:4px 8px; border-radius:999px; margin-bottom:8px; }
-.dash-offense-legend{ display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; }
-.dash-offense-legend__label{ font-size:10.5px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase; color:#64748b; }
-.offense-tier-strip{ display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:14px; margin-bottom:18px; }
-@media(max-width:768px){ .offense-tier-strip{ grid-template-columns:1fr; } }
-.offense-tier-card{
-  display:flex; flex-direction:column; gap:6px; padding:18px 20px;
-  border-radius:16px; border:1px solid rgba(167, 215, 186, 0.72);
-  background:linear-gradient(165deg, rgba(255, 255, 255, 0.98) 0%, rgba(246, 252, 248, 0.94) 100%);
-  box-shadow:0 8px 22px -10px rgba(7, 34, 20, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  cursor:pointer; transition:transform 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease, border-color 180ms ease; text-align:left;
+.trend-badge{ display:inline-flex; align-items:center; gap:3px; font-size:11px; font-weight:600; padding:3px 8px; border-radius:6px; margin-bottom:8px; }
+.dash-offense-legend{ display:inline-flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.dash-offense-legend__label{ font-size:11px; font-weight:600; color:#64748b; }
+/* Integrated Offense Severity Breakdown Strip */
+.offense-tier-panel{
+  display:grid; grid-template-columns:repeat(3, minmax(0, 1fr));
+  background:#ffffff; border:1px solid #e2e8f0; border-radius:10px;
+  box-shadow:0 1px 2px rgba(15, 23, 42, 0.04);
+  overflow:hidden; margin-bottom:18px;
 }
-.offense-tier-card:hover{ transform:translateY(-3px); box-shadow:0 16px 32px -10px rgba(7, 34, 20, 0.15), 0 4px 10px rgba(15, 23, 42, 0.05); }
+@media(max-width:768px){ .offense-tier-panel{ grid-template-columns:1fr; } }
+.offense-tier-cell{
+  position:relative; display:flex; flex-direction:column; gap:6px; padding:16px 20px;
+  border:none; border-right:1px solid #e2e8f0; background:#ffffff;
+  cursor:pointer; transition:background-color 140ms ease; text-align:left; font-family:inherit;
+}
+.offense-tier-cell:last-child{ border-right:none; }
+@media(max-width:768px){
+  .offense-tier-cell{ border-right:none; border-bottom:1px solid #e2e8f0; }
+  .offense-tier-cell:last-child{ border-bottom:none; }
+}
+.offense-tier-cell:hover{ background:#f8fafc; }
+.offense-tier-cell:focus-visible{ outline:2px solid #12472d; outline-offset:-2px; }
 .offense-tier-card__top{ display:flex; align-items:center; justify-content:space-between; gap:8px; }
-.offense-tier-card__val{ font-family:'Plus Jakarta Sans','Inter',sans-serif; font-size:1.75rem; font-weight:700; line-height:1.1; color:#0f172a; font-variant-numeric:tabular-nums; }
-.offense-tier-card__meta{ display:flex; align-items:center; justify-content:space-between; font-size:11.5px; color:#64748b; font-weight:500; }
-.offense-analytics-grid{ display:grid; grid-template-columns:1fr 1.25fr; gap:20px; margin-bottom:20px; }
+.offense-tier-card__val{ font-family:'Plus Jakarta Sans','Inter',sans-serif; font-size:1.65rem; font-weight:700; line-height:1.1; color:#0f172a; font-variant-numeric:tabular-nums lining-nums; }
+.offense-tier-card__meta{ display:flex; align-items:center; justify-content:space-between; font-size:12px; color:#64748b; font-weight:500; }
+.offense-analytics-grid{ display:grid; grid-template-columns:1fr 1.25fr; gap:16px; margin-bottom:18px; }
 @media(max-width:960px){ .offense-analytics-grid{ grid-template-columns:1fr; } }
-.analytics-bottom-grid{ display:grid; grid-template-columns:1fr 1.55fr; gap:20px; margin-bottom:12px; }
+.analytics-bottom-grid{ display:grid; grid-template-columns:1fr 1.55fr; gap:16px; margin-bottom:12px; }
 @media(max-width:960px){ .analytics-bottom-grid{ grid-template-columns:1fr; } }
-.dash-legend-card{
-  display:flex; align-items:center; justify-content:center; text-align:center; gap:14px; flex-wrap:wrap;
-  margin:4px 0 20px; padding:0;
+.dash-legend-inline{
+  display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;
+  padding:10px 16px; margin:4px 0 18px;
+  background:#ffffff; border:1px solid #e2e8f0; border-radius:8px;
 }
 .dash-legend-card__note{ font-size:12px; color:#64748b; font-weight:500; }
 .chart-box.tall{ height:305px; min-height:305px; }
@@ -517,11 +574,7 @@ body{ background: var(--bg); color:var(--text); font-family:'Inter',sans-serif; 
 .chart-custom-legend__item--interactive{ cursor:pointer; }
 .chart-custom-legend__item--interactive:hover{ background:#f8fafc; color:#0f172a; }
 .chart-custom-legend__dot{ width:9px; height:9px; border-radius:999px; flex-shrink:0; display:inline-block; }
-.dash-view-transition{ animation:svmsDashStageIn 280ms cubic-bezier(0.22, 1, 0.36, 1) both; }
-@keyframes svmsDashStageIn{
-  from{ opacity:0; transform:translateY(8px); }
-  to{ opacity:1; transform:translateY(0); }
-}
+.dash-view-transition{ animation:none; }
 `;
 
 // ─── SUB-COMPONENTS ───────────────────────────────────────────────────────────
@@ -636,6 +689,7 @@ function mapViolationRowsToDrillDown(rows: DashboardViolationRow[]): DrillDownRe
     full_name: r.full_name || "Unknown Student",
     gender: r.gender || "Unspecified",
     department: r.department || "Unassigned",
+    strand: r.strand || "",
     year_level: r.year_level || "N/A",
     section: r.section || "",
     contact_no: r.contactNo || "N/A",
@@ -747,6 +801,37 @@ function buildOffenseTypeMetrics(rows: DashboardViolationRow[]): OffenseTypeAnal
   return { total, tierCounts, tierSeries, topCategories, deptMatrix };
 }
 
+const DEPT_ROSTER_ROUTE: Record<Exclude<DeptKey, "All Departments">, string> = {
+  Elementary: "/elementary",
+  "Junior High": "/jh",
+  "Senior High": "/sh",
+  College: "/college",
+};
+
+function matchesDashPeriod(
+  dateStr: string | null | undefined,
+  selectedPeriod: string,
+  periods: string[],
+): boolean {
+  if (!selectedPeriod || selectedPeriod === "All") return true;
+  if (!dateStr) return true;
+  const parsed = new Date(dateStr);
+  if (Number.isNaN(parsed.getTime())) return true;
+  const month = parsed.getMonth() + 1;
+  const day = parsed.getDate();
+
+  if (periods.some((p) => p.includes("Term"))) {
+    if (selectedPeriod.startsWith("1st")) return (month >= 6 && month <= 8) || (month === 9 && day <= 15);
+    if (selectedPeriod.startsWith("2nd")) return (month === 9 && day >= 16) || (month >= 10 && month <= 12);
+    if (selectedPeriod.startsWith("3rd")) return month >= 1 && month <= 5;
+  }
+  if (periods.some((p) => p.includes("Semester"))) {
+    if (selectedPeriod.startsWith("1st")) return month >= 6 && month <= 11;
+    if (selectedPeriod.startsWith("2nd")) return month === 12 || (month >= 1 && month <= 5);
+  }
+  return true;
+}
+
 // ─── DEPARTMENT VIEW ──────────────────────────────────────────────────────────
 
 function DepartmentView({
@@ -754,6 +839,8 @@ function DepartmentView({
   gradeCounts,
   loadingGradeCounts: _loadingGradeCounts,
   violationRows,
+  selectedSchoolYear,
+  onBackToAll,
   onDrillDown,
   onOpenLocalDrillDown,
 }: {
@@ -761,20 +848,30 @@ function DepartmentView({
   gradeCounts: GradeCountMap | null;
   loadingGradeCounts: boolean;
   violationRows: DashboardViolationRow[] | null;
+  selectedSchoolYear?: string;
+  onBackToAll: () => void;
   onDrillDown: (target: DrillDownTarget) => void;
   onOpenLocalDrillDown: (target: DrillDownTarget, rows: DashboardViolationRow[]) => void;
 }) {
   const quarters = DEPT_QUARTERS[dept];
-  const [activeQuarter, setActiveQuarter] = useState(quarters[0]);
+  const [activeQuarter, setActiveQuarter] = useState<string>("All");
   const lineColor = DEPT_LINE_COLOR[dept];
   const periodData = mockPeriodData(dept);
-  const periodTitle = quarters[0].includes("Quarter") ? "Quarter Term Summary" : "Academic Semester Summary";
+  const periodTitle = quarters[0].includes("Term")
+    ? "Trimester Term Summary"
+    : quarters[0].includes("Quarter")
+      ? "Quarter Term Summary"
+      : "Academic Semester Summary";
   const { data: barData, error: violationTypesError } = useViolationSeverityCounts(
     dept === "Junior High" ? "Junior High School" :
       dept === "Senior High" ? "Senior High School" : dept,
+    selectedSchoolYear,
   );
-  const deptViolationRows = (violationRows || []).filter(
+  const allDeptViolationRows = (violationRows || []).filter(
     (row) => normalizeDashDepartment(row.department) === dept,
+  );
+  const deptViolationRows = allDeptViolationRows.filter((row) =>
+    matchesDashPeriod(row.date_of_incident || row.created_at, activeQuarter, quarters),
   );
   const deptOffenseMetrics = buildOffenseTypeMetrics(deptViolationRows);
   const grades = DEPT_GRADES[dept];
@@ -782,72 +879,167 @@ function DepartmentView({
     grade,
     count: gradeCounts ? gradeCounts[grade] ?? 0 : 0,
   }));
+  const deptGradeTotal = gradeCards.reduce((sum, item) => sum + item.count, 0);
 
   return (
     <div>
       <div className="quarter-tabs">
-        {quarters.map(q => (
+        <div className="quarter-tabs__group" role="tablist" aria-label={`${dept} academic term filter`}>
           <button
-            key={q}
             type="button"
-            className={`q-tab ${q === activeQuarter ? "active" : ""}`}
-            onClick={() => setActiveQuarter(q)}
+            className="dash-ux-pill dash-ux-pill--back"
+            onClick={onBackToAll}
+            title="Return to All Departments overview"
           >
-            {q}
+            <ArrowLeft size={13} aria-hidden="true" />
+            <span>All Departments</span>
           </button>
-        ))}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeQuarter === "All"}
+            className={`q-tab ${activeQuarter === "All" ? "active" : ""}`}
+            onClick={() => setActiveQuarter("All")}
+          >
+            <span>All Terms</span>
+            <span className="q-tab-count">{allDeptViolationRows.length}</span>
+          </button>
+          {quarters.map((q) => {
+            const qCount = allDeptViolationRows.filter((r) =>
+              matchesDashPeriod(r.date_of_incident || r.created_at, q, quarters),
+            ).length;
+            return (
+              <button
+                key={q}
+                type="button"
+                role="tab"
+                aria-selected={q === activeQuarter}
+                className={`q-tab ${q === activeQuarter ? "active" : ""}`}
+                onClick={() => setActiveQuarter(q)}
+              >
+                <span>{q}</span>
+                <span className="q-tab-count">{qCount}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <Link
+          to={DEPT_ROSTER_ROUTE[dept]}
+          className="dash-ux-pill dash-ux-pill--roster"
+          title={`Open full ${dept} student violation roster`}
+        >
+          <span>Open {dept} Roster</span>
+          <ArrowRight size={13} aria-hidden="true" />
+        </Link>
       </div>
 
       <div className="grade-grid">
-        {gradeCards.map(({ grade, count }) => (
-          <div
-            key={grade}
-            className="grade-card drillable-card"
-            onClick={() => onDrillDown({
-              scope: "grade",
-              department: dept,
-              value: grade,
-              title: `${dept} - ${grade} Violations`,
-              subtitle: `Granular list of student offenses registered under ${grade} in ${dept}`,
-            })}
-            title={`Click to drill down into ${grade} violation records`}
-          >
-            <p>Total Violation<br />{grade}</p>
-            <h3>{count}</h3>
-            <span className="card-drill-pill">Drill down &rarr;</span>
-          </div>
-        ))}
+        {gradeCards.map(({ grade, count }) => {
+          const sharePct = deptGradeTotal > 0 ? Math.round((count / deptGradeTotal) * 100) : 0;
+          return (
+            <button
+              key={grade}
+              type="button"
+              className="grade-card drillable-card"
+              onClick={() => onDrillDown({
+                scope: "grade",
+                department: dept,
+                value: grade,
+                title: `${dept} - ${grade} Violations`,
+                subtitle: `Granular list of student offenses registered under ${grade} in ${dept}`,
+              })}
+              title={`Inspect ${grade} violation records`}
+            >
+              <div>
+                <p>{grade}</p>
+                <h3>{count}</h3>
+              </div>
+              <div className="grade-card__foot">
+                <span className="grade-card__pct">{sharePct}% of dept</span>
+              </div>
+            </button>
+          );
+        })}
       </div>
 
-      <div className="analytics-heading" style={{ marginTop: "6px", marginBottom: "14px" }}>
+      {isSeniorHighDepartment(dept) && (
+        <div className="svms-strand-strip" role="group" aria-label="Senior High School strand distribution">
+          <div className="svms-strand-strip__head">
+            <span className="svms-strand-strip__title">Cases by Senior High Strand (ABM · HE · ICT · STEM)</span>
+            <span className="svms-strand-strip__hint">Click any strand to inspect records</span>
+          </div>
+          <div className="svms-strand-strip__grid">
+            {SHS_STRAND_OPTIONS.map((strandOpt) => {
+              const matching = allDeptViolationRows.filter(
+                (r) => inferStrandFromSection(r.section, r.strand) === strandOpt.code,
+              );
+              const pct = allDeptViolationRows.length > 0
+                ? Math.round((matching.length / allDeptViolationRows.length) * 100)
+                : 0;
+              return (
+                <button
+                  key={strandOpt.code}
+                  type="button"
+                  className={`svms-strand-cell${matching.length === 0 ? " is-zero" : ""}`}
+                  onClick={() =>
+                    onOpenLocalDrillDown(
+                      {
+                        scope: "strand",
+                        department: dept,
+                        value: strandOpt.code,
+                        title: `Senior High School — ${strandOpt.code} Strand`,
+                        subtitle: `${matching.length} violation record(s) under ${strandOpt.label}`,
+                      },
+                      matching,
+                    )
+                  }
+                >
+                  <span className="svms-strand-cell__code">{strandOpt.code}</span>
+                  <div className="svms-strand-cell__nums">
+                    <span className="svms-strand-cell__val">{matching.length.toLocaleString()}</span>
+                    <span className="svms-strand-cell__pct">{pct}%</span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      <div className="analytics-heading" style={{ marginTop: "6px", marginBottom: "12px" }}>
         <div>
           <h3 className="analytics-heading__title">{dept} Analytics</h3>
-          <p className="analytics-heading__copy">Term breakdown and Violation Types colored by canonical offense tier.</p>
+          <p className="analytics-heading__copy">Term breakdown and offense severity distribution. Select any chart bar or point to inspect records.</p>
         </div>
-        <span className="analytics-heading__tag">Interactive Drill-Down</span>
       </div>
 
       <div className="dept-charts">
         <div className="chart-box">
-          <span className="chart-title">
-            {periodTitle}
-            <span className="chart-drilldown-hint">Click point to drill down</span>
-          </span>
+          <div className="svms-chart-head">
+            <div>
+              <span className="svms-chart-title">{periodTitle}</span>
+              <span className="svms-chart-sub">Select a term marker to open period logs</span>
+            </div>
+          </div>
           <div className="chart-inner">
             <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 0, height: 180 }}>
-              <LineChart accessibilityLayer={false} data={periodData} margin={{ top: 5, right: 10, left: -25, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="4 4" stroke="#e2e8f0" />
-                <XAxis dataKey="period" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} />
+              <LineChart accessibilityLayer={false} data={periodData} margin={{ top: 20, right: 16, left: -24, bottom: 0 }}>
+                <CartesianGrid stroke="#edf2f7" vertical={false} />
+                <XAxis dataKey="period" tick={{ fontSize: 11, fill: "#475569", fontWeight: 500 }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
+                <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
                 <Tooltip contentStyle={CHART_TOOLTIP_STYLE} />
                 <Line
                   type="monotone"
                   dataKey="violations"
                   stroke={lineColor}
-                  strokeWidth={2.5}
-                  dot={{ r: 5, cursor: "pointer" }}
+                  strokeWidth={2.25}
+                  dot={{ r: 4.5, fill: "#ffffff", stroke: lineColor, strokeWidth: 2, cursor: "pointer" }}
                   activeDot={{
-                    r: 7,
+                    r: 6.5,
+                    fill: lineColor,
+                    stroke: "#ffffff",
+                    strokeWidth: 2,
                     cursor: "pointer",
                     onClick: (_e: any, payload: any) => {
                       const periodVal = payload?.payload?.period;
@@ -856,67 +1048,88 @@ function DepartmentView({
                           scope: "quarter",
                           department: dept,
                           value: periodVal,
-                          title: `${dept} - ${periodVal} Records`,
-                          subtitle: `Violations logged during ${periodVal} in ${dept}`,
+                          title: `${dept} - ${periodVal} Report`,
+                          subtitle: `All incidents logged during ${periodVal} in ${dept}`,
                         });
                       }
                     },
                   }}
-                />
+                >
+                  <LabelList dataKey="violations" position="top" offset={8} style={{ fontSize: 11, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }} />
+                </Line>
               </LineChart>
             </ResponsiveContainer>
           </div>
         </div>
 
         <div className="chart-box">
-          <span className="chart-title">
-            Violation Types (Offense Color Scheme)
-            <span className="chart-drilldown-hint">LO Green • MO Orange • GO Red</span>
-          </span>
+          <div className="svms-chart-head">
+            <div>
+              <span className="svms-chart-title">Severity Distribution</span>
+              <span className="svms-chart-sub">Light (LO) · Major (MO) · Grave (GO) case counts</span>
+            </div>
+          </div>
           <div className="chart-inner">
             {violationTypesError && <p role="alert">{violationTypesError}</p>}
-            {!barData && !violationTypesError && <p role="status">Loading violation types...</p>}
-            <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 0, height: 180 }}>
-              <BarChart accessibilityLayer={false} data={barData || []} margin={{ top: 5, right: 10, left: -25, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="4 4" stroke="#e2e8f0" vertical={false} />
-                <XAxis dataKey="label" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} />
-                <Tooltip cursor={{ fill: "rgba(15,23,42,0.04)" }} contentStyle={CHART_TOOLTIP_STYLE} />
-                <Bar
-                  dataKey="count"
-                  radius={[4, 4, 0, 0]}
-                  onClick={(entry: any) => {
-                    if (entry && entry.label) {
-                      onDrillDown({
-                        scope: "severity",
-                        department: dept,
-                        value: entry.label,
-                        title: `${dept} - ${entry.label} Offenses`,
-                        subtitle: `Itemized log of ${entry.label.toLowerCase()} infractions in ${dept}`,
-                      });
-                    }
-                  }}
-                >
-                  {(barData || []).map((entry, i) => (
-                    <Cell
-                      key={entry.label || i}
-                      fill={SEVERITY_BAR_COLOR_MAP[entry.label] || CASE_OFFENSE_THEMES.LO.ui.dot}
-                      style={{ cursor: "pointer" }}
-                    />
-                  ))}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
+            {!barData && !violationTypesError && (
+              <div className="svms-chart-empty" role="status">
+                <span className="svms-skeleton" style={{ width: "65%", height: 14 }} />
+                <span className="svms-skeleton" style={{ width: "45%", height: 12 }} />
+              </div>
+            )}
+            {barData && barData.every((d) => !d.count) ? (
+              <div className="svms-chart-empty">
+                <strong>No violation types recorded in {dept}</strong>
+                <span>Offense breakdown bars will populate once cases are logged.</span>
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 0, height: 180 }}>
+                <BarChart accessibilityLayer={false} data={barData || []} margin={{ top: 22, right: 12, left: -24, bottom: 0 }}>
+                  <CartesianGrid stroke="#edf2f7" vertical={false} />
+                  <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#475569", fontWeight: 600 }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
+                  <Tooltip cursor={{ fill: "rgba(15,23,42,0.04)" }} contentStyle={CHART_TOOLTIP_STYLE} />
+                  <Bar
+                    dataKey="count"
+                    barSize={44}
+                    radius={[3, 3, 0, 0]}
+                    isAnimationActive={false}
+                    onClick={(entry: any) => {
+                      if (entry && entry.label) {
+                        onDrillDown({
+                          scope: "severity",
+                          department: dept,
+                          value: entry.label,
+                          title: `${dept} - ${entry.label} Offenses`,
+                          subtitle: `Itemized log of ${entry.label.toLowerCase()} infractions in ${dept}`,
+                        });
+                      }
+                    }}
+                  >
+                    <LabelList dataKey="count" position="top" offset={6} style={{ fontSize: 11, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }} />
+                    {(barData || []).map((entry, i) => (
+                      <Cell
+                        key={entry.label || i}
+                        fill={SEVERITY_BAR_COLOR_MAP[entry.label] || CASE_OFFENSE_THEMES.LO.ui.dot}
+                        style={{ cursor: "pointer" }}
+                      />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            )}
           </div>
         </div>
       </div>
 
       {/* Department Specific Offense Types Breakdown */}
       <div className="chart-box tall" style={{ marginBottom: "24px" }}>
-        <span className="chart-title">
-          Top Types of Offenses — {dept}
-          <span className="chart-drilldown-hint">Click bar to inspect offense records</span>
-        </span>
+        <div className="svms-chart-head">
+          <div>
+            <span className="svms-chart-title">Top Offense Categories — {dept}</span>
+            <span className="svms-chart-sub">Ranked by case frequency · Click any bar to inspect</span>
+          </div>
+        </div>
         <div className="chart-inner">
           {deptOffenseMetrics.topCategories.length === 0 ? (
             <div style={{ display: "grid", placeItems: "center", height: "100%", color: "#64748b", fontSize: "13px" }}>
@@ -928,10 +1141,10 @@ function DepartmentView({
                 accessibilityLayer={false}
                 data={deptOffenseMetrics.topCategories}
                 layout="vertical"
-                margin={{ top: 4, right: 24, left: 10, bottom: 4 }}
+                margin={{ top: 4, right: 38, left: 10, bottom: 4 }}
               >
-                <CartesianGrid strokeDasharray="4 4" stroke="#e2e8f0" horizontal={false} />
-                <XAxis type="number" allowDecimals={false} tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
+                <CartesianGrid stroke="#edf2f7" horizontal={false} />
+                <XAxis type="number" allowDecimals={false} tick={{ fontSize: 11, fill: "#64748b" }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
                 <YAxis
                   type="category"
                   dataKey="shortLabel"
@@ -950,8 +1163,9 @@ function DepartmentView({
                 />
                 <Bar
                   dataKey="count"
-                  barSize={20}
-                  radius={[0, 6, 6, 0]}
+                  barSize={18}
+                  radius={[0, 3, 3, 0]}
+                  isAnimationActive={false}
                   onClick={(entry: any) => {
                     if (entry?.type) {
                       const matching = deptViolationRows.filter(
@@ -963,13 +1177,14 @@ function DepartmentView({
                           department: dept,
                           value: entry.type,
                           title: `${dept} — ${entry.type}`,
-                          subtitle: `${matching.length} recorded case(s) classified as CASE-${entry.tierCode}`,
+                          subtitle: `${matching.length} recorded case(s) (CASE-${entry.tierCode})`,
                         },
                         matching,
                       );
                     }
                   }}
                 >
+                  <LabelList dataKey="count" position="right" offset={8} style={{ fontSize: 11, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }} />
                   {deptOffenseMetrics.topCategories.map((entry) => (
                     <Cell key={entry.type} fill={entry.color} style={{ cursor: "pointer" }} />
                   ))}
@@ -999,7 +1214,7 @@ function DepartmentView({
         }
       />
 
-      <div className="dash-legend-card">
+      <div className="dash-legend-inline">
         <OffenseLegendPills />
         <span className="dash-legend-card__note">
           Color scheme applies consistently across case pills, charts, drill-downs, and exported PDF reports.
@@ -1015,6 +1230,7 @@ function OverallView({
   rawData: _rawData,
   dashboardMetrics,
   totalViolations,
+  resolvedCount,
   violationTrend,
   violationRows,
   setSelectedDept,
@@ -1024,6 +1240,7 @@ function OverallView({
   rawData: MetricsByYear;
   dashboardMetrics: DashboardMetrics;
   totalViolations: number;
+  resolvedCount: number;
   violationTrend: Array<{ year: YearKey; total: number }>;
   violationRows: DashboardViolationRow[] | null;
   setSelectedDept: (d: DeptKey) => void;
@@ -1033,10 +1250,12 @@ function OverallView({
   const allViolationRows = violationRows || [];
   const offenseMetrics = buildOffenseTypeMetrics(allViolationRows);
   const recordedViolationCounts = dashboardMetrics.recordedViolationCounts;
-  const lineData = DASHBOARD_YEARS.map((trendYear) => ({
-    year: trendYear,
-    total: violationTrend.find((entry) => entry.year === trendYear)?.total ?? 0,
-  }));
+  const lineData = violationTrend.length > 0
+    ? violationTrend
+    : DASHBOARD_YEARS.map((trendYear) => ({
+      year: trendYear,
+      total: 0,
+    }));
 
   const genderData = [
     { name: "Male", value: dashboardMetrics.genderCounts.Male },
@@ -1074,153 +1293,165 @@ function OverallView({
     });
   };
 
+  const deptSum =
+    (recordedViolationCounts.Elementary || 0) +
+    (recordedViolationCounts["Junior High"] || 0) +
+    (recordedViolationCounts["Senior High"] || 0) +
+    (recordedViolationCounts.College || 0);
+  const shareDenominator = Math.max(totalViolations, deptSum, 1);
+  const [showSecondaryAnalytics, setShowSecondaryAnalytics] = useState(true);
   return (
     <div>
       <div className="stat-grid">
         {(
           [
-            { label: "Elementary", field: "elem" as const, dept: "Elementary" as DeptKey, icon: School },
-            { label: "Junior High School", field: "jh" as const, dept: "Junior High" as DeptKey, icon: GraduationCap },
-            { label: "Senior High School", field: "sh" as const, dept: "Senior High" as DeptKey, icon: Building2 },
-            { label: "College", field: "col" as const, dept: "College" as DeptKey, icon: University },
+            { label: "Elementary", field: "elem" as const, dept: "Elementary" as DeptKey, icon: getSidebarIcon("Elementary") },
+            { label: "Junior High School", field: "jh" as const, dept: "Junior High" as DeptKey, icon: getSidebarIcon("Junior High School") },
+            { label: "Senior High School", field: "sh" as const, dept: "Senior High" as DeptKey, icon: getSidebarIcon("Senior High School") },
+            { label: "College", field: "col" as const, dept: "College" as DeptKey, icon: getSidebarIcon("College") },
           ]
-        ).map(({ label, field, dept, icon: MetricIcon }) => (
-          <div
-            key={label}
-            className={`stat-card dept-${field === "elem" ? "elementary" : field === "jh" ? "junior" : field === "sh" ? "senior" : "college"}`}
-            onClick={() => setSelectedDept(dept)}
-            title={`View ${label} dashboard`}
-          >
-            <div className="stat-card__head">
-              <p className="stat-card__eyebrow">{label}</p>
-              <span className="stat-card__icon"><MetricIcon size={17} /></span>
-            </div>
-            <h3 className="stat-card__value">{recordedViolationCounts[dept as Exclude<DeptKey, "All Departments">].toLocaleString()}</h3>
-            <div className="stat-card__meta">
-              <span>Recorded violations</span>
-              <span className="stat-card__action">
-                View details &rarr;
-              </span>
-            </div>
-          </div>
-        ))}
-        <div
+        ).map(({ label, field, dept, icon: MetricIcon }) => {
+          const deptVal = recordedViolationCounts[dept as Exclude<DeptKey, "All Departments">] || 0;
+          const sharePct = Math.round((deptVal / shareDenominator) * 100);
+          return (
+            <button
+              key={label}
+              type="button"
+              className={`stat-card dept-${field === "elem" ? "elementary" : field === "jh" ? "junior" : field === "sh" ? "senior" : "college"}`}
+              onClick={() => setSelectedDept(dept)}
+              title={`Open ${label} analytics`}
+            >
+              <div>
+                <div className="stat-card__head">
+                  <span className="stat-card__label-row">
+                    <span className="stat-card__dot" aria-hidden="true" />
+                    <p className="stat-card__eyebrow">{label}</p>
+                  </span>
+                  <span className="stat-card__icon" aria-hidden="true"><MetricIcon size={16} strokeWidth={1.75} /></span>
+                </div>
+                <h3 className="stat-card__value">{deptVal.toLocaleString()}</h3>
+              </div>
+              <div className="stat-card__meta">
+                <span>{sharePct}% of institutional cases</span>
+              </div>
+            </button>
+          );
+        })}
+        <button
+          type="button"
           className="stat-card highlighted"
           onClick={() => onDrillDown({
             scope: "total_violations",
             title: "All Recorded Violations",
             subtitle: "Complete institutional record across all academic levels and departments",
           })}
-          title="Click to drill down into all recorded violations"
-          style={{ cursor: "pointer" }}
+          title="Inspect all recorded violations"
         >
-          <div className="stat-card__head">
-            <p className="stat-card__eyebrow">Total Violations</p>
-            <span className="stat-card__icon"><Activity size={17} /></span>
+          <div>
+            <div className="stat-card__head">
+              <p className="stat-card__eyebrow">Total Violations</p>
+              <span className="stat-card__icon" aria-hidden="true"><ShieldAlert size={16} strokeWidth={1.75} /></span>
+            </div>
+            <h3 className="stat-card__value">{totalViolations.toLocaleString()}</h3>
           </div>
-          <h3 className="stat-card__value">{totalViolations.toLocaleString()}</h3>
           <div className="stat-card__meta">
-            <span>All violation records</span>
-            <span className="stat-card__action" style={{ color: "#a7f3d0", fontWeight: 600 }}>
-              Drill down &rarr;
-            </span>
+            <span>{totalViolations} Active · {resolvedCount} Resolved</span>
           </div>
-        </div>
+        </button>
       </div>
 
       {/* Section 1: Offense Type, Severity & Frequent Offenses Intelligence */}
       <div className="analytics-heading">
         <div>
-          <h3 className="analytics-heading__title">Offense Type &amp; Frequency Analytics</h3>
+          <h3 className="analytics-heading__title">Offense Severity &amp; Frequency Breakdown</h3>
           <p className="analytics-heading__copy">
-            Distribution of Light (LO), Major (MO), and Grave (GO) infractions, top violation types, and ranked recurring offenses. Click any card, slice, bar, or row to inspect records.
+            Distribution of Light (LO), Major (MO), and Grave (GO) infractions across all departments. Click any segment or chart element to inspect records.
           </p>
         </div>
-        <span className="analytics-heading__tag">Interactive Drill-Down</span>
       </div>
 
-      {/* 3 Offense Tier Summary Mini-KPI Cards */}
-      <div className="offense-tier-strip">
+      {/* Unified 3-Column Severity Breakdown Panel (Zero Rainbow Top Borders) */}
+      <div className="offense-tier-panel" role="group" aria-label="Offense classification tier summary">
         {offenseMetrics.tierSeries.map((tier) => (
           <button
             key={tier.code}
             type="button"
-            className="offense-tier-card"
-            style={{
-              borderColor: tier.border,
-              background: `linear-gradient(135deg, #ffffff 0%, ${tier.bg} 100%)`,
-            }}
+            className="offense-tier-cell"
             onClick={() => openTierDrillDown(tier.code, tier.label)}
+            title={`Inspect CASE-${tier.code} (${tier.label}) records`}
           >
             <div className="offense-tier-card__top">
               <span className={`rpt-case-pill rpt-case-pill--${tier.code.toLowerCase()}`}>
                 <span className="rpt-case-dot" />
-                <span>CASE-{tier.code} • {tier.label}</span>
+                <span>CASE-{tier.code} · {tier.label}</span>
               </span>
-              <span style={{ fontSize: "12px", fontWeight: 700, color: tier.text }}>
+              <span style={{ fontSize: "12px", fontWeight: 700, color: tier.text, fontVariantNumeric: "tabular-nums" }}>
                 {tier.percentage}%
               </span>
             </div>
             <div className="offense-tier-card__val">{tier.count.toLocaleString()}</div>
             <div className="offense-tier-card__meta">
-              <span>Share of {offenseMetrics.total.toLocaleString()} total cases</span>
-              <span style={{ color: tier.text, fontWeight: 700 }}>Inspect &rarr;</span>
+              <span>of {offenseMetrics.total.toLocaleString()} total cases</span>
             </div>
           </button>
         ))}
       </div>
 
-      {/* Centered Case Key Legend Card under the 3 Offense Tier Cards */}
-      <div className="dash-legend-card">
-        <OffenseLegendPills />
-      </div>
-
       {/* Balanced 2-Column Grid: Classification Share + Top Specific Types */}
       <div className="offense-analytics-grid">
         <div className="chart-box tall">
-          <span className="chart-title">
-            Offense Classification Share
-            <span className="chart-drilldown-hint">Click slice to inspect</span>
-          </span>
-          <div className="chart-inner">
+          <div className="svms-chart-head">
+            <div>
+              <span className="svms-chart-title">Offense Classification Share</span>
+              <span className="svms-chart-sub">Proportion of LO, MO, and GO records · Click to filter</span>
+            </div>
+          </div>
+          <div className="chart-inner" style={{ position: "relative" }}>
             {offenseMetrics.total === 0 ? (
               <div style={{ display: "grid", placeItems: "center", height: "100%", color: "#64748b", fontSize: "13px" }}>
                 No offense classification records available.
               </div>
             ) : (
-              <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 0, height: 220 }}>
-                <PieChart accessibilityLayer={false}>
-                  <Pie
-                    data={offenseMetrics.tierSeries}
-                    dataKey="count"
-                    nameKey="label"
-                    cx="50%"
-                    cy="50%"
-                    innerRadius={48}
-                    outerRadius={78}
-                    paddingAngle={3}
-                    cornerRadius={5}
-                    stroke="#ffffff"
-                    strokeWidth={3}
-                    onClick={(entry: any) => {
-                      if (entry?.code) {
-                        openTierDrillDown(entry.code, entry.label);
-                      }
-                    }}
-                  >
-                    {offenseMetrics.tierSeries.map((tier) => (
-                      <Cell key={tier.code} fill={tier.color} style={{ cursor: "pointer" }} />
-                    ))}
-                  </Pie>
-                  <Tooltip
-                    formatter={(val: any, _name: any, props: any) => [
-                      `${val} case(s) (${props?.payload?.percentage ?? 0}%)`,
-                      `CASE-${props?.payload?.code || ""}`,
-                    ]}
-                    contentStyle={CHART_TOOLTIP_STYLE}
-                  />
-                </PieChart>
-              </ResponsiveContainer>
+              <>
+                <div className="svms-donut-center" aria-hidden="true">
+                  <strong>{offenseMetrics.total.toLocaleString()}</strong>
+                  <span>Cases</span>
+                </div>
+                <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 0, height: 220 }}>
+                  <PieChart accessibilityLayer={false}>
+                    <Pie
+                      data={offenseMetrics.tierSeries}
+                      dataKey="count"
+                      nameKey="label"
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={52}
+                      outerRadius={80}
+                      paddingAngle={1}
+                      cornerRadius={0}
+                      stroke="#ffffff"
+                      strokeWidth={2}
+                      isAnimationActive={false}
+                      onClick={(entry: any) => {
+                        if (entry?.code) {
+                          openTierDrillDown(entry.code, entry.label);
+                        }
+                      }}
+                    >
+                      {offenseMetrics.tierSeries.map((tier) => (
+                        <Cell key={tier.code} fill={tier.color} style={{ cursor: "pointer" }} />
+                      ))}
+                    </Pie>
+                    <Tooltip
+                      formatter={(val: any, _name: any, props: any) => [
+                        `${val} case(s) (${props?.payload?.percentage ?? 0}%)`,
+                        `CASE-${props?.payload?.code || ""}`,
+                      ]}
+                      contentStyle={CHART_TOOLTIP_STYLE}
+                    />
+                  </PieChart>
+                </ResponsiveContainer>
+              </>
             )}
           </div>
           {offenseMetrics.total > 0 && (
@@ -1228,7 +1459,7 @@ function OverallView({
               ariaLabel="Offense classification legend"
               items={offenseMetrics.tierSeries.map((tier) => ({
                 key: tier.code,
-                label: tier.label,
+                label: `${tier.label} (${tier.percentage}%)`,
                 color: tier.color,
                 onClick: () => openTierDrillDown(tier.code, tier.label),
               }))}
@@ -1237,10 +1468,12 @@ function OverallView({
         </div>
 
         <div className="chart-box tall">
-          <span className="chart-title">
-            Top Specific Types of Offenses
-            <span className="chart-drilldown-hint">Click bar to inspect</span>
-          </span>
+          <div className="svms-chart-head">
+            <div>
+              <span className="svms-chart-title">Top Specific Offense Types</span>
+              <span className="svms-chart-sub">Ranked by case volume · Click any bar for case list</span>
+            </div>
+          </div>
           <div className="chart-inner">
             {offenseMetrics.topCategories.length === 0 ? (
               <div style={{ display: "grid", placeItems: "center", height: "100%", color: "#64748b", fontSize: "13px" }}>
@@ -1252,10 +1485,10 @@ function OverallView({
                   accessibilityLayer={false}
                   data={offenseMetrics.topCategories}
                   layout="vertical"
-                  margin={{ top: 4, right: 24, left: 6, bottom: 4 }}
+                  margin={{ top: 4, right: 38, left: 6, bottom: 4 }}
                 >
-                  <CartesianGrid strokeDasharray="4 4" stroke="#e2e8f0" horizontal={false} />
-                  <XAxis type="number" allowDecimals={false} tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
+                  <CartesianGrid stroke="#edf2f7" horizontal={false} />
+                  <XAxis type="number" allowDecimals={false} tick={{ fontSize: 11, fill: "#64748b" }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
                   <YAxis
                     type="category"
                     dataKey="shortLabel"
@@ -1275,7 +1508,8 @@ function OverallView({
                   <Bar
                     dataKey="count"
                     barSize={18}
-                    radius={[0, 6, 6, 0]}
+                    radius={[0, 3, 3, 0]}
+                    isAnimationActive={false}
                     onClick={(entry: any) => {
                       if (entry?.type) {
                         const matching = allViolationRows.filter(
@@ -1293,6 +1527,7 @@ function OverallView({
                       }
                     }}
                   >
+                    <LabelList dataKey="count" position="right" offset={8} style={{ fontSize: 11, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }} />
                     {offenseMetrics.topCategories.map((entry) => (
                       <Cell key={entry.type} fill={entry.color} style={{ cursor: "pointer" }} />
                     ))}
@@ -1322,7 +1557,7 @@ function OverallView({
         }
       />
 
-      {/* Section 2: Institutional Breakdown, Categories & Historical Trend */}
+      {/* Section 2: Institutional Breakdown, Categories & Historical Trend (Hick's Law Progressive Disclosure) */}
       <div className="analytics-heading" style={{ marginTop: "10px" }}>
         <div>
           <h3 className="analytics-heading__title">Institutional Breakdown &amp; Historical Trend</h3>
@@ -1330,185 +1565,232 @@ function OverallView({
             Department severity mix, case role volumes, student gender distribution, and multi-year violation trend.
           </p>
         </div>
-        <span className="analytics-heading__tag">Interactive Drill-Down</span>
-      </div>
-
-      {/* Row A: Severity Mix by Department + Cases by Category */}
-      <div className="dept-charts" style={{ marginBottom: "20px" }}>
-        <div className="chart-box tall">
-          <span className="chart-title">
-            Offense Severity Mix by Department
-            <span className="chart-drilldown-hint">LO Green • MO Orange • GO Red</span>
-          </span>
-          <div className="chart-inner">
-            <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 0, height: 220 }}>
-              <BarChart
-                accessibilityLayer={false}
-                data={offenseMetrics.deptMatrix}
-                margin={{ top: 8, right: 12, left: -24, bottom: 0 }}
-              >
-                <CartesianGrid strokeDasharray="4 4" stroke="#e2e8f0" vertical={false} />
-                <XAxis dataKey="dept" tick={{ fontSize: 11, fill: "#475569", fontWeight: 600 }} axisLine={false} tickLine={false} />
-                <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
-                <Tooltip cursor={{ fill: "rgba(15,23,42,0.04)" }} contentStyle={CHART_TOOLTIP_STYLE} />
-                <Bar dataKey="LO" name="Light (LO)" stackId="offense" fill={CASE_OFFENSE_THEMES.LO.ui.dot} barSize={40} />
-                <Bar dataKey="MO" name="Major (MO)" stackId="offense" fill={CASE_OFFENSE_THEMES.MO.ui.dot} barSize={40} />
-                <Bar dataKey="GO" name="Grave (GO)" stackId="offense" fill={CASE_OFFENSE_THEMES.GO.ui.dot} radius={[6, 6, 0, 0]} barSize={40} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-          <ChartLegend
-            ariaLabel="Offense severity mix legend"
-            items={CASE_OFFENSE_ORDER.map((tier) => ({
-              key: tier.code,
-              label: `${tier.shortLabel} (${tier.code})`,
-              color: tier.ui.dot,
-              onClick: () => openTierDrillDown(tier.code, tier.label),
-            }))}
-          />
-        </div>
-
-        <div className="chart-box tall">
-          <span className="chart-title">
-            Cases by Category
-            <span className="chart-drilldown-hint">Click bar to drill down</span>
-          </span>
-          <div className="chart-inner">
-            <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 0, height: 220 }}>
-              <BarChart accessibilityLayer={false} data={allBarData} margin={{ top: 8, right: 12, left: -24, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="4 4" stroke="#e2e8f0" vertical={false} />
-                <XAxis dataKey="dept" interval={0} tick={{ fontSize: 10, fill: "#64748b" }} axisLine={false} tickLine={false} />
-                <YAxis tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
-                <Tooltip cursor={{ fill: "rgba(15,23,42,0.04)" }} contentStyle={CHART_TOOLTIP_STYLE} />
-                <Bar
-                  dataKey="count"
-                  barSize={40}
-                  radius={[8, 8, 2, 2]}
-                  onClick={(entry: any) => {
-                    if (entry && entry.dept) {
-                      const catMap: Record<string, string> = {
-                        "Total Victims": "victims",
-                        "Total Witnesses": "witnesses",
-                        "Total Complaints": "complaints",
-                        "Total Students Violators": "violators",
-                      };
-                      const catKey = catMap[entry.dept] || "violators";
-                      onDrillDown({
-                        scope: "category",
-                        value: catKey,
-                        title: `${entry.dept} - Detailed Roster`,
-                        subtitle: `Itemized log of ${entry.dept.toLowerCase()}`,
-                      });
-                    }
-                  }}
-                >
-                  {allBarData.map((entry, i) => (
-                    <Cell
-                      key={entry.dept}
-                      fill={CASE_COLORS[i % CASE_COLORS.length]}
-                      style={{ cursor: "pointer" }}
-                    />
-                  ))}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className="svms-progressive-toggle"
+            aria-expanded={showSecondaryAnalytics}
+            onClick={() => setShowSecondaryAnalytics((prev) => !prev)}
+          >
+            <span>{showSecondaryAnalytics ? "Hide Secondary Charts" : "Show Secondary Charts (4)"}</span>
+          </button>
         </div>
       </div>
 
-      {/* Row B: Gender of Violating Students + Recorded Violations by Academic Year */}
-      <div className="analytics-bottom-grid">
-        <div className="chart-box tall">
-          <span className="chart-title">
-            Gender of Violating Students
-            <span className="chart-drilldown-hint">Click slice to drill down</span>
-          </span>
-          <div className="chart-inner">
-            <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 0, height: 220 }}>
-              <PieChart accessibilityLayer={false}>
-                <Pie
-                  data={genderData}
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={48}
-                  outerRadius={78}
-                  paddingAngle={4}
-                  cornerRadius={5}
-                  dataKey="value"
-                  stroke="#ffffff"
-                  strokeWidth={3}
-                  onClick={(entry: any) => {
-                    if (entry?.name) {
-                      openGenderDrillDown(entry.name);
-                    }
-                  }}
-                >
-                  {genderData.map(entry => (
-                    <Cell
-                      key={entry.name}
-                      fill={GENDER_COLORS[entry.name] || "#2d6a2d"}
-                      style={{ cursor: "pointer" }}
-                    />
-                  ))}
-                </Pie>
-                <Tooltip formatter={(v) => [`${v} Violating Students`, "Total"]} contentStyle={CHART_TOOLTIP_STYLE} />
-              </PieChart>
-            </ResponsiveContainer>
-          </div>
-          <ChartLegend
-            ariaLabel="Gender distribution legend"
-            items={genderData.map((entry) => ({
-              key: entry.name,
-              label: entry.name,
-              color: GENDER_COLORS[entry.name] || "#2d6a2d",
-              onClick: () => openGenderDrillDown(entry.name),
-            }))}
-          />
-        </div>
+      {showSecondaryAnalytics && (
+        <>
+          {/* Row A: Severity Mix by Department + Cases by Category */}
+          <div className="dept-charts" style={{ marginBottom: "20px" }}>
+            <div className="chart-box tall">
+              <div className="svms-chart-head">
+                <div>
+                  <span className="svms-chart-title">Severity Mix by Department</span>
+                  <span className="svms-chart-sub">Stacked Light (LO), Major (MO), and Grave (GO) counts</span>
+                </div>
+              </div>
+              <div className="chart-inner">
+                <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 0, height: 220 }}>
+                  <BarChart
+                    accessibilityLayer={false}
+                    data={offenseMetrics.deptMatrix}
+                    margin={{ top: 14, right: 12, left: -24, bottom: 0 }}
+                  >
+                    <CartesianGrid stroke="#edf2f7" vertical={false} />
+                    <XAxis dataKey="dept" tick={{ fontSize: 11, fill: "#475569", fontWeight: 600 }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
+                    <Tooltip cursor={{ fill: "rgba(15,23,42,0.04)" }} contentStyle={CHART_TOOLTIP_STYLE} />
+                    <Bar dataKey="LO" name="Light (LO)" stackId="offense" fill={CASE_OFFENSE_THEMES.LO.ui.dot} barSize={40} isAnimationActive={false} />
+                    <Bar dataKey="MO" name="Major (MO)" stackId="offense" fill={CASE_OFFENSE_THEMES.MO.ui.dot} barSize={40} isAnimationActive={false} />
+                    <Bar dataKey="GO" name="Grave (GO)" stackId="offense" fill={CASE_OFFENSE_THEMES.GO.ui.dot} radius={[3, 3, 0, 0]} barSize={40} isAnimationActive={false} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+              <ChartLegend
+                ariaLabel="Offense severity mix legend"
+                items={CASE_OFFENSE_ORDER.map((tier) => ({
+                  key: tier.code,
+                  label: `${tier.shortLabel} (${tier.code})`,
+                  color: tier.ui.dot,
+                  onClick: () => openTierDrillDown(tier.code, tier.label),
+                }))}
+              />
+            </div>
 
-        <div className="chart-box tall">
-          <span className="chart-title">
-            Recorded Violations by Academic Year
-            <span className="chart-drilldown-hint">Click point to drill down</span>
-          </span>
-          <TrendBadge totals={lineData.map(d => d.total)} />
-          <div className="chart-inner">
-            <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 0, height: 200 }}>
-              <LineChart accessibilityLayer={false} data={lineData} margin={{ top: 8, right: 16, left: -24, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="4 4" stroke="#e2e8f0" />
-                <XAxis dataKey="year" tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
-                <YAxis tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
-                <Tooltip contentStyle={CHART_TOOLTIP_STYLE} />
-                <Line
-                  type="monotone"
-                  dataKey="total"
-                  stroke="hsl(158, 64%, 20%)"
-                  strokeWidth={2.5}
-                  dot={{ r: 5, fill: "#ffffff", stroke: "hsl(158, 64%, 20%)", strokeWidth: 2, cursor: "pointer" }}
-                  activeDot={{
-                    r: 7,
-                    fill: "hsl(158, 64%, 20%)",
-                    stroke: "#ffffff",
-                    strokeWidth: 2,
-                    cursor: "pointer",
-                    onClick: (_e: any, payload: any) => {
-                      const yr = payload?.payload?.year;
-                      if (yr) {
-                        onDrillDown({
-                          scope: "year",
-                          value: yr,
-                          title: `Recorded Violations (${yr})`,
-                          subtitle: `All disciplinary incident reports registered during Academic Year ${yr}`,
-                        });
-                      }
-                    },
-                  }}
-                />
-              </LineChart>
-            </ResponsiveContainer>
+            <div className="chart-box tall">
+              <div className="svms-chart-head">
+                <div>
+                  <span className="svms-chart-title">Cases by Involved Party Category</span>
+                  <span className="svms-chart-sub">Total logged records per role · Click bar to inspect</span>
+                </div>
+              </div>
+              <div className="chart-inner">
+                {allBarData.every((d) => !d.count) ? (
+                  <div className="svms-chart-empty">
+                    <strong>No category volume recorded</strong>
+                    <span>Victims, witnesses, complaints, and violators will appear once logged.</span>
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 0, height: 220 }}>
+                    <BarChart accessibilityLayer={false} data={allBarData} margin={{ top: 22, right: 12, left: -24, bottom: 0 }}>
+                      <CartesianGrid stroke="#edf2f7" vertical={false} />
+                      <XAxis dataKey="dept" interval={0} tick={{ fontSize: 10.5, fill: "#475569", fontWeight: 500 }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
+                      <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
+                      <Tooltip cursor={{ fill: "rgba(15,23,42,0.04)" }} contentStyle={CHART_TOOLTIP_STYLE} />
+                      <Bar
+                        dataKey="count"
+                        barSize={40}
+                        radius={[3, 3, 0, 0]}
+                        isAnimationActive={false}
+                        onClick={(entry: any) => {
+                          if (entry && entry.dept) {
+                            const catMap: Record<string, string> = {
+                              "Total Victims": "victims",
+                              "Total Witnesses": "witnesses",
+                              "Total Complaints": "complaints",
+                              "Total Students Violators": "violators",
+                            };
+                            const catKey = catMap[entry.dept] || "violators";
+                            onDrillDown({
+                              scope: "category",
+                              value: catKey,
+                              title: `${entry.dept} - Detailed Roster`,
+                              subtitle: `Itemized log of ${entry.dept.toLowerCase()}`,
+                            });
+                          }
+                        }}
+                      >
+                        <LabelList dataKey="count" position="top" offset={6} style={{ fontSize: 11, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }} />
+                        {allBarData.map((entry, i) => (
+                          <Cell
+                            key={entry.dept}
+                            fill={CASE_COLORS[i % CASE_COLORS.length]}
+                            style={{ cursor: "pointer" }}
+                          />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
+            </div>
           </div>
-        </div>
-      </div>
+
+          {/* Row B: Gender of Violating Students + Recorded Violations by Academic Year */}
+          <div className="analytics-bottom-grid">
+            <div className="chart-box tall">
+              <div className="svms-chart-head">
+                <div>
+                  <span className="svms-chart-title">Sex Breakdown of Violating Students</span>
+                  <span className="svms-chart-sub">Click segment to filter student records</span>
+                </div>
+              </div>
+              <div className="chart-inner" style={{ position: "relative" }}>
+                {genderData.every((d) => !d.value) ? (
+                  <div className="svms-chart-empty">
+                    <strong>No student gender distribution yet</strong>
+                    <span>Student demographic share appears as cases are recorded.</span>
+                  </div>
+                ) : (
+                  <>
+                    <div className="svms-donut-center" aria-hidden="true">
+                      <strong>{(genderData[0].value + genderData[1].value).toLocaleString()}</strong>
+                      <span>Students</span>
+                    </div>
+                    <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 0, height: 190 }}>
+                      <PieChart accessibilityLayer={false}>
+                        <Pie
+                          data={genderData}
+                          dataKey="value"
+                          nameKey="name"
+                          cx="50%"
+                          cy="50%"
+                          innerRadius={52}
+                          outerRadius={78}
+                          paddingAngle={1}
+                          cornerRadius={0}
+                          stroke="#ffffff"
+                          strokeWidth={2}
+                          isAnimationActive={false}
+                          onClick={(entry: any) => {
+                            if (entry && entry.name) {
+                              openGenderDrillDown(entry.name);
+                            }
+                          }}
+                        >
+                          {genderData.map((entry) => (
+                            <Cell
+                              key={entry.name}
+                              fill={GENDER_COLORS[entry.name] || "#12472d"}
+                              style={{ cursor: "pointer" }}
+                            />
+                          ))}
+                        </Pie>
+                        <Tooltip contentStyle={CHART_TOOLTIP_STYLE} />
+                      </PieChart>
+                    </ResponsiveContainer>
+                  </>
+                )}
+              </div>
+              <ChartLegend
+                ariaLabel="Gender distribution legend"
+                items={genderData.map((entry) => ({
+                  key: entry.name,
+                  label: `${entry.name} (${entry.value})`,
+                  color: GENDER_COLORS[entry.name] || "#12472d",
+                  onClick: () => openGenderDrillDown(entry.name),
+                }))}
+              />
+            </div>
+
+            <div className="chart-box tall">
+              <div className="svms-chart-head">
+                <div>
+                  <span className="svms-chart-title">Violations Trend by Academic Year</span>
+                  <span className="svms-chart-sub">Annual incident volume · Select point to inspect year</span>
+                </div>
+                <TrendBadge totals={lineData.map(d => d.total)} />
+              </div>
+              <div className="chart-inner">
+                <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 0, height: 200 }}>
+                  <LineChart accessibilityLayer={false} data={lineData} margin={{ top: 20, right: 20, left: -24, bottom: 0 }}>
+                    <CartesianGrid stroke="#edf2f7" vertical={false} />
+                    <XAxis dataKey="year" tick={{ fontSize: 11, fill: "#475569", fontWeight: 600 }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
+                    <Tooltip contentStyle={CHART_TOOLTIP_STYLE} />
+                    <Line
+                      type="monotone"
+                      dataKey="total"
+                      stroke="#12472d"
+                      strokeWidth={2.25}
+                      dot={{ r: 4.5, fill: "#ffffff", stroke: "#12472d", strokeWidth: 2, cursor: "pointer" }}
+                      activeDot={{
+                        r: 7,
+                        fill: "hsl(158, 64%, 20%)",
+                        stroke: "#ffffff",
+                        strokeWidth: 2,
+                        cursor: "pointer",
+                        onClick: (_e: any, payload: any) => {
+                          const yr = payload?.payload?.year;
+                          if (yr) {
+                            onDrillDown({
+                              scope: "year",
+                              value: yr,
+                              title: `Recorded Violations (${yr})`,
+                              subtitle: `All disciplinary incident reports registered during Academic Year ${yr}`,
+                            });
+                          }
+                        },
+                      }}
+                    >
+                      <LabelList dataKey="total" position="top" offset={8} style={{ fontSize: 11, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }} />
+                    </Line>
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -1516,46 +1798,26 @@ function OverallView({
 // ─── MAIN EXPORT ──────────────────────────────────────────────────────────────
 
 export default function Dashboard() {
-  const [year, setYear] = useState<YearKey>("");
+  const yearCtx = useAcademicYearContext(true);
+  const year: YearKey = yearCtx.isAllYears
+    ? "All Years"
+    : yearCtx.selectedSchoolYear || yearCtx.activeSchoolYear;
+  const schoolYearQuery = yearCtx.selectedSchoolYear
+    ? `&school_year=${encodeURIComponent(yearCtx.selectedSchoolYear)}`
+    : "";
   const [selectedDept, setSelectedDept] = useState<DeptKey>("All Departments");
   const [dashboardMetrics, setDashboardMetrics] = useState<DashboardMetrics>(DEFAULT_METRICS);
   const [totalViolations, setTotalViolations] = useState(0);
+  const [resolvedViolationsCount, setResolvedViolationsCount] = useState(0);
   const [violationTrend, setViolationTrend] = useState(
-    DASHBOARD_YEARS.map((year) => ({ year, total: 0 })),
+    DASHBOARD_YEARS.map((y) => ({ year: y, total: 0 })),
   );
   const [violationRows, setViolationRows] = useState<DashboardViolationRow[] | null>(null);
   const [gradeCounts, setGradeCounts] = useState<GradeCountMap>({});
   const [loadingGradeCounts, setLoadingGradeCounts] = useState(false);
   const [gradeCountsError, setGradeCountsError] = useState<string | null>(null);
-
-  const [deptOpen, setDeptOpen] = useState(false);
-  const [deptClosing, setDeptClosing] = useState(false);
-  const deptCloseTimerRef = useRef<number | null>(null);
-
-  const openDeptMenu = () => {
-    if (deptCloseTimerRef.current !== null) {
-      window.clearTimeout(deptCloseTimerRef.current);
-      deptCloseTimerRef.current = null;
-    }
-    setDeptClosing(false);
-    setDeptOpen(true);
-  };
-
-  const closeDeptMenu = () => {
-    if (!deptOpen || deptClosing) return;
-    setDeptOpen(false);
-    setDeptClosing(true);
-    if (deptCloseTimerRef.current !== null) {
-      window.clearTimeout(deptCloseTimerRef.current);
-    }
-    deptCloseTimerRef.current = window.setTimeout(() => {
-      setDeptClosing(false);
-      deptCloseTimerRef.current = null;
-    }, 155);
-  };
   const [activeNav, setActiveNav] = useState("Home");
   const [dashboardError, setDashboardError] = useState<string | null>(null);
-  const [academicYearError, setAcademicYearError] = useState<string | null>(null);
   const [violationCountError, setViolationCountError] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
 
@@ -1565,7 +1827,31 @@ export default function Dashboard() {
   const [drillDownLoading, setDrillDownLoading] = useState(false);
   const [drillDownError, setDrillDownError] = useState<string | null>(null);
 
-  const deptRef = useRef<HTMLDivElement>(null);
+  const deptSelectOptions = useMemo<UnifiedSelectOption[]>(
+    () =>
+      DEPT_OPTIONS.map((d) => {
+        if (d === "All Departments") {
+          return {
+            value: d,
+            label: "All Departments",
+          };
+        }
+        const label =
+          d === "Elementary"
+            ? "Elementary (G1–G6 · Trimester)"
+            : d === "Junior High"
+              ? "Junior High (G7–G10 · Trimester)"
+              : d === "Senior High"
+                ? "Senior High (G11–G12 · Trimester)"
+                : "College (1st–4th Yr · Semestral)";
+        return {
+          value: d,
+          label,
+          group: "Academic Departments",
+        };
+      }),
+    [],
+  );
 
   const rawData = dashboardMetrics.byYear[year] ?? { elem: 0, jh: 0, sh: 0, col: 0, male: 0, female: 0, total: 0 };
   const isFiltered = selectedDept !== "All Departments";
@@ -1583,10 +1869,14 @@ export default function Dashboard() {
     setDrillDownError(null);
     try {
       if (target.scope === "offense_tier" || target.scope === "offense_category") {
-        const res = await fetch("/api/violations?include_complaints=true", { cache: "no-store" });
+        const res = await fetch(`/api/violations?include_complaints=true${schoolYearQuery}`, {
+          cache: "no-store",
+        });
         if (!res.ok) throw new Error(`Failed to refresh offense records (${res.status})`);
         const rawFreshRows: DashboardViolationRow[] = await res.json();
-        const freshRows = rawFreshRows.filter(isUnresolvedDashViolation);
+        const freshRows = yearCtx.isArchivedView
+          ? rawFreshRows
+          : rawFreshRows.filter(isUnresolvedDashViolation);
         setViolationRows(freshRows);
         const scopedRows = target.department && target.department !== "All Departments"
           ? freshRows.filter((r) => normalizeDashDepartment(r.department) === target.department)
@@ -1604,6 +1894,7 @@ export default function Dashboard() {
       params.set("scope", target.scope);
       if (target.value) params.set("value", target.value);
       if (target.department) params.set("department", target.department);
+      if (yearCtx.selectedSchoolYear) params.set("school_year", yearCtx.selectedSchoolYear);
       const res = await fetch(`/api/dashboard/drilldown?${params.toString()}`, { cache: "no-store" });
       if (!res.ok) throw new Error(`Failed to load drill-down records (${res.status})`);
       const data = await res.json();
@@ -1618,7 +1909,10 @@ export default function Dashboard() {
   useEffect(() => {
     const fetchMetrics = async () => {
       try {
-        const res = await fetch("/api/dashboard/metrics", { cache: "no-store" });
+        const query = yearCtx.selectedSchoolYear
+          ? `?school_year=${encodeURIComponent(yearCtx.selectedSchoolYear)}`
+          : "";
+        const res = await fetch(`/api/dashboard/metrics${query}`, { cache: "no-store" });
         if (!res.ok) throw new Error("Unable to load dashboard metrics.");
         const m: Partial<DashboardMetrics> = await res.json();
         const metrics: DashboardMetrics = {
@@ -1637,20 +1931,9 @@ export default function Dashboard() {
       } catch (e) {
         setDashboardError((e as Error).message || "Failed to load dashboard data.");
       }
-
-      try {
-        const academicPeriod = await loadAcademicPeriod();
-        setYear(academicPeriod.schoolYear);
-        setAcademicYearError(null);
-      } catch (error) {
-        console.error("Failed to load active academic year:", error);
-        setAcademicYearError((error as Error).message || "Failed to load active academic year.");
-      }
     };
     fetchMetrics();
-    const refreshOnFocus = () => {
-      if (document.visibilityState === "visible") fetchMetrics();
-    };
+    const refreshOnFocus = createVisibilityRefreshGuard(fetchMetrics, 5_000);
     const refreshInterval = window.setInterval(() => {
       if (!document.hidden) fetchMetrics();
     }, 30_000);
@@ -1658,33 +1941,19 @@ export default function Dashboard() {
     window.addEventListener("svms_incident_updated", fetchMetrics);
     document.addEventListener("visibilitychange", refreshOnFocus);
 
-    const handler = (e: MouseEvent) => {
-      if (deptRef.current && !deptRef.current.contains(e.target as Node)) closeDeptMenu();
-    };
-    const keyHandler = (e: KeyboardEvent) => {
-      if (e.key === "Escape") closeDeptMenu();
-    };
-    document.addEventListener("mousedown", handler);
-    document.addEventListener("keydown", keyHandler);
     return () => {
       window.clearInterval(refreshInterval);
       window.removeEventListener("focus", refreshOnFocus);
       window.removeEventListener("svms_incident_updated", fetchMetrics);
       document.removeEventListener("visibilitychange", refreshOnFocus);
-      document.removeEventListener("mousedown", handler);
-      document.removeEventListener("keydown", keyHandler);
-      if (deptCloseTimerRef.current !== null) {
-        window.clearTimeout(deptCloseTimerRef.current);
-        deptCloseTimerRef.current = null;
-      }
     };
-  }, []);
+  }, [yearCtx.selectedSchoolYear]);
 
   useEffect(() => {
     const controller = new AbortController();
     const fetchViolationCount = async () => {
       try {
-        const response = await fetch("/api/violations?include_complaints=true", {
+        const response = await fetch(`/api/violations?include_complaints=true${schoolYearQuery}`, {
           cache: "no-store",
           signal: controller.signal,
         });
@@ -1696,9 +1965,13 @@ export default function Dashboard() {
         if (!Array.isArray(data)) {
           throw new Error("The violations response was not a list.");
         }
-        const violationRows = (data as DashboardViolationRow[]).filter(isUnresolvedDashViolation);
+        const rawList = data as DashboardViolationRow[];
+        const violationRows = yearCtx.isArchivedView
+          ? rawList
+          : rawList.filter(isUnresolvedDashViolation);
+        setResolvedViolationsCount(rawList.filter((r) => !isUnresolvedDashViolation(r)).length);
         setViolationRows(violationRows);
-        const trendCounts = new Map(DASHBOARD_YEARS.map((year) => [year, 0]));
+        const trendCounts = new Map(DASHBOARD_YEARS.map((y) => [y, 0]));
         violationRows.forEach((violation) => {
           const incidentDate = violation.date_of_incident || violation.created_at;
           const parsedDate = incidentDate ? new Date(incidentDate) : null;
@@ -1712,7 +1985,7 @@ export default function Dashboard() {
         });
         setTotalViolations(violationRows.length);
         setViolationTrend(
-          DASHBOARD_YEARS.map((year) => ({ year, total: trendCounts.get(year) || 0 })),
+          DASHBOARD_YEARS.map((y) => ({ year: y, total: trendCounts.get(y) || 0 })),
         );
         setViolationCountError(null);
       } catch (error) {
@@ -1728,9 +2001,7 @@ export default function Dashboard() {
     const refreshInterval = window.setInterval(() => {
       if (!document.hidden) fetchViolationCount();
     }, 30_000);
-    const refreshOnFocus = () => {
-      if (document.visibilityState === "visible") fetchViolationCount();
-    };
+    const refreshOnFocus = createVisibilityRefreshGuard(fetchViolationCount, 5_000);
     window.addEventListener("focus", refreshOnFocus);
     window.addEventListener("svms_incident_updated", fetchViolationCount);
     document.addEventListener("visibilitychange", refreshOnFocus);
@@ -1741,7 +2012,7 @@ export default function Dashboard() {
       window.removeEventListener("svms_incident_updated", fetchViolationCount);
       document.removeEventListener("visibilitychange", refreshOnFocus);
     };
-  }, []);
+  }, [schoolYearQuery, yearCtx.isArchivedView]);
 
   useEffect(() => {
     if (selectedDept === "All Departments") {
@@ -1757,7 +2028,7 @@ export default function Dashboard() {
       setGradeCountsError(null);
       try {
         const response = await fetch(
-          `/api/dashboard/grade-counts?department=${encodeURIComponent(selectedDept)}`,
+          `/api/dashboard/grade-counts?department=${encodeURIComponent(selectedDept)}${schoolYearQuery}`,
           { signal: controller.signal }
         );
         if (!response.ok) {
@@ -1778,7 +2049,7 @@ export default function Dashboard() {
 
     fetchGradeCounts();
     return () => controller.abort();
-  }, [selectedDept]);
+  }, [selectedDept, schoolYearQuery]);
 
   const headingLabel = isFiltered ? `${selectedDept} Dashboard` : "Dashboard Overview";
 
@@ -1791,6 +2062,10 @@ export default function Dashboard() {
       if (violationRows === null) {
         throw new Error(violationCountError || "Violation data is not available yet.");
       }
+      const pdfModulesPromise = Promise.all([
+        import("../lib/dashboardPdfAnalytics"),
+        import("../lib/pdfBranding"),
+      ]);
       const normalizeDepartment = (department: string | null | undefined) => {
         const normalized = department?.trim().toLowerCase();
         if (normalized === "elementary" || normalized === "elementary department") return "Elementary";
@@ -1800,17 +2075,9 @@ export default function Dashboard() {
         return "Unclassified";
       };
       const reportRows = violationRows.filter((violation) => {
-        const incidentDate = violation.date_of_incident || violation.created_at;
-        if (!incidentDate) return year === "2025-2026";
-        const parsedDate = new Date(incidentDate);
-        const startYear = Number.isNaN(parsedDate.getTime())
-          ? 2025
-          : parsedDate.getFullYear() - (parsedDate.getMonth() < 6 ? 1 : 0);
-        const recordYear = `${startYear}-${startYear + 1}`;
-        const matchesYear = recordYear === year;
         const matchesDepartment = selectedDept === "All Departments" ||
           normalizeDepartment(violation.department) === selectedDept;
-        return matchesYear && matchesDepartment;
+        return matchesDepartment;
       });
 
       const formatCount = (value: number) => value.toLocaleString();
@@ -1867,7 +2134,7 @@ export default function Dashboard() {
             ? "Senior High School"
             : selectedDept;
         const severityResponse = await fetch(
-          `/api/dashboard/violation-severity-counts?department=${encodeURIComponent(severityDepartment)}`,
+          `/api/dashboard/violation-severity-counts?department=${encodeURIComponent(severityDepartment)}${schoolYearQuery}`,
           { cache: "no-store" },
         );
         if (!severityResponse.ok) {
@@ -1915,9 +2182,15 @@ export default function Dashboard() {
         ? formatCount(totalViolations || dashboardMetrics.recordCounts.violations)
         : formatCount(dashboardMetrics.recordedViolationCounts[selectedDept]);
 
+      const [
+        { renderDashboardAnalyticsIntoPdf },
+        { createOfficialPdfDocument, downloadPdf, getExportActorDisplayName },
+      ] = await pdfModulesPromise;
+
       const doc = await createOfficialPdfDocument({
         eyebrow: "Institutional Analytics Report",
         title: `Dashboard Analytics & Data Report — ${selectedDept}`,
+        department: selectedDept !== "All Departments" ? selectedDept : undefined,
         statusBadge: `SY ${year}`,
         metadata: [
           { label: "Dashboard Scope", value: selectedDept },
@@ -1950,9 +2223,11 @@ export default function Dashboard() {
         : mockPeriodData(selectedDept);
       const periodChartTitle = selectedDept === "All Departments"
         ? undefined
-        : DEPT_QUARTERS[selectedDept][0].includes("Quarter")
-          ? "Quarter Term Summary"
-          : "Academic Semester Summary";
+        : DEPT_QUARTERS[selectedDept][0].includes("Term")
+          ? "Trimester Term Summary"
+          : DEPT_QUARTERS[selectedDept][0].includes("Quarter")
+            ? "Quarter Term Summary"
+            : "Academic Semester Summary";
 
       renderDashboardAnalyticsIntoPdf(doc, {
         selectedDept,
@@ -1995,6 +2270,84 @@ export default function Dashboard() {
     }
   };
 
+  const handleExportDashboardTabular = async (ext: "csv" | "xlsx") => {
+    const scopedRows =
+      selectedDept === "All Departments"
+        ? violationRows || []
+        : (violationRows || []).filter((v) => normalizeDashDepartment(v.department) === selectedDept);
+    const [{ exportOfficialCsv, exportOfficialExcel }, { getExportActorDisplayName }] = await Promise.all([
+      import("../lib/officialTabularExport"),
+      import("../lib/pdfBranding"),
+    ]);
+    const deptSlug =
+      selectedDept === "All Departments"
+        ? "all-departments"
+        : selectedDept.toLowerCase().replace(/\s+/g, "-");
+    const payload = {
+      filename: `MFMC-dashboard-report-${deptSlug}-${year}.${ext}`,
+      sheetName: `${selectedDept.slice(0, 20)} Analytics`,
+      eyebrow: "Institutional Analytics Report",
+      title: `Dashboard Analytics & Violation Ledger — ${selectedDept}`,
+      department: selectedDept,
+      statusBadge: `SY ${year}`,
+      metadata: [
+        { label: "Dashboard Scope", value: selectedDept },
+        { label: "Academic Year", value: year },
+        { label: "Exported By", value: getExportActorDisplayName("Super Admin") },
+        { label: "Active Cases Listed", value: String(scopedRows.length) },
+      ],
+      kpis: [
+        { label: "Active Scope", value: selectedDept },
+        { label: "Active Violations", value: String(scopedRows.length) },
+        { label: "Resolved Archived", value: String(resolvedViolationsCount) },
+        { label: "Total Enrolled", value: String(dashboardMetrics.totalStudents) },
+      ],
+      includeCaseLegend: true,
+      sectionTitle: `Itemized Active Violation Ledger (${selectedDept})`,
+      headers: [
+        "#",
+        getStudentIdFieldLabel(selectedDept === "All Departments" ? undefined : selectedDept, { short: true }),
+        "Student Name",
+        "Department",
+        "Year, Strand & Section",
+        "Offense Type",
+        "Specific Infraction",
+        "Offense Tier",
+        "Sanction",
+        "Incident Date",
+        "Status",
+      ],
+      rows: scopedRows.map((r, idx) => {
+        const tier = classifyCaseOffense(r.violation_type, r.specific_violation);
+        return [
+          idx + 1,
+          r.student_number || "N/A",
+          r.full_name || "Unknown Student",
+          r.department || selectedDept,
+          formatYearSectionWithStrand(r.year_level, r.strand, r.section, r.department || selectedDept),
+          r.violation_type || "General Violation",
+          r.specific_violation || "—",
+          `CASE-${tier.code} • ${tier.label}`,
+          r.sanction || "Pending",
+          r.date_of_incident || "N/A",
+          resolveViolationRowStatus(r),
+        ];
+      }),
+      footerTitle: `Official Dashboard Analytics Report (${selectedDept})`,
+    };
+    if (ext === "csv") {
+      await exportOfficialCsv(payload);
+    } else {
+      await exportOfficialExcel(payload);
+    }
+    void logActivity({
+      action: "download",
+      performed_by: localStorage.getItem("username") || "Super_Admin",
+      affected: selectedDept,
+      detail: `Exported ${selectedDept} dashboard report (${ext.toUpperCase()}) - Academic Year ${year}`,
+    });
+  };
+
   return (
     <>
       <style>{css}</style>
@@ -2012,10 +2365,20 @@ export default function Dashboard() {
             <main className="dash-main">
               <header className="dash-hero-header">
                 <div className="dash-hero-left">
-                  <span className="dash-hero-eyebrow">
-                    <span className="dash-hero-dot" />
-                    Super Admin Analytics
-                  </span>
+                  {/* Jakob's Law: Familiar Interactive Breadcrumb Navigation */}
+                  <nav className="svms-ux-breadcrumb" aria-label="Dashboard breadcrumb">
+                    <button
+                      type="button"
+                      className={`svms-ux-crumb ${!isFiltered ? "is-current" : ""}`}
+                      onClick={() => setSelectedDept("All Departments")}
+                    >
+                      Super Admin Dashboard
+                    </button>
+                    <span className="svms-ux-crumb-sep" aria-hidden="true">/</span>
+                    <span className="svms-ux-crumb is-current">
+                      {isFiltered ? `${selectedDept} View` : "All Departments Overview"}
+                    </span>
+                  </nav>
                   <h2 className="dash-heading">{headingLabel}</h2>
                   <p className="dash-hero-sub">
                     {isFiltered
@@ -2024,95 +2387,59 @@ export default function Dashboard() {
                   </p>
                 </div>
 
+                {/* Law of Common Region & Law of Proximity: Distinct Bounded Control Groups */}
                 <div className="dash-hero-controls">
-                  <div className="yr-wrap">
-                    <span className="dash-ay-pill" aria-live="polite" title="Active academic term">
-                      <Calendar size={14} style={{ color: "#059669", flexShrink: 0 }} />
-                      <span className="dash-ay-label">Academic Year</span>
-                      <span>{year || (academicYearError ? "Unavailable" : "Loading...")}</span>
-                    </span>
-                    {academicYearError && <p role="alert" style={{ marginTop: "4px", fontSize: "11.5px", color: "#b91c1c" }}>{academicYearError}</p>}
+                  <div className="svms-common-region" role="group" aria-label="Academic period and department scope filters">
+                    <AcademicYearSelectorControl ctx={yearCtx} isSuperAdmin />
+
+                    <div className="ay-switcher">
+                      <span className="ay-switcher__icon" aria-hidden="true">
+                        <DepartmentsIcon size={14} />
+                      </span>
+                      <span className="ay-switcher__label">Department</span>
+                      <UnifiedSelect
+                        className="ay-switcher__trigger"
+                        menuClassName="ay-switcher__menu"
+                        align="right"
+                        aria-label="Filter dashboard by department"
+                        value={selectedDept}
+                        options={deptSelectOptions}
+                        onValueChange={(nextVal) => setSelectedDept(nextVal as DeptKey)}
+                      />
+                    </div>
                   </div>
 
-                  <div className="dept-wrap" ref={deptRef}>
+                  <div className="svms-common-region svms-common-region--export" role="group" aria-label="Official report exports">
                     <button
                       type="button"
-                      className="dash-dept-btn"
-                      onClick={() => (deptOpen ? closeDeptMenu() : openDeptMenu())}
-                      aria-expanded={deptOpen}
-                      aria-haspopup="listbox"
+                      className="dash-export-btn-sec"
+                      onClick={() => void handleExportDashboardTabular("csv")}
+                      title="Export current dashboard view in official MFMC CSV format"
                     >
-                      {selectedDept !== "All Departments" ? (
-                        <span
-                          className="dept-badge"
-                          style={{
-                            background: DEPT_BADGE[selectedDept as Exclude<DeptKey, "All Departments">].bg,
-                            color: DEPT_BADGE[selectedDept as Exclude<DeptKey, "All Departments">].color,
-                          }}
-                        >
-                          {DEPT_BADGE[selectedDept as Exclude<DeptKey, "All Departments">].label}
-                        </span>
-                      ) : (
-                        <Building2 size={14} style={{ color: "#047857", flexShrink: 0 }} />
-                      )}
-                      <span>{selectedDept}</span>
-                      <ChevronDown size={14} className="dash-dept-chevron" />
+                      <Download size={14} />
+                      <span>Export CSV</span>
                     </button>
 
-                    {(deptOpen || deptClosing) && (
-                      <div
-                        className={`year-menu ${deptClosing ? "is-closing" : "is-open"}`}
-                        role="listbox"
-                      >
-                        <span className="year-menu-label">Filter by Department</span>
-                        {DEPT_OPTIONS.map((d, idx) => {
-                          const isSelected = d === selectedDept;
-                          return (
-                            <div key={d}>
-                              {idx === 1 && <div className="dept-divider" />}
-                              <button
-                                type="button"
-                                tabIndex={deptOpen ? 0 : -1}
-                                role="option"
-                                aria-selected={isSelected}
-                                className={`year-opt ${isSelected ? "active" : ""}`}
-                                onClick={() => {
-                                  setSelectedDept(d);
-                                  closeDeptMenu();
-                                }}
-                              >
-                                {d !== "All Departments" ? (
-                                  <span
-                                    className="dept-badge"
-                                    style={{
-                                      background: DEPT_BADGE[d as Exclude<DeptKey, "All Departments">].bg,
-                                      color: DEPT_BADGE[d as Exclude<DeptKey, "All Departments">].color,
-                                    }}
-                                  >
-                                    {DEPT_BADGE[d as Exclude<DeptKey, "All Departments">].label}
-                                  </span>
-                                ) : (
-                                  <Building2 size={14} style={{ color: "#047857", flexShrink: 0 }} />
-                                )}
-                                <span style={{ flex: 1 }}>{d}</span>
-                                {isSelected && <Check size={14} style={{ color: "#047857", flexShrink: 0 }} />}
-                              </button>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
+                    <button
+                      type="button"
+                      className="dash-export-btn-sec"
+                      onClick={() => void handleExportDashboardTabular("xlsx")}
+                      title="Export current dashboard view in official MFMC Excel (.xlsx) format"
+                    >
+                      <FileSpreadsheet size={14} />
+                      <span>Export Excel</span>
+                    </button>
 
-                  <button
-                    type="button"
-                    className="dash-pdf-btn"
-                    onClick={downloadReport}
-                    disabled={isExporting}
-                  >
-                    <Download size={14} />
-                    <span>{isExporting ? "Preparing PDF..." : "Download PDF Report"}</span>
-                  </button>
+                    <button
+                      type="button"
+                      className="dash-pdf-btn"
+                      onClick={downloadReport}
+                      disabled={isExporting}
+                    >
+                      <Download size={14} />
+                      <span>{isExporting ? "Preparing PDF..." : "Download PDF Report"}</span>
+                    </button>
+                  </div>
                 </div>
               </header>
 
@@ -2128,6 +2455,12 @@ export default function Dashboard() {
                 <div style={{ marginBottom: "12px", color: "#a32d2d", fontSize: "13px" }}>{gradeCountsError}</div>
               )}
 
+              <AcademicArchiveBanner
+                ctx={yearCtx}
+                isSuperAdmin
+                readOnlyHint="Historical dashboard analytics and drill-downs show archived records from this academic year."
+              />
+
               <div key={selectedDept} className="dash-view-transition">
                 {isFiltered ? (
                   <DepartmentView
@@ -2135,6 +2468,8 @@ export default function Dashboard() {
                     gradeCounts={gradeCounts}
                     loadingGradeCounts={loadingGradeCounts}
                     violationRows={violationRows}
+                    selectedSchoolYear={yearCtx.selectedSchoolYear}
+                    onBackToAll={() => setSelectedDept("All Departments")}
                     onDrillDown={handleOpenDrillDown}
                     onOpenLocalDrillDown={handleOpenLocalDrillDown}
                   />
@@ -2143,7 +2478,8 @@ export default function Dashboard() {
                     rawData={rawData}
                     dashboardMetrics={dashboardMetrics}
                     totalViolations={totalViolations}
-                    violationTrend={violationTrend}
+                    resolvedCount={resolvedViolationsCount}
+                    violationTrend={dashboardMetrics.trend.length ? dashboardMetrics.trend : violationTrend}
                     violationRows={violationRows}
                     setSelectedDept={setSelectedDept}
                     onDrillDown={handleOpenDrillDown}

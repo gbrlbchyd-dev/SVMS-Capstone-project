@@ -1,12 +1,19 @@
 import express from "express";
 import cors from "cors";
-import sqlite3 from "sqlite3";
+import {
+  isPlaintextSqliteFile,
+  openAnyValidReadonlySnapshot,
+  openPlaintextReadonlySqlite,
+  openSvmsDatabase,
+} from "./server/lib/encryptedSqlite.js";
 import multer from "multer";
 import crypto from "crypto";
 import zlib from "zlib";
 import fs from "fs";
 import path from "path";
 import os from "os";
+import dgram from "node:dgram";
+import https from "node:https";
 import util from "node:util";
 import QRCode from "qrcode";
 import { createStudentIdHelpers } from "./server/lib/studentIds.js";
@@ -93,8 +100,131 @@ app.use((req, res, next) => {
   next();
 });
 
+let authoritativeUtcOffsetMs = 0;
+let authoritativeUtcSynced = false;
+let lastUtcSyncAtMs = 0;
+let pendingUtcSyncPromise = null;
+
+function probeNtpUtcMs(host, timeoutMs = 850) {
+  return new Promise((resolve, reject) => {
+    const socket = dgram.createSocket("udp4");
+    const packet = Buffer.alloc(48);
+    packet[0] = 0x1b;
+    let settled = false;
+    const finish = (err, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { socket.close(); } catch {}
+      if (err) reject(err);
+      else resolve(val);
+    };
+    const timer = setTimeout(() => finish(new Error("NTP timeout")), timeoutMs);
+    const t0 = Date.now();
+    socket.on("message", (msg) => {
+      const t1 = Date.now();
+      if (!msg || msg.length < 48) {
+        return finish(new Error("Malformed NTP packet"));
+      }
+      const seconds = msg.readUInt32BE(40);
+      const fraction = msg.readUInt32BE(44);
+      const NTP_UNIX_EPOCH_OFFSET = 2208988800;
+      const ntpUnixMs = (seconds - NTP_UNIX_EPOCH_OFFSET) * 1000 + Math.round((fraction * 1000) / 4294967296);
+      const rttHalf = Math.max(0, Math.round((t1 - t0) / 2));
+      const trueNowAtReply = ntpUnixMs + rttHalf;
+      if (!Number.isFinite(trueNowAtReply) || trueNowAtReply < 1_700_000_000_000) {
+        return finish(new Error("Out-of-range NTP reply"));
+      }
+      finish(null, trueNowAtReply - t1);
+    });
+    socket.on("error", (err) => finish(err));
+    socket.send(packet, 0, packet.length, 123, host, (err) => {
+      if (err) finish(err);
+    });
+  });
+}
+
+function probeHttpsDateOffsetMs(urlString, timeoutMs = 1100) {
+  return new Promise((resolve, reject) => {
+    const t0 = Date.now();
+    const req = https.request(urlString, { method: "HEAD", timeout: timeoutMs }, (res) => {
+      const t1 = Date.now();
+      const dateHeader = res.headers?.date;
+      res.resume();
+      const parsedMs = dateHeader ? Date.parse(dateHeader) : NaN;
+      if (!Number.isFinite(parsedMs)) {
+        return reject(new Error("Missing HTTP Date header"));
+      }
+      const rttHalf = Math.max(0, Math.round((t1 - t0) / 2));
+      const estimatedUtcAtT1 = parsedMs + 500 + rttHalf;
+      resolve(estimatedUtcAtT1 - t1);
+    });
+    req.on("timeout", () => req.destroy(new Error("HTTP Date timeout")));
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+async function refreshAuthoritativeUtcOffset(force = false) {
+  const now = Date.now();
+  if (!force && authoritativeUtcSynced && now - lastUtcSyncAtMs < 15 * 60 * 1000) {
+    return authoritativeUtcOffsetMs;
+  }
+  if (pendingUtcSyncPromise) return pendingUtcSyncPromise;
+  pendingUtcSyncPromise = (async () => {
+    try {
+      let offset = null;
+      for (const host of ["time.google.com", "pool.ntp.org"]) {
+        try {
+          offset = await probeNtpUtcMs(host, 850);
+          break;
+        } catch {}
+      }
+      if (offset === null) {
+        for (const url of ["https://www.google.com/generate_204", "https://1.1.1.1/"]) {
+          try {
+            offset = await probeHttpsDateOffsetMs(url, 1000);
+            break;
+          } catch {}
+        }
+      }
+      if (typeof offset === "number" && Number.isFinite(offset) && Math.abs(offset) < 24 * 60 * 60 * 1000) {
+        authoritativeUtcOffsetMs = offset;
+        authoritativeUtcSynced = true;
+      }
+    } finally {
+      lastUtcSyncAtMs = Date.now();
+      pendingUtcSyncPromise = null;
+    }
+    return authoritativeUtcOffsetMs;
+  })();
+  return pendingUtcSyncPromise;
+}
+
+const getAuthoritativeNowMs = () => Date.now() + authoritativeUtcOffsetMs;
+
+void refreshAuthoritativeUtcOffset(true);
+
 app.get("/api/health", (_req, res) => {
-  res.json({ status: "ok", app: "SVMS", timestamp: new Date().toISOString() });
+  res.json({
+    status: "ok",
+    app: "SVMS",
+    timestamp: new Date(getAuthoritativeNowMs()).toISOString(),
+    serverTimeMs: getAuthoritativeNowMs(),
+    utcSynced: authoritativeUtcSynced,
+  });
+});
+
+app.get("/api/auth/time-sync", async (_req, res) => {
+  await Promise.race([
+    refreshAuthoritativeUtcOffset(true),
+    new Promise((r) => setTimeout(r, 950)),
+  ]);
+  res.json({
+    serverTimeMs: getAuthoritativeNowMs(),
+    utcSynced: authoritativeUtcSynced,
+    driftMs: Math.round(authoritativeUtcOffsetMs),
+  });
 });
 const EVIDENCE_MIME_TYPES = {
   ".jpg": "image/jpeg",
@@ -251,28 +381,192 @@ const base32Decode = (secret) => {
 // TOTP AES-256-GCM ENCRYPTION AT-REST & ANTI-REPLAY STEP CONSUMPTION
 // ============================================================================
 
-const TOTP_AT_REST_KEY = (() => {
-  const secretSeed =
-    process.env.SVMS_TOTP_MASTER_KEY ||
-    `SVMS-MFMC-TOTP-VAULT-KEY::${os.hostname()}::${os.platform()}::${os.arch()}`;
+const deriveTotpVaultKey = (secretSeed, saltInput) => {
   const salt = crypto
     .createHash("sha256")
-    .update(`SVMS-TOTP-SALT::${__dirname}`)
+    .update(saltInput)
     .digest()
     .subarray(0, 16);
   return crypto.scryptSync(secretSeed, salt, 32);
+};
+
+const TOTP_SEED_DEFAULT = `SVMS-MFMC-TOTP-VAULT-KEY::${os.hostname()}::${os.platform()}::${os.arch()}`;
+const TOTP_AT_REST_SECRET_SEED =
+  process.env.SVMS_TOTP_MASTER_KEY || process.env.SVMS_MASTER_VAULT_KEY || TOTP_SEED_DEFAULT;
+
+// Location-independent primary key so packaged/relocated SVMS Desktop builds and dev DBs share the same vault key.
+const TOTP_AT_REST_KEY = deriveTotpVaultKey(TOTP_AT_REST_SECRET_SEED, "SVMS-TOTP-SALT::MFMC-GLOBAL-V1");
+
+// ============================================================================
+// AT-REST AES-256-GCM DATA VAULT (SENSITIVE NARRATIVES + EVIDENCE/PHOTO FILES)
+// ============================================================================
+
+const DATA_VAULT_PREFIX = "svms:enc:v1:";
+const FILE_VAULT_MAGIC = Buffer.from("SVMSFILE1", "ascii"); // 9 bytes
+const DATA_VAULT_PRIMARY_SEED =
+  process.env.SVMS_MASTER_VAULT_KEY || process.env.SVMS_TOTP_MASTER_KEY || TOTP_SEED_DEFAULT;
+const DATA_VAULT_PRIMARY_KEY = deriveTotpVaultKey(
+  DATA_VAULT_PRIMARY_SEED,
+  "SVMS-DATA-VAULT-SALT::MFMC-V1",
+);
+const DATA_VAULT_FALLBACK_KEYS = Array.from(
+  new Set([DATA_VAULT_PRIMARY_SEED, TOTP_SEED_DEFAULT].filter(Boolean)),
+).map((seed) => deriveTotpVaultKey(seed, "SVMS-DATA-VAULT-SALT::MFMC-V1"));
+
+const encryptVaultText = (rawValue) => {
+  if (rawValue === null || rawValue === undefined) return rawValue;
+  const text = String(rawValue);
+  if (!text.trim()) return text;
+  if (text.startsWith(DATA_VAULT_PREFIX)) return text;
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", DATA_VAULT_PRIMARY_KEY, iv);
+  const encrypted = Buffer.concat([cipher.update(text, "utf8"), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return `${DATA_VAULT_PREFIX}${iv.toString("hex")}:${authTag.toString("hex")}:${encrypted.toString("hex")}`;
+};
+
+const decryptVaultText = (storedValue) => {
+  if (storedValue === null || storedValue === undefined) return storedValue;
+  const raw = String(storedValue);
+  if (!raw.startsWith(DATA_VAULT_PREFIX)) return raw;
+  const parts = raw.slice(DATA_VAULT_PREFIX.length).split(":");
+  if (parts.length !== 3) return raw;
+  const iv = Buffer.from(parts[0], "hex");
+  const authTag = Buffer.from(parts[1], "hex");
+  const ciphertext = Buffer.from(parts[2], "hex");
+  for (const key of DATA_VAULT_FALLBACK_KEYS) {
+    try {
+      const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+      decipher.setAuthTag(authTag);
+      return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+    } catch (_) {
+      // Try next fallback key
+    }
+  }
+  return raw;
+};
+
+const encryptVaultFileBuffer = (plainBuffer) => {
+  if (!Buffer.isBuffer(plainBuffer) || plainBuffer.length === 0) return plainBuffer;
+  if (
+    plainBuffer.length >= FILE_VAULT_MAGIC.length &&
+    plainBuffer.subarray(0, FILE_VAULT_MAGIC.length).equals(FILE_VAULT_MAGIC)
+  ) {
+    return plainBuffer;
+  }
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", DATA_VAULT_PRIMARY_KEY, iv);
+  const ciphertext = Buffer.concat([cipher.update(plainBuffer), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return Buffer.concat([FILE_VAULT_MAGIC, iv, authTag, ciphertext]);
+};
+
+const decryptVaultFileBuffer = (storedBuffer) => {
+  if (!Buffer.isBuffer(storedBuffer) || storedBuffer.length < FILE_VAULT_MAGIC.length + 28) {
+    return storedBuffer;
+  }
+  if (!storedBuffer.subarray(0, FILE_VAULT_MAGIC.length).equals(FILE_VAULT_MAGIC)) {
+    return storedBuffer;
+  }
+  const ivStart = FILE_VAULT_MAGIC.length;
+  const tagStart = ivStart + 12;
+  const dataStart = tagStart + 16;
+  const iv = storedBuffer.subarray(ivStart, tagStart);
+  const authTag = storedBuffer.subarray(tagStart, dataStart);
+  const ciphertext = storedBuffer.subarray(dataStart);
+  for (const key of DATA_VAULT_FALLBACK_KEYS) {
+    try {
+      const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+      decipher.setAuthTag(authTag);
+      return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    } catch (_) {
+      // Try next fallback key
+    }
+  }
+  return storedBuffer;
+};
+
+const ENCRYPTED_INVESTIGATION_FIELDS = new Set([
+  "summary_respondent",
+  "summary_complainant",
+  "summary_evidence_witness",
+  "case_note",
+  "appeal_notes",
+]);
+
+const decryptInvestigationRecord = (inv) => {
+  if (!inv || typeof inv !== "object") return inv;
+  return {
+    ...inv,
+    summary_respondent: decryptVaultText(inv.summary_respondent),
+    summary_complainant: decryptVaultText(inv.summary_complainant),
+    summary_evidence_witness: decryptVaultText(inv.summary_evidence_witness),
+    case_note: decryptVaultText(inv.case_note),
+    appeal_notes: decryptVaultText(inv.appeal_notes),
+  };
+};
+
+// Legacy __dirname-salted and default-seed fallback keys so older DB rows can still be decrypted and auto-migrated transparently.
+const LEGACY_TOTP_AT_REST_KEYS = (() => {
+  const keys = [];
+  if (TOTP_AT_REST_SECRET_SEED !== TOTP_SEED_DEFAULT) {
+    keys.push(deriveTotpVaultKey(TOTP_SEED_DEFAULT, "SVMS-TOTP-SALT::MFMC-GLOBAL-V1"));
+  }
+  const candidateDirs = new Set();
+  for (const dir of [
+    __dirname,
+    process.cwd(),
+    path.resolve(__dirname, ".."),
+    path.resolve(__dirname, "..", ".."),
+    process.env.SVMS_TOTP_LEGACY_DIR,
+  ]) {
+    if (!dir) continue;
+    candidateDirs.add(dir);
+    candidateDirs.add(dir.replace(/^[a-z]:/, (c) => c.toUpperCase()));
+    candidateDirs.add(dir.replace(/^[A-Z]:/, (c) => c.toLowerCase()));
+  }
+  for (const seed of new Set([TOTP_AT_REST_SECRET_SEED, TOTP_SEED_DEFAULT])) {
+    for (const dir of candidateDirs) {
+      keys.push(deriveTotpVaultKey(seed, `SVMS-TOTP-SALT::${dir}`));
+    }
+  }
+  return keys;
 })();
 
 const encryptTotpSecret = (plainOrEncrypted) => {
   const raw = String(plainOrEncrypted || "").trim();
   if (!raw) return "";
-  if (raw.startsWith("enc:v1:")) return raw;
-  const normalizedPlain = raw.toUpperCase().replace(/\s+/g, "");
+  if (raw.startsWith("enc:v1:") && isEncryptedWithCurrentKey(raw)) return raw;
+  const plain = raw.startsWith("enc:v1:") ? decryptTotpSecret(raw) : raw;
+  const normalizedPlain = plain.toUpperCase().replace(/\s+/g, "");
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv("aes-256-gcm", TOTP_AT_REST_KEY, iv);
   const encrypted = Buffer.concat([cipher.update(normalizedPlain, "utf8"), cipher.final()]);
   const authTag = cipher.getAuthTag();
   return `enc:v1:${iv.toString("hex")}:${authTag.toString("hex")}:${encrypted.toString("hex")}`;
+};
+
+const decryptTotpWithKey = (parts, key) => {
+  const iv = Buffer.from(parts[2], "hex");
+  const authTag = Buffer.from(parts[3], "hex");
+  const ciphertext = Buffer.from(parts[4], "hex");
+  const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+  decipher.setAuthTag(authTag);
+  const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  return decrypted.toString("utf8").trim().toUpperCase();
+};
+
+const isEncryptedWithCurrentKey = (storedValue) => {
+  const raw = String(storedValue || "").trim();
+  if (!raw.startsWith("enc:v1:")) return false;
+  const parts = raw.split(":");
+  if (parts.length !== 5) return false;
+  try {
+    decryptTotpWithKey(parts, TOTP_AT_REST_KEY);
+    return true;
+  } catch {
+    return false;
+  }
 };
 
 const decryptTotpSecret = (storedValue) => {
@@ -285,16 +579,18 @@ const decryptTotpSecret = (storedValue) => {
   if (parts.length !== 5) {
     throw new Error("Malformed encrypted TOTP secret.");
   }
-  const iv = Buffer.from(parts[2], "hex");
-  const authTag = Buffer.from(parts[3], "hex");
-  const ciphertext = Buffer.from(parts[4], "hex");
-  const decipher = crypto.createDecipheriv("aes-256-gcm", TOTP_AT_REST_KEY, iv);
-  decipher.setAuthTag(authTag);
-  const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-  return decrypted.toString("utf8").trim().toUpperCase();
+  let lastError = null;
+  for (const key of [TOTP_AT_REST_KEY, ...LEGACY_TOTP_AT_REST_KEYS]) {
+    try {
+      return decryptTotpWithKey(parts, key);
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError || new Error("Unable to decrypt TOTP secret.");
 };
 
-const matchTotpStep = (secretOrEncrypted, code, now = Date.now()) => {
+const matchTotpStep = (secretOrEncrypted, code, now = getAuthoritativeNowMs()) => {
   const trimmedCode = String(code || "").trim();
   if (!/^\d{6}$/.test(trimmedCode)) return null;
   let plainSecret = "";
@@ -334,7 +630,7 @@ const matchTotpStep = (secretOrEncrypted, code, now = Date.now()) => {
   return null;
 };
 
-const verifyTotp = (secret, code, now = Date.now()) => {
+const verifyTotp = (secret, code, now = getAuthoritativeNowMs()) => {
   return matchTotpStep(secret, code, now) !== null;
 };
 
@@ -385,8 +681,11 @@ const isValidSqliteFile = () => {
     return false;
   }
 
-  const header = fs.readFileSync(DB_PATH).subarray(0, 16);
-  return header.toString("utf8") === "SQLite format 3\0";
+  const stat = fs.statSync(DB_PATH);
+  if (stat.size === 0) {
+    return false;
+  }
+  return isPlaintextSqliteFile(DB_PATH) || stat.size >= 4096;
 };
 
 const hashPassword = (password, salt = crypto.randomBytes(16).toString("hex")) =>
@@ -419,6 +718,181 @@ const verifyPassword = async (password, storedPassword) => {
 
 const hashRecoveryCode = (code) =>
   crypto.createHash("sha256").update(String(code).trim().toUpperCase()).digest("hex");
+
+const CONTACT_NUMBER_MAX_DIGITS = 11;
+
+function normalizeContactNumberInput(rawValue) {
+  if (rawValue === undefined) {
+    return { provided: false, valid: true, value: null };
+  }
+  if (rawValue === null) {
+    return { provided: true, valid: true, value: "" };
+  }
+  const trimmed = String(rawValue).trim();
+  if (!trimmed) {
+    return { provided: true, valid: true, value: "" };
+  }
+  const digits = trimmed.replace(/\D/g, "");
+  if (/[^\d+\-\s()]/.test(trimmed) || !digits || digits.length > CONTACT_NUMBER_MAX_DIGITS) {
+    return { provided: true, valid: false, value: digits };
+  }
+  return { provided: true, valid: true, value: digits };
+}
+
+const MAX_CONSECUTIVE_LOGIN_FAILURES = 5;
+const LOGIN_LOCKOUT_MS = Math.max(5000, Number(process.env.SVMS_LOGIN_LOCKOUT_MS || 15 * 60 * 1000));
+
+const buildLoginRateKeys = (req, { identifier = "", accountType = "", accountId = null, scope = "login" } = {}) => {
+  const ip = req.ip || req.socket?.remoteAddress || "unknown";
+  const keys = new Set();
+  const normalizedId = String(identifier || "").trim().toLowerCase();
+  if (normalizedId) keys.add(`${scope}:${ip}:id:${normalizedId}`);
+  if (accountType && accountId) keys.add(`${scope}:${ip}:acct:${accountType}:${accountId}`);
+  if (keys.size === 0) keys.add(`${scope}:${ip}:anon`);
+  return Array.from(keys);
+};
+
+const formatLockoutDuration = (seconds) => {
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  if (mins > 0 && secs > 0) return `${mins}m ${secs}s`;
+  if (mins > 0) return `${mins} minute${mins === 1 ? "" : "s"}`;
+  return `${secs} second${secs === 1 ? "" : "s"}`;
+};
+
+const getLoginRateStatus = async (keys) => {
+  const now = Date.now();
+  if (!keys.length) {
+    return {
+      locked: false,
+      failedAttempts: 0,
+      maxAttempts: MAX_CONSECUTIVE_LOGIN_FAILURES,
+      attemptsRemaining: MAX_CONSECUTIVE_LOGIN_FAILURES,
+      retryAfterSeconds: 0,
+      lockedUntil: 0,
+    };
+  }
+  const placeholders = keys.map(() => "?").join(", ");
+  const rows = await allAsync(
+    `SELECT rate_key, consecutive_failures, locked_until FROM login_rate_limits WHERE rate_key IN (${placeholders})`,
+    keys,
+  );
+  let activeLockedUntil = 0;
+  let activeFailures = 0;
+  const expiredKeys = [];
+  for (const row of rows) {
+    const lockedUntil = Number(row.locked_until || 0);
+    if (lockedUntil > now) {
+      activeLockedUntil = Math.max(activeLockedUntil, lockedUntil);
+      activeFailures = Math.max(activeFailures, Number(row.consecutive_failures || 0));
+    } else if (lockedUntil > 0) {
+      expiredKeys.push(row.rate_key);
+    } else {
+      activeFailures = Math.max(activeFailures, Number(row.consecutive_failures || 0));
+    }
+  }
+  if (expiredKeys.length > 0) {
+    const expPlaceholders = expiredKeys.map(() => "?").join(", ");
+    await runAsync(`DELETE FROM login_rate_limits WHERE rate_key IN (${expPlaceholders})`, expiredKeys);
+  }
+  const locked = activeLockedUntil > now;
+  const failedAttempts = locked ? Math.max(MAX_CONSECUTIVE_LOGIN_FAILURES, activeFailures) : activeFailures;
+  const retryAfterSeconds = locked ? Math.max(1, Math.ceil((activeLockedUntil - now) / 1000)) : 0;
+  return {
+    locked,
+    failedAttempts,
+    maxAttempts: MAX_CONSECUTIVE_LOGIN_FAILURES,
+    attemptsRemaining: locked ? 0 : Math.max(0, MAX_CONSECUTIVE_LOGIN_FAILURES - failedAttempts),
+    retryAfterSeconds,
+    lockedUntil: locked ? activeLockedUntil : 0,
+  };
+};
+
+const ensureLoginRateAllowed = async (res, keys) => {
+  const status = await getLoginRateStatus(keys);
+  if (status.locked) {
+    res.setHeader("Retry-After", String(status.retryAfterSeconds));
+    res.status(429).json({
+      error: `Too many consecutive failed login attempts (${MAX_CONSECUTIVE_LOGIN_FAILURES}/${MAX_CONSECUTIVE_LOGIN_FAILURES}). Please wait ${formatLockoutDuration(status.retryAfterSeconds)} before trying again.`,
+      locked: true,
+      failedAttempts: status.failedAttempts,
+      maxAttempts: MAX_CONSECUTIVE_LOGIN_FAILURES,
+      attemptsRemaining: 0,
+      retryAfterSeconds: status.retryAfterSeconds,
+      lockedUntil: status.lockedUntil,
+    });
+    return false;
+  }
+  return true;
+};
+
+const recordLoginFailure = async (keys) => {
+  const now = Date.now();
+  if (!keys.length) {
+    return { locked: false, failures: 1, attemptsRemaining: MAX_CONSECUTIVE_LOGIN_FAILURES - 1, retryAfterSeconds: 0, lockedUntil: 0 };
+  }
+  const placeholders = keys.map(() => "?").join(", ");
+  const rows = await allAsync(
+    `SELECT rate_key, consecutive_failures, locked_until FROM login_rate_limits WHERE rate_key IN (${placeholders})`,
+    keys,
+  );
+  let currentMaxFailures = 0;
+  for (const row of rows) {
+    const lockedUntil = Number(row.locked_until || 0);
+    if (lockedUntil > 0 && lockedUntil <= now) continue;
+    currentMaxFailures = Math.max(currentMaxFailures, Number(row.consecutive_failures || 0));
+  }
+  const nextFailures = currentMaxFailures + 1;
+  const locked = nextFailures >= MAX_CONSECUTIVE_LOGIN_FAILURES;
+  const lockedUntil = locked ? now + LOGIN_LOCKOUT_MS : 0;
+  for (const key of keys) {
+    await runAsync(
+      `INSERT INTO login_rate_limits (rate_key, consecutive_failures, locked_until, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(rate_key) DO UPDATE SET
+         consecutive_failures = excluded.consecutive_failures,
+         locked_until = excluded.locked_until,
+         updated_at = excluded.updated_at`,
+      [key, nextFailures, lockedUntil, now],
+    );
+  }
+  return {
+    locked,
+    failures: nextFailures,
+    attemptsRemaining: Math.max(0, MAX_CONSECUTIVE_LOGIN_FAILURES - nextFailures),
+    retryAfterSeconds: locked ? Math.ceil(LOGIN_LOCKOUT_MS / 1000) : 0,
+    lockedUntil,
+  };
+};
+
+const clearLoginFailures = async (keys) => {
+  if (!keys.length) return;
+  const placeholders = keys.map(() => "?").join(", ");
+  await runAsync(`DELETE FROM login_rate_limits WHERE rate_key IN (${placeholders})`, keys);
+};
+
+const sendLoginFailureResponse = async (res, keys, baseMessage) => {
+  const outcome = await recordLoginFailure(keys);
+  if (outcome.locked) {
+    res.setHeader("Retry-After", String(outcome.retryAfterSeconds));
+    return res.status(429).json({
+      error: `Maximum ${MAX_CONSECUTIVE_LOGIN_FAILURES} consecutive failed attempts reached. Login temporarily locked for ${formatLockoutDuration(outcome.retryAfterSeconds)}.`,
+      locked: true,
+      failedAttempts: outcome.failures,
+      maxAttempts: MAX_CONSECUTIVE_LOGIN_FAILURES,
+      attemptsRemaining: 0,
+      retryAfterSeconds: outcome.retryAfterSeconds,
+      lockedUntil: outcome.lockedUntil,
+    });
+  }
+  return res.status(401).json({
+    error: `${baseMessage} Wrong attempt ${outcome.failures} of ${MAX_CONSECUTIVE_LOGIN_FAILURES} (${outcome.attemptsRemaining} remaining before temporary lockout).`,
+    locked: false,
+    failedAttempts: outcome.failures,
+    maxAttempts: MAX_CONSECUTIVE_LOGIN_FAILURES,
+    attemptsRemaining: outcome.attemptsRemaining,
+  });
+};
 
 const authenticationAttempts = new Map();
 const allowAuthenticationAttempt = (req, res, identity) => {
@@ -453,8 +927,72 @@ const isBootstrapRequestAllowed = (req) => {
   return isLoopback || hasConfiguredSecret;
 };
 
-const createRecoveryCodes = () =>
-  Array.from({ length: 5 }, () => base32Encode(crypto.randomBytes(13)).slice(0, 20).match(/.{4}/g).join("-"));
+const DEFAULT_RECOVERY_KEY_COUNT = 5;
+const DEFAULT_RECOVERY_KEY_LENGTH = 20;
+const MIN_RECOVERY_KEY_LENGTH = 8;
+const MAX_RECOVERY_KEY_LENGTH = 32;
+const RECOVERY_KEY_PRESET_LENGTHS = [12, 16, 20, 24, 32];
+
+const normalizeRecoveryKeyLength = (rawValue, fallback = DEFAULT_RECOVERY_KEY_LENGTH) => {
+  if (rawValue === undefined || rawValue === null || String(rawValue).trim() === "") {
+    return { provided: false, valid: true, value: fallback };
+  }
+  const parsed = Number(rawValue);
+  if (!Number.isInteger(parsed) || parsed < MIN_RECOVERY_KEY_LENGTH || parsed > MAX_RECOVERY_KEY_LENGTH) {
+    return { provided: true, valid: false, value: fallback };
+  }
+  return { provided: true, valid: true, value: parsed };
+};
+
+const recoverySettingKeyForRole = (accountType) =>
+  accountType === "sub_admin"
+    ? "recovery_key_length_sub_admin"
+    : "recovery_key_length_super_admin";
+
+const getRecoveryKeyLengthForRole = async (accountType) => {
+  const row = await getAsync(
+    "SELECT setting_value FROM app_settings WHERE setting_key = ? LIMIT 1",
+    [recoverySettingKeyForRole(accountType)],
+  );
+  const parsed = normalizeRecoveryKeyLength(row?.setting_value, DEFAULT_RECOVERY_KEY_LENGTH);
+  return parsed.valid ? parsed.value : DEFAULT_RECOVERY_KEY_LENGTH;
+};
+
+const saveRecoveryKeyLengthForRole = async (accountType, keyLength) => {
+  await runAsync(
+    `INSERT INTO app_settings (setting_key, setting_value, updated_at)
+     VALUES (?, ?, CURRENT_TIMESTAMP)
+     ON CONFLICT(setting_key) DO UPDATE SET
+       setting_value = excluded.setting_value,
+       updated_at = CURRENT_TIMESTAMP`,
+    [recoverySettingKeyForRole(accountType), String(keyLength)],
+  );
+};
+
+const getReplacementRecoveryLength = async (accountType, retiredCode) => {
+  const cleanedLen = String(retiredCode || "").replace(/[^A-Z0-9]/gi, "").length;
+  if (cleanedLen >= MIN_RECOVERY_KEY_LENGTH && cleanedLen <= MAX_RECOVERY_KEY_LENGTH) {
+    return cleanedLen;
+  }
+  return getRecoveryKeyLengthForRole(accountType);
+};
+
+const createRecoveryCodes = (options = {}) => {
+  const {
+    count = DEFAULT_RECOVERY_KEY_COUNT,
+    keyLength = DEFAULT_RECOVERY_KEY_LENGTH,
+  } = typeof options === "number" ? { keyLength: options } : (options || {});
+  const safeCount = Math.max(1, Math.min(10, Number.isInteger(count) ? count : DEFAULT_RECOVERY_KEY_COUNT));
+  const safeLength = Math.max(
+    MIN_RECOVERY_KEY_LENGTH,
+    Math.min(MAX_RECOVERY_KEY_LENGTH, Number.isInteger(keyLength) ? keyLength : DEFAULT_RECOVERY_KEY_LENGTH),
+  );
+  const byteCount = Math.max(8, Math.ceil((safeLength * 5) / 8) + 4);
+  return Array.from({ length: safeCount }, () => {
+    const raw = base32Encode(crypto.randomBytes(byteCount)).slice(0, safeLength);
+    return (raw.match(/.{1,4}/g) || [raw]).join("-");
+  });
+};
 
 const makeTotpSetup = (username) => {
   const secret = base32Encode(crypto.randomBytes(20));
@@ -463,6 +1001,8 @@ const makeTotpSetup = (username) => {
   return {
     secret,
     otpauthUrl: `otpauth://totp/${label}?secret=${secret}&issuer=${issuer}&algorithm=SHA1&digits=6&period=30`,
+    serverTimeMs: getAuthoritativeNowMs(),
+    utcSynced: authoritativeUtcSynced,
   };
 };
 
@@ -486,10 +1026,16 @@ const createAuthenticatedSession = async (res, accountType, account, recoveryAck
   });
 };
 
-const createEnrollmentChallenge = async (accountType, accountId, secret, purpose = "enrollment") => {
+const createEnrollmentChallenge = async (
+  accountType,
+  accountId,
+  secret,
+  purpose = "enrollment",
+  ttlMs = 10 * 60 * 1000,
+) => {
   const challengeToken = crypto.randomBytes(32).toString("base64url");
   const challengeHash = crypto.createHash("sha256").update(challengeToken).digest("hex");
-  const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  const expiresAt = new Date(Date.now() + ttlMs).toISOString();
   await runAsync(
     `INSERT INTO auth_challenges (challenge_hash, account_type, account_id, secret, purpose, expires_at)
      VALUES (?, ?, ?, ?, ?, ?)`,
@@ -521,9 +1067,9 @@ if (fs.existsSync(DB_PATH) && !isValidSqliteFile()) {
   fs.writeFileSync(DB_PATH, "");
 }
 
-const db = new sqlite3.Database(DB_PATH, (err) => {
+const db = openSvmsDatabase(DB_PATH, (err) => {
   if (err) {
-    console.error("Failed to open SQLite DB", err);
+    console.error("Failed to open encrypted SQLite DB", err);
     process.exit(1);
   }
 });
@@ -713,12 +1259,16 @@ const formatCaseReferenceNo = (complaintId, violationType, details = "") => {
 const normalizeComplaintRecord = (complaint) => {
   if (!complaint) return complaint;
 
+  const decryptedDetails = decryptVaultText(complaint.complaint_details);
+  const decryptedRemarks = decryptVaultText(complaint.additional_remarks);
   return {
     ...complaint,
+    complaint_details: decryptedDetails,
+    additional_remarks: decryptedRemarks,
     case_reference_no: formatCaseReferenceNo(
       complaint.complaint_id,
       complaint.violation_type || complaint.complaint_category,
-      complaint.complaint_details,
+      decryptedDetails,
     ),
     victims: parseJsonArray(complaint.victims),
     respondents: parseJsonArray(complaint.respondents),
@@ -797,9 +1347,7 @@ CREATE TABLE IF NOT EXISTS activity_logs (
   archived_at TEXT,
   prev_hash TEXT DEFAULT 'GENESIS',
   entry_hash TEXT,
-  CHECK (admin_id IS NULL OR sub_admin_id IS NULL),
-  FOREIGN KEY (admin_id) REFERENCES admin(id),
-  FOREIGN KEY (sub_admin_id) REFERENCES sub_admin(id)
+  CHECK (admin_id IS NULL OR sub_admin_id IS NULL)
 );
 `;
 
@@ -808,13 +1356,14 @@ CREATE TABLE IF NOT EXISTS academic_settings (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   department TEXT NOT NULL,
   school_year TEXT NOT NULL,
-  period_type TEXT NOT NULL CHECK (period_type IN ('Quarter', 'Semester')),
+  period_type TEXT NOT NULL CHECK (period_type IN ('Trimester', 'Quarter', 'Semester')),
   period_number INTEGER NOT NULL,
   "begin" TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   "ends" TEXT,
   is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
   CHECK (
-    (period_type = 'Quarter' AND period_number BETWEEN 1 AND 4)
+    (period_type = 'Trimester' AND period_number BETWEEN 1 AND 3)
+    OR (period_type = 'Quarter' AND period_number BETWEEN 1 AND 4)
     OR (period_type = 'Semester' AND period_number BETWEEN 1 AND 2)
   )
 );
@@ -917,7 +1466,12 @@ const migrateAcademicSettingsTable = async () => {
     "ends",
     "is_active",
   ];
+  const tableSchemaRow = await getAsync(
+    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'academic_settings'",
+  );
+  const schemaSupportsTrimester = String(tableSchemaRow?.sql || "").includes("'Trimester'");
   const needsRebuild =
+    !schemaSupportsTrimester ||
     columnNames.includes("setting_key") ||
     columnNames.includes("created_at") ||
     columnNames.includes("updated_at") ||
@@ -925,17 +1479,29 @@ const migrateAcademicSettingsTable = async () => {
 
   const validRows = currentRows.flatMap((row) => {
     if (!row.department || !row.school_year || !row.period_type || row.period_number == null) return [];
-    const periodType = row.period_type.toString().trim();
-    const periodNumber = Number(row.period_number);
+    let periodType = row.period_type.toString().trim();
+    let periodNumber = Number(row.period_number);
+    const department = row.department.toString().trim();
     if (
       !/^\d{4}-\d{4}$/.test(row.school_year) ||
-      !["Quarter", "Semester"].includes(periodType) ||
+      !["Trimester", "Quarter", "Semester"].includes(periodType) ||
       !Number.isInteger(periodNumber) ||
+      (periodType === "Trimester" && (periodNumber < 1 || periodNumber > 3)) ||
       (periodType === "Quarter" && (periodNumber < 1 || periodNumber > 4)) ||
       (periodType === "Semester" && (periodNumber < 1 || periodNumber > 2))
     ) return [];
+    // Align DepEd basic education (Elementary, JHS, SHS) to Three-Term Trimester from SY 2026-2027 onward
+    const startYearNum = Number(String(row.school_year).slice(0, 4));
+    if (
+      startYearNum >= 2026 &&
+      ["Elementary", "Junior High School", "Senior High School"].includes(department) &&
+      periodType !== "Trimester"
+    ) {
+      periodType = "Trimester";
+      periodNumber = Math.min(3, Math.max(1, periodNumber));
+    }
     return [{
-      department: row.department.toString().trim(),
+      department,
       schoolYear: row.school_year,
       periodType,
       periodNumber,
@@ -1011,6 +1577,7 @@ CREATE TABLE IF NOT EXISTS students (
   email TEXT,
   guardian_name TEXT,
   address TEXT,
+  profile_photo TEXT,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 `;
@@ -1050,6 +1617,7 @@ CREATE TABLE IF NOT EXISTS complaints (
   additional_remarks TEXT,
   encoded_by TEXT,
   date_filed TEXT DEFAULT CURRENT_TIMESTAMP,
+  school_year TEXT,
   is_reviewed INTEGER DEFAULT 0,
   reviewed_at TEXT,
   reviewed_by TEXT,
@@ -1138,6 +1706,7 @@ CREATE TABLE IF NOT EXISTS investigations (
   recommended_action TEXT,
   action_matrix TEXT,
   case_note TEXT,
+  school_year TEXT,
   date_filed TEXT DEFAULT CURRENT_TIMESTAMP,
   date_resolved TEXT,
   FOREIGN KEY (student_id)
@@ -1163,6 +1732,7 @@ CREATE TABLE IF NOT EXISTS violations (
   specific_violation TEXT,
   sanction TEXT,
   status TEXT DEFAULT 'Pending',
+  school_year TEXT,
   date_of_incident TEXT,
   date_resolved TEXT,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP,
@@ -1192,8 +1762,25 @@ CREATE TABLE IF NOT EXISTS student_resolutions (
   issued_by_admin_id INTEGER,
   issued_by_name TEXT,
   issued_by_username TEXT,
+  school_year TEXT,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (student_id) REFERENCES students(student_id)
+);
+`;
+
+const createGuidanceCalendarEventsTableSql = `
+CREATE TABLE IF NOT EXISTS guidance_calendar_events (
+  event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  event_type TEXT NOT NULL DEFAULT 'Parent Conference',
+  event_date TEXT NOT NULL,
+  event_time TEXT DEFAULT '',
+  venue TEXT DEFAULT '',
+  department TEXT DEFAULT 'All Departments',
+  notes TEXT DEFAULT '',
+  school_year TEXT,
+  created_by TEXT,
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 `;
 
@@ -1374,6 +1961,30 @@ const archiveExpiredActivityLogs = async (force = false) => {
   );
 };
 
+// Cache static table schemas across requests so hot endpoints avoid repeated PRAGMA table_info scans.
+const ALLOWED_SCHEMA_CACHE_TABLES = new Set([
+  "students",
+  "violations",
+  "complaints",
+  "investigations",
+  "activity_logs",
+  "auth_sessions",
+]);
+const tableColumnCache = new Map();
+const getTableColumnsCached = (tableName) => {
+  if (!ALLOWED_SCHEMA_CACHE_TABLES.has(tableName)) {
+    return Promise.reject(new Error(`Invalid table name for schema lookup: ${tableName}`));
+  }
+  if (!tableColumnCache.has(tableName)) {
+    const lookup = allAsync(`PRAGMA table_info(${tableName})`).catch((err) => {
+      tableColumnCache.delete(tableName);
+      throw err;
+    });
+    tableColumnCache.set(tableName, lookup);
+  }
+  return tableColumnCache.get(tableName);
+};
+
 const initializeDatabase = () =>
   new Promise((resolve, reject) => {
     const initSql = `
@@ -1399,6 +2010,12 @@ const initializeDatabase = () =>
         purpose TEXT NOT NULL,
         expires_at TEXT NOT NULL,
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE TABLE IF NOT EXISTS login_rate_limits (
+        rate_key TEXT PRIMARY KEY,
+        consecutive_failures INTEGER NOT NULL DEFAULT 0,
+        locked_until INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE IF NOT EXISTS recovery_codes (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1547,6 +2164,9 @@ const initializeDatabase = () =>
         }
         if (!studentColumns.some((column) => column.name === "address")) {
           await runAsync("ALTER TABLE students ADD COLUMN address TEXT");
+        }
+        if (!studentColumns.some((column) => column.name === "profile_photo")) {
+          await runAsync("ALTER TABLE students ADD COLUMN profile_photo TEXT");
         }
 
         const subAdminColumns = await allAsync("PRAGMA table_info(sub_admin)");
@@ -1779,7 +2399,6 @@ const initializeDatabase = () =>
           !violationNamesForMigration.includes("violation_type") ||
           !violationNamesForMigration.includes("date_of_incident") ||
           violationNamesForMigration.includes("specific_violation_type") ||
-          violationNamesForMigration.includes("school_year") ||
           violationNamesForMigration.includes("sanction_status")
         );
 
@@ -1799,6 +2418,7 @@ const initializeDatabase = () =>
           };
           const sourceViolationId = sourceColumn(["violation_id", "id"], "NULL");
           const sourceStudentId = sourceColumn(["student_id"], "NULL");
+          const sourceComplaintId = sourceColumn(["complaint_id"], "NULL");
           const sourceStudentNumber = sourceColumn(["student_number", "studentNumber"], "s.student_number");
           const sourceFullName = sourceColumn(["full_name", "studentName"], "''");
           const sourceGender = sourceColumn(["gender"], "NULL");
@@ -1812,20 +2432,22 @@ const initializeDatabase = () =>
             : sourceColumn(["specific_violation", "specific_violation_type"], "''");
           const sourceSanction = sourceColumn(["sanction"], "NULL");
           const sourceStatus = sourceColumn(["status", "sanction_status"], "'Pending'");
+          const sourceSchoolYear = sourceColumn(["school_year"], "NULL");
           const sourceIncidentDate = sourceColumn(["date_of_incident", "dateOfIncident", "date_incident", "createdAt", "created_at"], "CURRENT_TIMESTAMP");
           const sourceDateResolved = sourceColumn(["date_resolved"], "NULL");
           const sourceCreatedAt = sourceColumn(["created_at", "createdAt"], "CURRENT_TIMESTAMP");
 
           await runAsync(`
             INSERT INTO violations (
-              violation_id, student_id, student_number, full_name, gender,
+              violation_id, student_id, complaint_id, student_number, full_name, gender,
               department, year_level, section, contactNo, violation_type,
-              specific_violation, sanction, status,
+              specific_violation, sanction, status, school_year,
               date_of_incident, date_resolved, created_at
             )
             SELECT
               ${sourceViolationId},
               COALESCE(${sourceStudentId}, s.student_id),
+              ${sourceComplaintId},
               COALESCE(${sourceStudentNumber}, s.student_number, ''),
               COALESCE(${sourceFullName}, s.full_name, ''),
               COALESCE(${sourceGender}, s.gender),
@@ -1837,6 +2459,7 @@ const initializeDatabase = () =>
               ${sourceSpecificViolation},
               ${sourceSanction},
               ${sourceStatus},
+              ${sourceSchoolYear},
               ${sourceIncidentDate},
               ${sourceDateResolved},
               ${sourceCreatedAt}
@@ -1898,30 +2521,27 @@ const initializeDatabase = () =>
         await alterSubAdminIfMissing("totp_secret", "TEXT");
         await alterSubAdminIfMissing("last_totp_step", "INTEGER DEFAULT 0");
 
-        // Transparently encrypt any existing plaintext Base32 TOTP secrets at rest with AES-256-GCM
-        const adminsWithPlainSecret = await allAsync(
-          "SELECT id, totp_secret FROM admin WHERE totp_secret IS NOT NULL AND TRIM(totp_secret) != '' AND totp_secret NOT LIKE 'enc:v1:%'",
-        );
-        for (const row of adminsWithPlainSecret) {
-          await runAsync("UPDATE admin SET totp_secret = ? WHERE id = ?", [
-            encryptTotpSecret(row.totp_secret),
-            row.id,
-          ]);
-        }
-
-        const subAdminsWithPlainSecret = await allAsync(
-          "SELECT id, totp_secret FROM sub_admin WHERE totp_secret IS NOT NULL AND TRIM(totp_secret) != '' AND totp_secret NOT LIKE 'enc:v1:%'",
-        );
-        for (const row of subAdminsWithPlainSecret) {
-          await runAsync("UPDATE sub_admin SET totp_secret = ? WHERE id = ?", [
-            encryptTotpSecret(row.totp_secret),
-            row.id,
-          ]);
-        }
+        // Transparently encrypt plaintext secrets or migrate legacy __dirname-keyed TOTP secrets at rest
+        const migrateTotpTable = async (tableName) => {
+          const rows = await allAsync(
+            `SELECT id, totp_secret FROM ${tableName} WHERE totp_secret IS NOT NULL AND TRIM(totp_secret) != ''`,
+          );
+          for (const row of rows) {
+            if (isEncryptedWithCurrentKey(row.totp_secret)) continue;
+            try {
+              const reEncrypted = encryptTotpSecret(row.totp_secret);
+              await runAsync(`UPDATE ${tableName} SET totp_secret = ? WHERE id = ?`, [reEncrypted, row.id]);
+            } catch (err) {
+              console.warn(`[TOTP] Skipped migrating ${tableName} #${row.id}:`, err instanceof Error ? err.message : err);
+            }
+          }
+        };
+        await migrateTotpTable("admin");
+        await migrateTotpTable("sub_admin");
 
         // Migrate activity_logs for Cryptographic Hash-Chained Tamper-Evident Audit Logging
-        const refreshedActivityColumns = await allAsync("PRAGMA table_info(activity_logs)");
-        const refreshedActivityNames = refreshedActivityColumns.map((col) => col.name);
+        let refreshedActivityColumns = await allAsync("PRAGMA table_info(activity_logs)");
+        let refreshedActivityNames = refreshedActivityColumns.map((col) => col.name);
         if (!refreshedActivityNames.includes("ip_address")) {
           await runAsync("ALTER TABLE activity_logs ADD COLUMN ip_address TEXT DEFAULT '127.0.0.1'");
         }
@@ -1930,6 +2550,38 @@ const initializeDatabase = () =>
         }
         if (!refreshedActivityNames.includes("entry_hash")) {
           await runAsync("ALTER TABLE activity_logs ADD COLUMN entry_hash TEXT");
+        }
+
+        // Remove legacy FOREIGN KEY constraints on activity_logs(admin_id, sub_admin_id)
+        // so deleting an admin or sub_admin account never fails with SQLITE_CONSTRAINT_FOREIGNKEY
+        // while preserving immutable historical actor IDs and SHA-256 hash-chain continuity.
+        const activityLogsSchemaRow = await getAsync(
+          "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'activity_logs'",
+        );
+        if (/FOREIGN\s+KEY/i.test(String(activityLogsSchemaRow?.sql || ""))) {
+          await runAsync("DROP TRIGGER IF EXISTS prevent_activity_log_update");
+          await runAsync("DROP TRIGGER IF EXISTS prevent_activity_log_delete");
+          await runAsync("PRAGMA foreign_keys = OFF");
+          await runAsync("ALTER TABLE activity_logs RENAME TO activity_logs_fk_migration");
+          await runAsync(createActivityLogsTableSql);
+          await runAsync(`
+            INSERT INTO activity_logs (
+              log_id, admin_id, sub_admin_id, action, affected_record, details,
+              ip_address, created_at, archived_at, prev_hash, entry_hash
+            )
+            SELECT
+              log_id, admin_id, sub_admin_id, action, affected_record, details,
+              COALESCE(ip_address, '127.0.0.1'), created_at, archived_at,
+              COALESCE(prev_hash, 'GENESIS'), entry_hash
+            FROM activity_logs_fk_migration
+            ORDER BY log_id ASC
+          `);
+          await runAsync("DROP TABLE activity_logs_fk_migration");
+          await runAsync("PRAGMA foreign_keys = ON");
+          await runAsync("CREATE INDEX IF NOT EXISTS idx_activity_logs_admin_id ON activity_logs(admin_id)");
+          await runAsync("CREATE INDEX IF NOT EXISTS idx_activity_logs_sub_admin_id ON activity_logs(sub_admin_id)");
+          await runAsync("CREATE INDEX IF NOT EXISTS idx_activity_logs_archived_created ON activity_logs(archived_at, created_at DESC)");
+          tableColumnCache.delete("activity_logs");
         }
 
         // Backfill cryptographic hash chain if any row has a missing entry_hash
@@ -2080,6 +2732,7 @@ const initializeDatabase = () =>
               specific_violation TEXT,
               sanction TEXT,
               status TEXT DEFAULT 'Pending',
+              school_year TEXT,
               date_of_incident TEXT,
               date_resolved TEXT,
               created_at TEXT DEFAULT CURRENT_TIMESTAMP,
@@ -2087,16 +2740,19 @@ const initializeDatabase = () =>
               FOREIGN KEY (complaint_id) REFERENCES complaints(complaint_id)
             )
           `);
+          const nullableHasSchoolYear = await allAsync("PRAGMA table_info(violations)").then((cols) =>
+            cols.some((c) => c.name === "school_year"),
+          );
           await runAsync(`
             INSERT INTO violations_nullable (
               violation_id, student_id, complaint_id, full_name, student_number,
               gender, year_level, section, department, contactNo, violation_type,
-              specific_violation, sanction, status,
+              specific_violation, sanction, status, school_year,
               date_of_incident, date_resolved, created_at
             )
             SELECT violation_id, student_id, complaint_id, full_name, student_number,
               gender, year_level, section, department, contactNo, violation_type,
-              specific_violation, sanction, status,
+              specific_violation, sanction, status, ${nullableHasSchoolYear ? "school_year" : "NULL"},
               date_of_incident, date_resolved, created_at
             FROM violations
           `);
@@ -2105,16 +2761,99 @@ const initializeDatabase = () =>
           await runAsync("PRAGMA foreign_keys = ON");
         }
 
-        // Keep student lookups and violation counts fast as these tables grow.
+        // Add school_year tagging to operational incident tables for multi-year archive isolation.
+        for (const tableName of ["violations", "complaints", "investigations", "student_resolutions"]) {
+          const tableCols = await allAsync(`PRAGMA table_info(${tableName})`);
+          if (tableCols.length > 0 && !tableCols.some((c) => c.name === "school_year")) {
+            await runAsync(`ALTER TABLE ${tableName} ADD COLUMN school_year TEXT`);
+          }
+        }
+        const activeYearSettingRow = await getAsync(
+          "SELECT setting_value FROM app_settings WHERE setting_key = 'active_school_year'",
+        );
+        const initialActiveSchoolYear =
+          String(activeYearSettingRow?.setting_value || "").trim() || "2026-2027";
+        for (const tableName of ["violations", "complaints", "investigations", "student_resolutions"]) {
+          await runAsync(
+            `UPDATE ${tableName}
+             SET school_year = ?
+             WHERE NULLIF(TRIM(COALESCE(school_year, '')), '') IS NULL`,
+            [initialActiveSchoolYear],
+          );
+        }
+
+        // Add enrollment_status and SHS strand to students
+        const studentColsForRollover = await allAsync("PRAGMA table_info(students)");
+        if (studentColsForRollover.length > 0 && !studentColsForRollover.some((c) => c.name === "enrollment_status")) {
+          await runAsync("ALTER TABLE students ADD COLUMN enrollment_status TEXT DEFAULT 'Active'");
+        }
+        if (studentColsForRollover.length > 0 && !studentColsForRollover.some((c) => c.name === "strand")) {
+          await runAsync("ALTER TABLE students ADD COLUMN strand TEXT");
+        }
+        await runAsync(
+          "UPDATE students SET enrollment_status = 'Active' WHERE NULLIF(TRIM(COALESCE(enrollment_status, '')), '') IS NULL",
+        );
+        const shsRowsForStrand = await allAsync(
+          "SELECT student_id, section, strand FROM students WHERE lower(trim(COALESCE(department, ''))) LIKE '%senior%' AND NULLIF(TRIM(COALESCE(strand, '')), '') IS NULL",
+        );
+        for (const r of shsRowsForStrand) {
+          const inferred = normalizeShsStrandValue("", r.section);
+          if (inferred) {
+            await runAsync("UPDATE students SET strand = ? WHERE student_id = ?", [inferred, r.student_id]);
+          }
+        }
+
+        // Add Philippine DepEd/CHED due-process, guardian notice, impartiality & appeal columns to investigations.
+        const invDueProcessColumns = [
+          ["guardian_notified", "INTEGER DEFAULT 0"],
+          ["guardian_notified_date", "TEXT"],
+          ["guardian_name", "TEXT"],
+          ["guardian_contact", "TEXT"],
+          ["written_notice_issued", "INTEGER DEFAULT 0"],
+          ["written_notice_issued_at", "TEXT"],
+          ["hearing_schedule_json", "TEXT"],
+          ["statutory_framework", "TEXT"],
+          ["investigating_officer", "TEXT"],
+          ["approving_authority", "TEXT"],
+          ["appeal_status", "TEXT DEFAULT 'None'"],
+          ["appeal_filed_at", "TEXT"],
+          ["appeal_body", "TEXT"],
+          ["appeal_notes", "TEXT"],
+          ["appeal_decision_date", "TEXT"],
+        ];
+        const existingInvCols = await allAsync("PRAGMA table_info(investigations)");
+        const existingInvColSet = new Set(existingInvCols.map((c) => c.name));
+        for (const [colName, colDef] of invDueProcessColumns) {
+          if (existingInvCols.length > 0 && !existingInvColSet.has(colName)) {
+            await runAsync(`ALTER TABLE investigations ADD COLUMN ${colName} ${colDef}`);
+          }
+        }
+
+        await runAsync(createGuidanceCalendarEventsTableSql);
+        await runAsync(
+          "CREATE INDEX IF NOT EXISTS idx_calendar_events_date_sy ON guidance_calendar_events(event_date, school_year)",
+        );
+
+        // Keep student lookups, session checks, and violation queries fast as tables grow.
+        await runAsync("CREATE INDEX IF NOT EXISTS idx_students_enrollment_status ON students(enrollment_status)");
         await runAsync("CREATE INDEX IF NOT EXISTS idx_violations_student_id ON violations(student_id)");
         await runAsync("CREATE INDEX IF NOT EXISTS idx_violations_student_number ON violations(student_number)");
+        await runAsync("CREATE INDEX IF NOT EXISTS idx_violations_lower_num ON violations(LOWER(TRIM(student_number)))");
         await runAsync("CREATE INDEX IF NOT EXISTS idx_students_department_name ON students(department, full_name)");
         await runAsync("CREATE INDEX IF NOT EXISTS idx_students_student_number ON students(student_number)");
+        await runAsync("CREATE INDEX IF NOT EXISTS idx_students_lower_num ON students(LOWER(TRIM(student_number)))");
+        await runAsync("CREATE INDEX IF NOT EXISTS idx_students_full_name_nocase ON students(full_name COLLATE NOCASE)");
         await runAsync("CREATE INDEX IF NOT EXISTS idx_violations_dept_status ON violations(department, status)");
         await runAsync("CREATE INDEX IF NOT EXISTS idx_violations_complaint_id ON violations(complaint_id)");
         await runAsync("CREATE INDEX IF NOT EXISTS idx_complaints_dept ON complaints(complainant_department)");
         await runAsync("CREATE INDEX IF NOT EXISTS idx_investigations_complaint_id ON investigations(complaint_id)");
         await runAsync("CREATE INDEX IF NOT EXISTS idx_investigations_student_id ON investigations(student_id)");
+        await runAsync("CREATE INDEX IF NOT EXISTS idx_violations_school_year ON violations(school_year)");
+        await runAsync("CREATE INDEX IF NOT EXISTS idx_complaints_school_year ON complaints(school_year)");
+        await runAsync("CREATE INDEX IF NOT EXISTS idx_investigations_school_year ON investigations(school_year)");
+        await runAsync("CREATE INDEX IF NOT EXISTS idx_student_resolutions_school_year ON student_resolutions(school_year)");
+        await runAsync("CREATE INDEX IF NOT EXISTS idx_activity_logs_created ON activity_logs(created_at DESC)");
+        await runAsync("CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth_sessions(expires_at)");
 
         // Apply SQLite engine performance optimizations (WAL, RAM cache, memory-mapped I/O)
         try {
@@ -2174,6 +2913,131 @@ const initializeDatabase = () =>
         await seedHandbookDatabaseTables();
         await migrateDepEdStudentNumbersToLrn();
 
+        // Keep violation statuses and finished investigations aligned so resolved/closed
+        // investigations always reflect accurately on each student's profile and KPIs.
+        await runAsync(`
+          UPDATE violations
+          SET status = 'Resolved',
+              date_resolved = COALESCE(
+                NULLIF(TRIM(date_resolved), ''),
+                (
+                  SELECT COALESCE(NULLIF(TRIM(i.date_resolved), ''), i.date_filed, CURRENT_TIMESTAMP)
+                  FROM investigations i
+                  WHERE i.complaint_id = violations.complaint_id
+                  ORDER BY i.investigation_id DESC
+                  LIMIT 1
+                )
+              ),
+              sanction = COALESCE(
+                NULLIF(TRIM(sanction), ''),
+                (
+                  SELECT NULLIF(TRIM(i.recommended_action), '')
+                  FROM investigations i
+                  WHERE i.complaint_id = violations.complaint_id
+                  ORDER BY i.investigation_id DESC
+                  LIMIT 1
+                )
+              )
+          WHERE complaint_id IS NOT NULL
+            AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('resolved', 'closed', 'dismissed', 'completed')
+            AND EXISTS (
+              SELECT 1
+              FROM investigations i
+              WHERE i.investigation_id = (
+                SELECT i2.investigation_id
+                FROM investigations i2
+                WHERE i2.complaint_id = violations.complaint_id
+                ORDER BY i2.investigation_id DESC
+                LIMIT 1
+              )
+              AND LOWER(TRIM(COALESCE(i.current_status, ''))) IN ('resolved', 'closed', 'dismissed', 'completed')
+            )
+        `);
+
+        await runAsync(`
+          UPDATE investigations
+          SET current_status = 'Resolved',
+              date_resolved = COALESCE(
+                NULLIF(TRIM(date_resolved), ''),
+                (
+                  SELECT NULLIF(TRIM(v.date_resolved), '')
+                  FROM violations v
+                  WHERE v.complaint_id = investigations.complaint_id
+                    AND NULLIF(TRIM(v.date_resolved), '') IS NOT NULL
+                  ORDER BY v.violation_id DESC
+                  LIMIT 1
+                ),
+                CURRENT_TIMESTAMP
+              )
+          WHERE complaint_id IS NOT NULL
+            AND LOWER(TRIM(COALESCE(current_status, ''))) NOT IN ('resolved', 'closed', 'dismissed', 'completed')
+            AND EXISTS (
+              SELECT 1
+              FROM violations v
+              WHERE v.complaint_id = investigations.complaint_id
+                AND LOWER(TRIM(COALESCE(v.status, ''))) IN ('resolved', 'closed', 'dismissed', 'completed')
+            )
+        `);
+
+        // Migrate existing plaintext sensitive narratives & evidence/photo files to AES-256-GCM at rest.
+        try {
+          const plainComplaints = await allAsync(
+            `SELECT complaint_id, complaint_details, additional_remarks
+             FROM complaints
+             WHERE (NULLIF(TRIM(COALESCE(complaint_details, '')), '') IS NOT NULL AND complaint_details NOT LIKE 'svms:enc:v1:%')
+                OR (NULLIF(TRIM(COALESCE(additional_remarks, '')), '') IS NOT NULL AND additional_remarks NOT LIKE 'svms:enc:v1:%')`,
+          );
+          for (const row of plainComplaints) {
+            await runAsync(
+              "UPDATE complaints SET complaint_details = ?, additional_remarks = ? WHERE complaint_id = ?",
+              [
+                encryptVaultText(row.complaint_details || ""),
+                encryptVaultText(row.additional_remarks || ""),
+                row.complaint_id,
+              ],
+            );
+          }
+
+          const plainInvestigations = await allAsync(
+            `SELECT investigation_id, summary_respondent, summary_complainant, summary_evidence_witness, case_note
+             FROM investigations
+             WHERE (NULLIF(TRIM(COALESCE(summary_respondent, '')), '') IS NOT NULL AND summary_respondent NOT LIKE 'svms:enc:v1:%')
+                OR (NULLIF(TRIM(COALESCE(summary_complainant, '')), '') IS NOT NULL AND summary_complainant NOT LIKE 'svms:enc:v1:%')
+                OR (NULLIF(TRIM(COALESCE(summary_evidence_witness, '')), '') IS NOT NULL AND summary_evidence_witness NOT LIKE 'svms:enc:v1:%')
+                OR (NULLIF(TRIM(COALESCE(case_note, '')), '') IS NOT NULL AND case_note NOT LIKE 'svms:enc:v1:%')`,
+          );
+          for (const row of plainInvestigations) {
+            await runAsync(
+              `UPDATE investigations
+               SET summary_respondent = ?, summary_complainant = ?, summary_evidence_witness = ?, case_note = ?
+               WHERE investigation_id = ?`,
+              [
+                encryptVaultText(row.summary_respondent || ""),
+                encryptVaultText(row.summary_complainant || ""),
+                encryptVaultText(row.summary_evidence_witness || ""),
+                encryptVaultText(row.case_note || ""),
+                row.investigation_id,
+              ],
+            );
+          }
+
+          for (const dir of [EVIDENCE_STORAGE_DIR, path.join(EVIDENCE_STORAGE_DIR, "student-photos")]) {
+            if (!fs.existsSync(dir)) continue;
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              if (!entry.isFile() || entry.name.startsWith(".")) continue;
+              const fullFile = path.join(dir, entry.name);
+              try {
+                const raw = fs.readFileSync(fullFile);
+                if (raw.length > 0 && !raw.subarray(0, FILE_VAULT_MAGIC.length).equals(FILE_VAULT_MAGIC)) {
+                  fs.writeFileSync(fullFile, encryptVaultFileBuffer(raw));
+                }
+              } catch (_) { }
+            }
+          }
+        } catch (vaultMigErr) {
+          console.warn("At-rest vault migration warning:", vaultMigErr?.message || vaultMigErr);
+        }
+
         resolve();
       } catch (migrationError) {
         console.error("Database migration failed", migrationError);
@@ -2197,6 +3061,82 @@ const getAcademicYear = (createdAt) => {
   const month = date.getMonth() + 1;
 
   return month >= 7 ? `${year}-${year + 1}` : `${year - 1}-${year}`;
+};
+
+const getActiveSchoolYearSetting = async () => {
+  const row = await getAsync(
+    "SELECT setting_value FROM app_settings WHERE setting_key = 'active_school_year'",
+  );
+  const candidate = String(row?.setting_value || "").trim();
+  return /^\d{4}-\d{4}$/.test(candidate) ? candidate : "2026-2027";
+};
+
+const resolveRequestedSchoolYear = async (req, { allowCrossYearForStudentLookup = false } = {}) => {
+  const activeSchoolYear = await getActiveSchoolYearSetting();
+  const rawRequested = String(req.query?.school_year || req.query?.schoolYear || "").trim();
+  const lower = rawRequested.toLowerCase();
+  const isSuperAdmin = req.auth?.accountType === "admin";
+  const hasSpecificStudentTarget = Boolean(
+    String(req.query?.student_id || req.query?.student_number || req.query?.student_key || "").trim(),
+  );
+
+  if (!isSuperAdmin) {
+    if (allowCrossYearForStudentLookup && lower === "all" && hasSpecificStudentTarget) {
+      return {
+        activeSchoolYear,
+        selectedSchoolYear: "all",
+        isAllYears: true,
+        isArchivedView: false,
+      };
+    }
+    return {
+      activeSchoolYear,
+      selectedSchoolYear: activeSchoolYear,
+      isAllYears: false,
+      isArchivedView: false,
+    };
+  }
+
+  if (!rawRequested || lower === "active") {
+    return {
+      activeSchoolYear,
+      selectedSchoolYear: activeSchoolYear,
+      isAllYears: false,
+      isArchivedView: false,
+    };
+  }
+
+  if (lower === "all") {
+    return {
+      activeSchoolYear,
+      selectedSchoolYear: "all",
+      isAllYears: true,
+      isArchivedView: false,
+    };
+  }
+
+  if (/^\d{4}-\d{4}$/.test(rawRequested)) {
+    return {
+      activeSchoolYear,
+      selectedSchoolYear: rawRequested,
+      isAllYears: false,
+      isArchivedView: rawRequested !== activeSchoolYear,
+    };
+  }
+
+  return {
+    activeSchoolYear,
+    selectedSchoolYear: activeSchoolYear,
+    isAllYears: false,
+    isArchivedView: false,
+  };
+};
+
+const buildSchoolYearClause = (alias, schoolYearCtx, params) => {
+  if (!schoolYearCtx || schoolYearCtx.isAllYears) return "1=1";
+  const col = alias ? `${alias}.school_year` : "school_year";
+  params.push(schoolYearCtx.activeSchoolYear, schoolYearCtx.selectedSchoolYear);
+  return `COALESCE(NULLIF(TRIM(${col}), ''), ?) = ?`;
 };
 
 const normalizeDepartmentValue = (department) => {
@@ -2244,6 +3184,9 @@ const normalizeDepartmentValue = (department) => {
 
 const {
   isDepEdDepartment,
+  isCollegeDepartment,
+  isValidCollegeStudentId,
+  sanitizeCollegeStudentId,
   normalizeDepEdLrnInput,
   isValidDepEdLrn,
   generateUniqueDepEdLrn,
@@ -2253,6 +3196,19 @@ const {
   runAsync,
   allAsync,
 });
+
+const normalizeShsStrandValue = (rawStrand, sectionFallback = "") => {
+  const check = (val) => {
+    const clean = String(val || "").trim().toUpperCase().replace(/[^A-Z0-9\s-]/g, " ");
+    if (!clean) return "";
+    if (/\bSTEM\b/.test(clean) || clean.startsWith("STEM")) return "STEM";
+    if (/\bABM\b/.test(clean) || clean.startsWith("ABM")) return "ABM";
+    if (/\bICT\b/.test(clean) || clean.startsWith("ICT") || clean.includes("TECH")) return "ICT";
+    if (/\bH\.?E\.?\b/.test(clean) || clean === "HE" || clean.startsWith("HE-") || clean.startsWith("HE ") || clean.includes("HOME ECON")) return "HE";
+    return "";
+  };
+  return check(rawStrand) || check(sectionFallback) || "";
+};
 
 const getDepartmentFilterValues = (department) => {
   const normalized = normalizeDepartmentValue(department);
@@ -2472,6 +3428,7 @@ const publicAuthPaths = new Set([
   "/auth/password-recover",
   "/auth/recovery/complete",
   "/login",
+  "/login/rate-status",
   "/login/verify-2fa",
 ]);
 
@@ -2591,13 +3548,14 @@ app.use("/api", async (req, res, next) => {
         "/assigned-officers", "/violations", "/complaints", "/investigations",
         "/violation-types", "/dashboard/", "/complaint-evidence", "/handbook",
       ];
+      const isAllowedReadSignatory = method === "GET" && path === "/super-admin/signatory";
       if (path === "/dashboard/metrics") {
         return res.status(403).json({ error: "System-wide dashboard metrics are limited to Super Admins." });
       }
       if (path === "/admin-users" || path.startsWith("/admin-users/")
         || path === "/super-admins" || path.startsWith("/super-admins/")
         || path.startsWith("/debug/")
-        || !allowedPrefixes.some((prefix) => path === prefix || path.startsWith(prefix))) {
+        || (!isAllowedReadSignatory && !allowedPrefixes.some((prefix) => path === prefix || path.startsWith(prefix)))) {
         return res.status(403).json({ error: "This account is not authorized to access that resource." });
       }
       if ((path === "/handbook" || path.startsWith("/handbook/")) && method !== "GET") {
@@ -2607,7 +3565,11 @@ app.use("/api", async (req, res, next) => {
       }
       const requestedDepartment = req.query.department || req.query.complainant_department
         || req.body?.department || req.body?.complainant_department;
-      if (requestedDepartment && departmentGroup(requestedDepartment) !== departmentGroup(req.auth.department)) {
+      if (
+        !isAllowedReadSignatory &&
+        requestedDepartment &&
+        departmentGroup(requestedDepartment) !== departmentGroup(req.auth.department)
+      ) {
         return res.status(403).json({ error: "You can only access records for your assigned department." });
       }
       if (["/students", "/violations", "/complaints", "/investigations"].includes(path)
@@ -2625,8 +3587,16 @@ app.use("/api", async (req, res, next) => {
 
 app.get("/api/auth/bootstrap-status", async (_req, res) => {
   try {
-    const row = await getAsync("SELECT (SELECT COUNT(*) FROM admin) + (SELECT COUNT(*) FROM sub_admin) AS count");
-    res.json({ required: Number(row?.count || 0) === 0 });
+    const [row, yearRow] = await Promise.all([
+      getAsync("SELECT (SELECT COUNT(*) FROM admin) + (SELECT COUNT(*) FROM sub_admin) AS count"),
+      getAsync("SELECT setting_value FROM app_settings WHERE setting_key = 'active_school_year' LIMIT 1"),
+    ]);
+    res.json({
+      required: Number(row?.count || 0) === 0,
+      activeSchoolYear: yearRow?.setting_value || "2026-2027",
+      serverTimeMs: getAuthoritativeNowMs(),
+      utcSynced: authoritativeUtcSynced,
+    });
   } catch (error) {
     console.error("Failed to check initial administrator setup:", error);
     res.status(500).json({ error: "Could not check initial account setup." });
@@ -2653,9 +3623,19 @@ app.post("/api/auth/bootstrap/start", async (req, res) => {
 });
 
 app.post("/api/auth/bootstrap", async (req, res) => {
-  const { username, fullName, email, password, secret, code, associate } = req.body || {};
+  const { username, fullName, email, password, secret, code, associate, recoveryKeyLength } = req.body || {};
   if (!username || !fullName || !email || !password || !secret || !code) {
     return res.status(400).json({ error: "Complete the administrator details and authenticator verification." });
+  }
+  const primaryLenCheck = normalizeRecoveryKeyLength(recoveryKeyLength, DEFAULT_RECOVERY_KEY_LENGTH);
+  if (!primaryLenCheck.valid) {
+    return res.status(400).json({ error: `Recovery key length must be between ${MIN_RECOVERY_KEY_LENGTH} and ${MAX_RECOVERY_KEY_LENGTH} characters.` });
+  }
+  const assocLenCheck = associate
+    ? normalizeRecoveryKeyLength(associate.recoveryKeyLength, primaryLenCheck.value)
+    : { provided: false, valid: true, value: primaryLenCheck.value };
+  if (!assocLenCheck.valid) {
+    return res.status(400).json({ error: `Associate recovery key length must be between ${MIN_RECOVERY_KEY_LENGTH} and ${MAX_RECOVERY_KEY_LENGTH} characters.` });
   }
   if (!isBootstrapRequestAllowed(req)) {
     return res.status(403).json({ error: "Initial setup must be completed from the server itself or with SVMS_BOOTSTRAP_SECRET configured." });
@@ -2715,7 +3695,10 @@ app.post("/api/auth/bootstrap", async (req, res) => {
       String(email).trim().toLowerCase(), hashedPassword, encryptTotpSecret(String(secret).trim().toUpperCase()), primaryMatchedStep],
     );
     const account = { id: result.lastID };
-    const recoveryCodes = createRecoveryCodes();
+    if (primaryLenCheck.provided) {
+      await saveRecoveryKeyLengthForRole("admin", primaryLenCheck.value);
+    }
+    const recoveryCodes = createRecoveryCodes({ keyLength: primaryLenCheck.value });
     for (const recoveryCode of recoveryCodes) {
       await runAsync(
         "INSERT INTO recovery_codes (account_type, account_id, code_hash) VALUES ('admin', ?, ?)",
@@ -2733,7 +3716,7 @@ app.post("/api/auth/bootstrap", async (req, res) => {
         String(associate.fullName).trim(), String(associate.email).trim().toLowerCase(), associatePassword,
         encryptTotpSecret(String(associate.secret).trim().toUpperCase()), associateMatchedStep],
       );
-      associate.recoveryCodes = createRecoveryCodes();
+      associate.recoveryCodes = createRecoveryCodes({ keyLength: assocLenCheck.value });
       for (const recoveryCode of associate.recoveryCodes) {
         await runAsync(
           "INSERT INTO recovery_codes (account_type, account_id, code_hash) VALUES ('admin', ?, ?)",
@@ -2785,7 +3768,12 @@ app.post("/api/auth/enroll", async (req, res) => {
     );
     await runAsync("DELETE FROM auth_challenges WHERE challenge_hash = ?", [challengeHash]);
     await runAsync("DELETE FROM recovery_codes WHERE account_type = ? AND account_id = ?", [challenge.account_type, challenge.account_id]);
-    const recoveryCodes = createRecoveryCodes();
+    const roleLen = await getRecoveryKeyLengthForRole(challenge.account_type);
+    const enrollLenCheck = normalizeRecoveryKeyLength(req.body?.recoveryKeyLength ?? req.body?.keyLength, roleLen);
+    if (!enrollLenCheck.valid) {
+      return res.status(400).json({ error: `Recovery key length must be between ${MIN_RECOVERY_KEY_LENGTH} and ${MAX_RECOVERY_KEY_LENGTH} characters.` });
+    }
+    const recoveryCodes = createRecoveryCodes({ keyLength: enrollLenCheck.value });
     for (const recoveryCode of recoveryCodes) {
       await runAsync(
         "INSERT INTO recovery_codes (account_type, account_id, code_hash) VALUES (?, ?, ?)",
@@ -2839,7 +3827,6 @@ app.post("/api/auth/recover", async (req, res) => {
   if (!identifier || !password || !recoveryCode) {
     return res.status(400).json({ error: "Enter your account credentials and one unused recovery key." });
   }
-  if (!allowAuthenticationAttempt(req, res, identifier)) return;
   try {
     let accountType = "admin";
     let account = await getAsync("SELECT id, username, email, department, password FROM admin WHERE is_active = 1 AND (LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?))", [identifier, identifier]);
@@ -2847,8 +3834,15 @@ app.post("/api/auth/recover", async (req, res) => {
       accountType = "sub_admin";
       account = await getAsync("SELECT id, username, email, department, password FROM sub_admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)", [identifier, identifier]);
     }
+    const rateKeys = buildLoginRateKeys(req, {
+      identifier,
+      accountType: account ? accountType : "",
+      accountId: account?.id ?? null,
+      scope: "recover",
+    });
+    if (!(await ensureLoginRateAllowed(res, rateKeys))) return;
     if (!account || !(await verifyPassword(password, account.password))) {
-      return res.status(401).json({ error: "The account credentials or recovery key are invalid." });
+      return await sendLoginFailureResponse(res, rateKeys, "The account credentials or recovery key are invalid.");
     }
     if (!String(account.password).startsWith("scrypt$")) {
       const upgradedPassword = await hashPassword(password);
@@ -2859,9 +3853,13 @@ app.post("/api/auth/recover", async (req, res) => {
       "SELECT id FROM recovery_codes WHERE account_type = ? AND account_id = ? AND code_hash = ?",
       [accountType, account.id, hashRecoveryCode(recoveryCode)],
     );
-    if (!recoveryRow) return res.status(401).json({ error: "The account credentials or recovery key are invalid." });
+    if (!recoveryRow) {
+      return await sendLoginFailureResponse(res, rateKeys, "The account credentials or recovery key are invalid.");
+    }
+    await clearLoginFailures(rateKeys);
 
-    const replacementCode = createRecoveryCodes()[0];
+    const replacementLength = await getReplacementRecoveryLength(accountType, recoveryCode);
+    const replacementCode = createRecoveryCodes({ count: 1, keyLength: replacementLength })[0];
     const replaced = await runAsync(
       "UPDATE recovery_codes SET code_hash = ?, created_at = CURRENT_TIMESTAMP WHERE id = ? AND code_hash = ?",
       [hashRecoveryCode(replacementCode), recoveryRow.id, hashRecoveryCode(recoveryCode)],
@@ -2924,7 +3922,8 @@ app.post("/api/auth/password-recover", async (req, res) => {
       return res.status(401).json({ error: "The account details or recovery key are invalid." });
     }
 
-    const replacementCode = createRecoveryCodes()[0];
+    const replacementLength = await getReplacementRecoveryLength(accountType, recoveryCode);
+    const replacementCode = createRecoveryCodes({ count: 1, keyLength: replacementLength })[0];
     const replacement = await runAsync(
       "UPDATE recovery_codes SET code_hash = ?, created_at = CURRENT_TIMESTAMP WHERE id = ? AND code_hash = ?",
       [hashRecoveryCode(replacementCode), recoveryRow.id, recoveryHash],
@@ -3031,11 +4030,34 @@ app.post("/api/logout", async (req, res) => {
   }
 });
 
+app.get("/api/login/rate-status", async (req, res) => {
+  try {
+    const identifier = String(req.query?.identifier || "").trim().toLowerCase();
+    const rawScope = String(req.query?.scope || "login").trim();
+    const scope = ["login", "login-2fa", "recover"].includes(rawScope) ? rawScope : "login";
+    if (!identifier) {
+      return res.json({
+        locked: false,
+        failedAttempts: 0,
+        maxAttempts: MAX_CONSECUTIVE_LOGIN_FAILURES,
+        attemptsRemaining: MAX_CONSECUTIVE_LOGIN_FAILURES,
+        retryAfterSeconds: 0,
+        lockedUntil: 0,
+      });
+    }
+    const keys = buildLoginRateKeys(req, { identifier, scope });
+    const status = await getLoginRateStatus(keys);
+    return res.json(status);
+  } catch (error) {
+    console.error("Failed to read login rate status:", error);
+    return res.status(500).json({ error: "Could not check login attempt status." });
+  }
+});
+
 app.post("/api/login", async (req, res) => {
   const identifier = String(req.body?.email || req.body?.username || "").trim();
   const password = String(req.body?.password || "");
   if (!identifier || !password) return res.status(400).json({ error: "Enter your account email or username and password." });
-  if (!allowAuthenticationAttempt(req, res, identifier)) return;
   try {
     let accountType = "admin";
     let account = await getAsync(
@@ -3051,9 +4073,18 @@ app.post("/api/login", async (req, res) => {
         [identifier, identifier],
       );
     }
+    const rateKeys = buildLoginRateKeys(req, {
+      identifier,
+      accountType: account ? accountType : "",
+      accountId: account?.id ?? null,
+      scope: "login",
+    });
+    if (!(await ensureLoginRateAllowed(res, rateKeys))) return;
+
     if (!account || !(await verifyPassword(password, account.password))) {
-      return res.status(401).json({ error: "The account credentials are invalid." });
+      return await sendLoginFailureResponse(res, rateKeys, "Invalid account credentials.");
     }
+    await clearLoginFailures(rateKeys);
 
     if (!String(account.password).startsWith("scrypt$")) {
       const upgradedPassword = await hashPassword(password);
@@ -3073,8 +4104,22 @@ app.post("/api/login", async (req, res) => {
         department: account.department,
       });
     }
+    const challengeToken = await createEnrollmentChallenge(
+      accountType,
+      account.id,
+      "login-2fa",
+      "login_2fa",
+      5 * 60 * 1000,
+    );
+    await Promise.race([
+      refreshAuthoritativeUtcOffset(false),
+      new Promise((r) => setTimeout(r, 350)),
+    ]);
     res.json({
       requiresTwoFactor: true,
+      challengeToken,
+      serverTimeMs: getAuthoritativeNowMs(),
+      utcSynced: authoritativeUtcSynced,
       role: accountType === "admin" ? "super_admin" : "sub_admin",
       username: account.username,
       department: account.department,
@@ -3086,28 +4131,79 @@ app.post("/api/login", async (req, res) => {
 });
 
 app.post("/api/login/verify-2fa", async (req, res) => {
+  const challengeToken = String(req.body?.challengeToken || "").trim();
   const identifier = String(req.body?.email || req.body?.username || "").trim();
   const password = String(req.body?.password || "");
   const code = String(req.body?.code || "").trim();
-  if (!identifier || !password || !code) return res.status(400).json({ error: "Enter your account credentials and authenticator code." });
-  if (!allowAuthenticationAttempt(req, res, identifier)) return;
+  if (!code || (!challengeToken && (!identifier || !password))) {
+    return res.status(400).json({ error: "Enter your account credentials and authenticator code." });
+  }
   try {
     let accountType = "admin";
-    let account = await getAsync(
-      `SELECT id, username, full_name, email, department, password, totp_secret, two_factor_enabled, last_totp_step
-       FROM admin WHERE is_active = 1 AND (LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?))`,
-      [identifier, identifier],
-    );
-    if (!account) {
-      accountType = "sub_admin";
+    let account = null;
+    let challengeHash = null;
+
+    if (challengeToken) {
+      challengeHash = crypto.createHash("sha256").update(challengeToken).digest("hex");
+      const challenge = await getAsync(
+        "SELECT account_type, account_id FROM auth_challenges WHERE challenge_hash = ? AND purpose = 'login_2fa' AND datetime(expires_at) > datetime('now')",
+        [challengeHash],
+      );
+      if (!challenge) {
+        return res.status(401).json({
+          error: "Your two-factor verification step expired. Please sign in again.",
+          challengeExpired: true,
+        });
+      }
+      accountType = challenge.account_type === "admin" ? "admin" : "sub_admin";
+      account = accountType === "admin"
+        ? await getAsync(
+          `SELECT id, username, full_name, email, department, totp_secret, two_factor_enabled, last_totp_step
+             FROM admin WHERE id = ? AND is_active = 1`,
+          [challenge.account_id],
+        )
+        : await getAsync(
+          `SELECT id, username, full_name, email, department, totp_secret, two_factor_enabled, last_totp_step
+             FROM sub_admin WHERE id = ?`,
+          [challenge.account_id],
+        );
+    } else {
       account = await getAsync(
         `SELECT id, username, full_name, email, department, password, totp_secret, two_factor_enabled, last_totp_step
-         FROM sub_admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)`,
+         FROM admin WHERE is_active = 1 AND (LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?))`,
         [identifier, identifier],
       );
+      if (!account) {
+        accountType = "sub_admin";
+        account = await getAsync(
+          `SELECT id, username, full_name, email, department, password, totp_secret, two_factor_enabled, last_totp_step
+           FROM sub_admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)`,
+          [identifier, identifier],
+        );
+      }
     }
-    if (!account || !(await verifyPassword(password, account.password)) || account.two_factor_enabled !== 1 || !account.totp_secret) {
-      return res.status(401).json({ error: "The authenticator code or account credentials are invalid." });
+
+    const twoFactorRateKeys = buildLoginRateKeys(req, {
+      identifier: identifier || account?.username || challengeToken.slice(0, 16),
+      accountType: account ? accountType : "",
+      accountId: account?.id ?? null,
+      scope: "login-2fa",
+    });
+    if (!(await ensureLoginRateAllowed(res, twoFactorRateKeys))) return;
+
+    if (!challengeToken) {
+      if (!account || !(await verifyPassword(password, account.password))) {
+        return await sendLoginFailureResponse(res, twoFactorRateKeys, "The authenticator code or account credentials are invalid.");
+      }
+      if (!String(account.password).startsWith("scrypt$")) {
+        const upgradedPassword = await hashPassword(password);
+        const tableName = accountType === "admin" ? "admin" : "sub_admin";
+        await runAsync(`UPDATE ${tableName} SET password = ? WHERE id = ?`, [upgradedPassword, account.id]);
+      }
+    }
+
+    if (!account || account.two_factor_enabled !== 1 || !account.totp_secret) {
+      return await sendLoginFailureResponse(res, twoFactorRateKeys, "The authenticator code or account credentials are invalid.");
     }
     const totpCheck = await verifyAndConsumeTotp(
       accountType,
@@ -3117,23 +4213,34 @@ app.post("/api/login/verify-2fa", async (req, res) => {
       account.last_totp_step,
     );
     if (!totpCheck.valid) {
-      return res.status(401).json({ error: totpCheck.error || "The authenticator code or account credentials are invalid." });
+      return await sendLoginFailureResponse(
+        res,
+        twoFactorRateKeys,
+        totpCheck.error || "The authenticator code is invalid or expired.",
+      );
     }
-    if (!String(account.password).startsWith("scrypt$")) {
-      const upgradedPassword = await hashPassword(password);
-      const tableName = accountType === "admin" ? "admin" : "sub_admin";
-      await runAsync(`UPDATE ${tableName} SET password = ? WHERE id = ?`, [upgradedPassword, account.id]);
-    }
+    await clearLoginFailures(twoFactorRateKeys);
     const tableName = accountType === "admin" ? "admin" : "sub_admin";
     const now = new Date().toISOString();
-    await runAsync(`UPDATE ${tableName} SET last_login = ? WHERE id = ?`, [now, account.id]);
-    await insertActivityLog(
+    await Promise.all([
+      runAsync(`UPDATE ${tableName} SET last_login = ? WHERE id = ?`, [now, account.id]),
+      createAuthenticatedSession(res, accountType, account, true, req),
+      challengeHash
+        ? runAsync(
+          "DELETE FROM auth_challenges WHERE challenge_hash = ? OR (account_type = ? AND account_id = ? AND purpose = 'login_2fa' AND datetime(expires_at) <= datetime('now'))",
+          [challengeHash, accountType, account.id],
+        )
+        : Promise.resolve(),
+    ]);
+    // Queue chained audit write asynchronously so auditLogChainMutex preserves hash-chain integrity without stalling login response.
+    void insertActivityLog(
       accountType === "admin" ? { adminId: account.id, ipAddress: getClientIp(req) } : { subAdminId: account.id, ipAddress: getClientIp(req) },
       "login",
       `User: ${account.username}`,
       "User signed in using authenticator-based two-factor authentication",
-    );
-    await createAuthenticatedSession(res, accountType, account);
+    ).catch((logError) => {
+      console.error("Failed to record 2FA login audit entry:", logError);
+    });
     res.json({
       role: accountType === "admin" ? "super_admin" : "sub_admin",
       username: account.username,
@@ -3227,7 +4334,8 @@ app.patch("/api/super-admins/:id/access", async (req, res) => {
         [id],
       );
       if (!existingRecovery?.count) {
-        recoveryCodes = createRecoveryCodes();
+        const roleLen = await getRecoveryKeyLengthForRole("admin");
+        recoveryCodes = createRecoveryCodes({ keyLength: roleLen });
         for (const recoveryCode of recoveryCodes) {
           await runAsync(
             "INSERT INTO recovery_codes (account_type, account_id, code_hash) VALUES ('admin', ?, ?)",
@@ -3471,13 +4579,38 @@ app.delete("/api/super-admins/:id", async (req, res) => {
 app.post("/api/super-admins/setup", async (req, res) => {
   try {
     const username = String(req.body.username || "").trim();
-    const email = String(req.body.email || "").trim();
+    const email = String(req.body.email || "").trim().toLowerCase();
     if (req.auth.accountType !== "admin") return res.status(403).json({ error: "Only a Super Admin can add an associate." });
     const actor = await getAsync("SELECT role FROM admin WHERE id = ?", [req.auth.accountId]);
     if (String(actor?.role || "").trim().toLowerCase() !== "super admin") {
       return res.status(403).json({ error: "Only the primary Super Admin can add an associate." });
     }
     if (!username || !email) return res.status(400).json({ error: "Enter the associate username and email." });
+    if (username.length < 3 || /\s/.test(username)) {
+      return res.status(400).json({ error: "Username must be at least 3 characters and cannot contain spaces." });
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ error: "Enter a valid institutional email address." });
+    }
+
+    const duplicate = await getAsync(
+      "SELECT username, email FROM admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)",
+      [username, email],
+    );
+    const duplicateSubAdmin = await getAsync(
+      "SELECT username, email FROM sub_admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)",
+      [username, email],
+    );
+    const conflict = duplicate || duplicateSubAdmin;
+    if (conflict) {
+      const sameUser = String(conflict.username || "").toLowerCase() === username.toLowerCase();
+      return res.status(409).json({
+        error: sameUser
+          ? `Username "${username}" is already assigned to another account.`
+          : `Email "${email}" is already assigned to another account.`,
+      });
+    }
+
     res.json(makeTotpSetup(username));
   } catch (error) {
     console.error("Failed to prepare associate Super Admin authenticator:", error);
@@ -3493,6 +4626,11 @@ app.post("/api/super-admins", async (req, res) => {
     const password = String(req.body?.password || "");
     const totpSecret = String(req.body.totpSecret || "").trim().toUpperCase();
     const verificationCode = String(req.body.verificationCode || "").trim();
+    const defaultAssocLen = await getRecoveryKeyLengthForRole("admin");
+    const assocLenCheck = normalizeRecoveryKeyLength(req.body?.recoveryKeyLength ?? req.body?.keyLength, defaultAssocLen);
+    if (!assocLenCheck.valid) {
+      return res.status(400).json({ error: `Recovery key length must be between ${MIN_RECOVERY_KEY_LENGTH} and ${MAX_RECOVERY_KEY_LENGTH} characters.` });
+    }
 
     if (req.auth.accountType !== "admin") return res.status(403).json({ error: "Only a Super Admin can add an associate." });
     const actor = await getAsync("SELECT role FROM admin WHERE id = ?", [req.auth.accountId]);
@@ -3536,7 +4674,7 @@ app.post("/api/super-admins", async (req, res) => {
       ) VALUES (?, ?, ?, 'Associate Super Admin', ?, ?, 'Super Admin', 1, ?, ?, CURRENT_TIMESTAMP)`,
       [generatedEmployeeId, username, fullName, email.toLowerCase(), hashedPassword, encryptTotpSecret(totpSecret), matchedAssociateStep],
     );
-    const recoveryCodes = createRecoveryCodes();
+    const recoveryCodes = createRecoveryCodes({ keyLength: assocLenCheck.value });
     for (const recoveryCode of recoveryCodes) {
       await runAsync(
         "INSERT INTO recovery_codes (account_type, account_id, code_hash) VALUES ('admin', ?, ?)",
@@ -3547,7 +4685,7 @@ app.post("/api/super-admins", async (req, res) => {
       { adminId: req.auth.accountId },
       "add",
       `Associate Super Admin: ${fullName} (${email})`,
-      `Created an associate Super Admin account for ${username} with authenticator-based 2FA`,
+      `Created an associate Super Admin account for ${username} with authenticator-based 2FA (${assocLenCheck.value}-char recovery keys)`,
     );
 
     res.status(201).json({
@@ -3557,6 +4695,7 @@ app.post("/api/super-admins", async (req, res) => {
       email: email.toLowerCase(),
       role: "Associate Super Admin",
       two_factor_enabled: true,
+      recoveryKeyLength: assocLenCheck.value,
       recoveryCodes,
     });
   } catch (error) {
@@ -3651,6 +4790,11 @@ app.post("/api/admin-users", async (req, res) => {
     const password = String(req.body?.password || "");
     const totpSecret = String(req.body?.totpSecret || "").trim().toUpperCase();
     const verificationCode = String(req.body?.verificationCode || "").trim();
+    const defaultSubLen = await getRecoveryKeyLengthForRole("sub_admin");
+    const subLenCheck = normalizeRecoveryKeyLength(req.body?.recoveryKeyLength ?? req.body?.keyLength, defaultSubLen);
+    if (!subLenCheck.valid) {
+      return res.status(400).json({ error: `Recovery key length must be between ${MIN_RECOVERY_KEY_LENGTH} and ${MAX_RECOVERY_KEY_LENGTH} characters.` });
+    }
     const employeeId = String(employee_id || "").trim();
     const normalizedUsername = String(username || "").trim();
     const normalizedFullName = String(full_name || "").trim();
@@ -3708,7 +4852,7 @@ app.post("/api/admin-users", async (req, res) => {
         String(contact || "").trim(), String(address || "").trim(), String(profile || "").trim(), normalizedEmail, hashedPassword,
         normalizedDepartment, encryptTotpSecret(totpSecret), matchedSubAdminStep],
     );
-    const recoveryCodes = createRecoveryCodes();
+    const recoveryCodes = createRecoveryCodes({ keyLength: subLenCheck.value });
     for (const recoveryCode of recoveryCodes) {
       await runAsync(
         "INSERT INTO recovery_codes (account_type, account_id, code_hash) VALUES ('sub_admin', ?, ?)",
@@ -3719,7 +4863,7 @@ app.post("/api/admin-users", async (req, res) => {
       { adminId: req.auth.accountId },
       "add",
       `Sub Admin: ${normalizedFullName} (${normalizedEmail}) — ${normalizedDepartment}`,
-      `Created a Sub Admin account with authenticator-based 2FA for ${normalizedUsername}`,
+      `Created a Sub Admin account with authenticator-based 2FA for ${normalizedUsername} (${subLenCheck.value}-char recovery keys)`,
     );
     await runAsync("COMMIT");
 
@@ -3729,7 +4873,7 @@ app.post("/api/admin-users", async (req, res) => {
        FROM sub_admin WHERE id = ?`,
       [lastID],
     );
-    res.status(201).json({ ...account, recoveryCodes });
+    res.status(201).json({ ...account, recoveryKeyLength: subLenCheck.value, recoveryCodes });
   } catch (error) {
     try { await runAsync("ROLLBACK"); } catch (rollbackError) {
       console.error("Could not roll back Sub Admin account creation:", rollbackError);
@@ -3747,6 +4891,12 @@ app.put("/api/admin-users/:id", async (req, res) => {
     }
 
     const { username, full_name, role, contact, address, profile, email } = req.body;
+    const normalizedContact = normalizeContactNumberInput(contact);
+    if (!normalizedContact.valid) {
+      return res.status(400).json({
+        error: `Contact number must contain up to ${CONTACT_NUMBER_MAX_DIGITS} digits only.`,
+      });
+    }
     const sql = `
       UPDATE sub_admin
       SET username = ?, full_name = ?, position = ?, contact = ?, address = ?, profile = ?, email = ?
@@ -3757,7 +4907,7 @@ app.put("/api/admin-users/:id", async (req, res) => {
       username,
       full_name,
       role || "",
-      contact || "",
+      normalizedContact.value || "",
       address || "",
       profile || "",
       String(email).trim().toLowerCase(),
@@ -3780,7 +4930,7 @@ app.put("/api/admin-users/:id", async (req, res) => {
       `Sub Admin: ${updatedUser?.full_name || updatedUser?.username || id} (${updatedUser?.department || "Unassigned"})`,
       `Updated department Sub-Admin account (${updatedUser?.username || id})`,
     );
-    res.json(updatedUser);
+    res.json({ ...updatedUser, account: updatedUser });
   } catch (error) {
     console.error("/api/admin-users PUT failed:", error);
     res.status(500).json({ error: error instanceof Error ? error.message : "Failed to update admin user." });
@@ -3876,21 +5026,31 @@ app.post("/api/admin-users/:id/transfer", async (req, res) => {
 
 app.delete("/api/admin-users/:id", async (req, res) => {
   try {
+    if (req.auth?.accountType !== "admin") {
+      return res.status(403).json({ error: "Only a Super Admin can remove Sub Admin accounts." });
+    }
     const id = parseInt(req.params.id, 10);
-    if (Number.isNaN(id)) {
+    if (Number.isNaN(id) || id <= 0) {
       return res.status(400).json({ error: "Invalid user ID." });
     }
 
+    await runAsync("BEGIN IMMEDIATE");
     const existingUser = await getAsync(
       `SELECT id, username, full_name, department FROM sub_admin WHERE id = ?`,
       [id],
     );
     if (!existingUser) {
+      await runAsync("ROLLBACK");
       return res.status(404).json({ error: "Admin user not found." });
     }
 
+    await runAsync("DELETE FROM auth_sessions WHERE account_type = 'sub_admin' AND account_id = ?", [id]);
+    await runAsync("DELETE FROM auth_challenges WHERE account_type = 'sub_admin' AND account_id = ?", [id]);
+    await runAsync("DELETE FROM recovery_codes WHERE account_type = 'sub_admin' AND account_id = ?", [id]);
+
     const { changes } = await runAsync(`DELETE FROM sub_admin WHERE id = ?`, [id]);
     if (changes === 0) {
+      await runAsync("ROLLBACK");
       return res.status(404).json({ error: "Admin user not found." });
     }
 
@@ -3898,11 +5058,17 @@ app.delete("/api/admin-users/:id", async (req, res) => {
       getActor(req),
       "delete",
       `Sub Admin: ${existingUser.full_name || existingUser.username} (${existingUser.department || "Unassigned"})`,
-      `Removed department Sub-Admin account (${existingUser.username})`,
+      `Removed department Sub-Admin account (${existingUser.username}); revoked sessions and retained audit history`,
     );
+    await runAsync("COMMIT");
 
-    res.json({ success: true });
+    res.json({ success: true, id });
   } catch (error) {
+    try {
+      await runAsync("ROLLBACK");
+    } catch {
+      // Ignore rollback error if transaction was not active
+    }
     console.error("/api/admin-users DELETE failed:", error);
     res.status(500).json({ error: error instanceof Error ? error.message : "Failed to delete admin user." });
   }
@@ -3937,53 +5103,83 @@ const buildActiveUnresolvedViolationClause = (alias = "v") => `(
 
 app.get("/api/students", async (req, res) => {
   try {
+    const activeSchoolYear = await getActiveSchoolYearSetting();
+    const activeYearCtx = {
+      activeSchoolYear,
+      selectedSchoolYear: activeSchoolYear,
+      isAllYears: false,
+      isArchivedView: false,
+    };
     const departmentParam = req.auth.accountType === "sub_admin"
       ? req.auth.department
       : req.query.department?.toString();
     const departmentFilters = getDepartmentFilterValues(departmentParam);
+    const departmentFiltersLower = departmentFilters.map((d) => d.trim().toLowerCase());
     const violationsOnly = req.query.violations_only === "true";
+    const enrollmentStatusParam = String(req.query.enrollment_status || "").trim().toLowerCase();
+    const includeInactive = req.query.include_inactive === "true" || enrollmentStatusParam === "all";
 
-    console.log("/api/students request:", { departmentParam, departmentFilters });
-
-    if (violationsOnly && !departmentFilters.length) {
+    if (violationsOnly && !departmentFiltersLower.length) {
       return res.status(400).json({ error: "A valid department is required when filtering students by violations." });
     }
 
-    const departmentPlaceholders = departmentFilters.map(() => "?").join(", ");
-    const whereConditions = [];
+    const departmentPlaceholders = departmentFiltersLower.map(() => "?").join(", ");
+    const whereConditions = [
+      "UPPER(COALESCE(s.student_number, '')) NOT LIKE 'OFFICER-%'",
+      "NULLIF(TRIM(COALESCE(s.full_name, '')), '') IS NOT NULL",
+    ];
     const queryParams = [];
-    const investigatedComplaintFilter = `(
-      v.complaint_id IS NULL
-      OR EXISTS (
-        SELECT 1
-        FROM investigations i
-        WHERE i.complaint_id = v.complaint_id
-      )
-    )`;
     const activeViolationClause = buildActiveUnresolvedViolationClause("v");
+    const studentNumberMatchSql = `(
+      NULLIF(TRIM(COALESCE(s.student_number, '')), '') IS NOT NULL
+      AND NULLIF(TRIM(COALESCE(v.student_number, '')), '') IS NOT NULL
+      AND LOWER(TRIM(v.student_number)) = LOWER(TRIM(s.student_number))
+    )`;
+
+    const vCountSyParams = [];
+    const vCountSyClause = buildSchoolYearClause("v", activeYearCtx, vCountSyParams);
+    const cCountSyParams = [];
+    const cCountSyClause = buildSchoolYearClause("c", activeYearCtx, cCountSyParams);
+    const iCountSyParams = [];
+    const iCountSyClause = buildSchoolYearClause("i", activeYearCtx, iCountSyParams);
+
     const violationCountDepartmentFilter = violationsOnly
-      ? `AND v.department IN (${departmentPlaceholders}) AND ${investigatedComplaintFilter} AND ${activeViolationClause}`
-      : `AND ${activeViolationClause}`;
-    if (violationsOnly) queryParams.push(...departmentFilters);
-    if (departmentFilters.length) {
-      whereConditions.push(`s.department IN (${departmentPlaceholders})`);
-      queryParams.push(...departmentFilters);
+      ? `AND LOWER(TRIM(COALESCE(NULLIF(TRIM(v.department), ''), s.department, ''))) IN (${departmentPlaceholders}) AND ${activeViolationClause} AND ${vCountSyClause}`
+      : `AND ${activeViolationClause} AND ${vCountSyClause}`;
+
+    if (violationsOnly) {
+      queryParams.push(...departmentFiltersLower, ...vCountSyParams);
+    } else {
+      queryParams.push(...vCountSyParams);
+    }
+    queryParams.push(...cCountSyParams, ...iCountSyParams);
+
+    if (departmentFiltersLower.length) {
+      whereConditions.push(`LOWER(TRIM(COALESCE(s.department, ''))) IN (${departmentPlaceholders})`);
+      queryParams.push(...departmentFiltersLower);
+    }
+    if (!violationsOnly && !includeInactive) {
+      const targetEnrollmentStatus =
+        enrollmentStatusParam === "graduated" || enrollmentStatusParam === "inactive"
+          ? enrollmentStatusParam
+          : "active";
+      whereConditions.push("LOWER(COALESCE(NULLIF(TRIM(s.enrollment_status), ''), 'active')) = ?");
+      queryParams.push(targetEnrollmentStatus);
     }
     if (violationsOnly) {
+      const existsSyParams = [];
+      const existsSyClause = buildSchoolYearClause("v", activeYearCtx, existsSyParams);
       whereConditions.push(`
         EXISTS (
           SELECT 1
           FROM violations AS v
-          WHERE v.department IN (${departmentPlaceholders})
-            AND ${investigatedComplaintFilter}
+          WHERE LOWER(TRIM(COALESCE(NULLIF(TRIM(v.department), ''), s.department, ''))) IN (${departmentPlaceholders})
             AND ${activeViolationClause}
-            AND (
-              v.student_id = s.student_id
-              OR (s.student_number IS NOT NULL AND v.student_number = s.student_number)
-            )
+            AND ${existsSyClause}
+            AND (v.student_id = s.student_id OR ${studentNumberMatchSql})
         )
       `);
-      queryParams.push(...departmentFilters);
+      queryParams.push(...departmentFiltersLower, ...existsSyParams);
     }
     const whereClause = whereConditions.length ? `WHERE ${whereConditions.join(" AND ")}` : "";
 
@@ -3995,28 +5191,76 @@ app.get("/api/students", async (req, res) => {
         s.gender,
         s.department,
         s.year_level,
+        s.strand,
         s.section,
         s.contactNo,
         s.email,
         s.guardian_name,
         s.address,
+        s.profile_photo,
+        COALESCE(NULLIF(TRIM(s.enrollment_status), ''), 'Active') AS enrollment_status,
         s.created_at,
         (
           SELECT COUNT(*)
           FROM violations AS v
-          WHERE (v.student_id = s.student_id
-             OR (s.student_number IS NOT NULL AND v.student_number = s.student_number))
+          WHERE (v.student_id = s.student_id OR ${studentNumberMatchSql})
             ${violationCountDepartmentFilter}
         ) AS violations_count,
-        0 AS complaints_count,
-        0 AS investigations_count
+        (
+          SELECT COUNT(DISTINCT c.complaint_id)
+          FROM complaints AS c
+          WHERE ${cCountSyClause}
+            AND (
+              c.student_id = s.student_id
+              OR (
+                NULLIF(TRIM(COALESCE(s.student_number, '')), '') IS NOT NULL
+                AND LOWER(TRIM(COALESCE(c.complainant_student_number, ''))) = LOWER(TRIM(s.student_number))
+              )
+              OR EXISTS (
+                SELECT 1 FROM violations v2
+                WHERE v2.complaint_id = c.complaint_id
+                  AND (
+                    v2.student_id = s.student_id
+                    OR (
+                      NULLIF(TRIM(COALESCE(s.student_number, '')), '') IS NOT NULL
+                      AND LOWER(TRIM(COALESCE(v2.student_number, ''))) = LOWER(TRIM(s.student_number))
+                    )
+                  )
+              )
+            )
+        ) AS complaints_count,
+        (
+          SELECT COUNT(DISTINCT i.investigation_id)
+          FROM investigations AS i
+          WHERE ${iCountSyClause}
+            AND (
+              i.student_id = s.student_id
+              OR EXISTS (
+                SELECT 1 FROM violations v3
+                WHERE v3.complaint_id = i.complaint_id
+                  AND (
+                    v3.student_id = s.student_id
+                    OR (
+                      NULLIF(TRIM(COALESCE(s.student_number, '')), '') IS NOT NULL
+                      AND LOWER(TRIM(COALESCE(v3.student_number, ''))) = LOWER(TRIM(s.student_number))
+                    )
+                  )
+              )
+            )
+        ) AS investigations_count
       FROM students AS s
       ${whereClause}
-      ORDER BY datetime(s.created_at) DESC
+      ORDER BY datetime(s.created_at) DESC, s.student_id DESC
     `;
 
     const rows = await allAsync(sql, queryParams);
-    res.json(rows);
+    const enriched = rows.map((row) => ({
+      ...row,
+      photo_url: row.profile_photo
+        ? `/api/students/${row.student_id}/photo?v=${encodeURIComponent(row.profile_photo)}`
+        : null,
+    }));
+    res.json(enriched);
   } catch (error) {
     console.error("/api/students failed:", error);
     res.status(500).json({
@@ -4049,7 +5293,7 @@ app.post("/api/students/parse-sqlite", sqliteImportUpload.single("file"), async 
   try {
     fs.writeFileSync(tmpFile, req.file.buffer);
     const parsedData = await new Promise((resolve, reject) => {
-      const tempDb = new sqlite3.Database(tmpFile, sqlite3.OPEN_READONLY, (openErr) => {
+      const tempDb = openPlaintextReadonlySqlite(tmpFile, (openErr) => {
         if (openErr) return reject(openErr);
         tempDb.all(
           "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY CASE WHEN LOWER(name) LIKE '%student%' THEN 0 ELSE 1 END, name",
@@ -4093,6 +5337,11 @@ app.post("/api/students/bulk-import", async (req, res) => {
 
   const rawList = Array.isArray(req.body?.students) ? req.body.students : [];
   const mode = req.body?.mode === "insert_only" ? "insert_only" : "upsert";
+  const rolloverActionRaw = String(req.body?.rolloverAction || "none").trim().toLowerCase();
+  const rolloverAction =
+    rolloverActionRaw === "mark_graduated_seniors" || rolloverActionRaw === "mark_missing_inactive"
+      ? rolloverActionRaw
+      : "none";
   const fallbackDepartment = normalizeDepartmentValue(req.body?.defaultDepartment) || "";
 
   if (rawList.length === 0) {
@@ -4105,13 +5354,16 @@ app.post("/api/students/bulk-import", async (req, res) => {
   let insertedCount = 0;
   let updatedCount = 0;
   let skippedCount = 0;
+  let archivedCount = 0;
+  const touchedStudentIds = new Set();
+  const importedDepartments = new Set();
   const nowIso = new Date().toISOString().slice(0, 10);
 
   try {
     await runAsync("BEGIN IMMEDIATE");
 
     const existingStudents = await allAsync(
-      "SELECT student_id, student_number, full_name, department FROM students",
+      "SELECT student_id, student_number, full_name, department, year_level, COALESCE(NULLIF(TRIM(enrollment_status), ''), 'Active') AS enrollment_status FROM students",
     );
     const byStudentNumber = new Map();
     const byNameAndDept = new Map();
@@ -4170,19 +5422,33 @@ app.post("/api/students/bulk-import", async (req, res) => {
       }
 
       const section = String(item?.section || "").trim();
-      const contactNo = String(item?.contactNo || item?.contact_no || item?.contactNumber || "").trim();
+      const strand = normalizeDepartmentValue(department || "") === "Senior High School"
+        ? normalizeShsStrandValue(item?.strand || item?.track || item?.shs_strand || "", section)
+        : "";
+      const contactNo = String(item?.contactNo || item?.contact_no || item?.contactNumber || "")
+        .replace(/\D/g, "")
+        .slice(0, CONTACT_NUMBER_MAX_DIGITS);
       const email = String(item?.email || "").trim();
       const guardianName = String(item?.guardian_name || item?.guardianName || "").trim();
       const address = String(item?.address || "").trim();
 
       let normalizedStudentNumber = studentNumber;
-      if (isDepEdDepartment(department || "College") && normalizedStudentNumber) {
-        const rawDigits = String(normalizedStudentNumber).replace(/\D/g, "");
-        if (!isValidDepEdLrn(rawDigits)) {
-          skippedCount += 1;
-          continue;
+      if (normalizedStudentNumber) {
+        if (isDepEdDepartment(department || "College")) {
+          const rawDigits = String(normalizedStudentNumber).replace(/\D/g, "");
+          if (!isValidDepEdLrn(rawDigits)) {
+            skippedCount += 1;
+            continue;
+          }
+          normalizedStudentNumber = rawDigits;
+        } else if (isCollegeDepartment(department || "College")) {
+          const sanitizedCol = sanitizeCollegeStudentId(normalizedStudentNumber);
+          if (!isValidCollegeStudentId(sanitizedCol)) {
+            skippedCount += 1;
+            continue;
+          }
+          normalizedStudentNumber = sanitizedCol;
         }
-        normalizedStudentNumber = rawDigits;
       }
 
       const normNum = normalizedStudentNumber ? normalizedStudentNumber.toLowerCase() : "";
@@ -4196,7 +5462,20 @@ app.post("/api/students/bulk-import", async (req, res) => {
           : byNameOnly.get(normName) || null;
       }
 
+      const rawStatus = String(item?.enrollment_status || item?.enrollmentStatus || "").trim().toLowerCase();
+      const enrollmentStatus =
+        rawStatus === "graduated"
+          ? "Graduated"
+          : rawStatus === "inactive"
+            ? "Inactive"
+            : "Active";
+
+      if (department) {
+        importedDepartments.add(department.toLowerCase());
+      }
+
       if (existing) {
+        touchedStudentIds.add(Number(existing.student_id));
         if (mode === "insert_only") {
           skippedCount += 1;
           continue;
@@ -4208,11 +5487,13 @@ app.post("/api/students/bulk-import", async (req, res) => {
                gender = COALESCE(NULLIF(?, ''), gender),
                department = COALESCE(NULLIF(?, ''), department),
                year_level = COALESCE(NULLIF(?, ''), year_level),
+               strand = COALESCE(NULLIF(?, ''), strand),
                section = COALESCE(NULLIF(?, ''), section),
                contactNo = COALESCE(NULLIF(?, ''), contactNo),
                email = COALESCE(NULLIF(?, ''), email),
                guardian_name = COALESCE(NULLIF(?, ''), guardian_name),
-               address = COALESCE(NULLIF(?, ''), address)
+               address = COALESCE(NULLIF(?, ''), address),
+               enrollment_status = ?
            WHERE student_id = ?`,
           [
             normalizedStudentNumber || "",
@@ -4220,11 +5501,13 @@ app.post("/api/students/bulk-import", async (req, res) => {
             gender,
             department || "",
             yearLevel,
+            strand,
             section,
             contactNo,
             email,
             guardianName,
             address,
+            enrollmentStatus,
             existing.student_id,
           ],
         );
@@ -4238,23 +5521,26 @@ app.post("/api/students/bulk-import", async (req, res) => {
       } else {
         const insertRes = await runAsync(
           `INSERT INTO students (
-             student_number, full_name, gender, department, year_level,
-             section, contactNo, email, guardian_name, address, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             student_number, full_name, gender, department, year_level, strand,
+             section, contactNo, email, guardian_name, address, enrollment_status, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             normalizedStudentNumber,
             fullName,
             gender || "",
             department || "College",
             yearLevel || "",
+            strand || "",
             section || "",
             contactNo || "",
             email || "",
             guardianName || "",
             address || "",
+            enrollmentStatus,
             nowIso,
           ],
         );
+        touchedStudentIds.add(Number(insertRes.lastID));
         indexStudentInMemory({
           student_id: insertRes.lastID,
           student_number: normalizedStudentNumber,
@@ -4265,11 +5551,39 @@ app.post("/api/students/bulk-import", async (req, res) => {
       }
     }
 
+    if (rolloverAction !== "none") {
+      const targetDepts = fallbackDepartment
+        ? new Set([fallbackDepartment.toLowerCase()])
+        : importedDepartments;
+      const terminalLevelRegex = /^(grade\s*(6|10|12)\b|4th\s*year\b|fourth\s*year\b)/i;
+      for (const existingRow of existingStudents) {
+        if (touchedStudentIds.has(Number(existingRow.student_id))) continue;
+        if (String(existingRow.student_number || "").toUpperCase().startsWith("OFFICER-")) continue;
+        const rowDept = String(existingRow.department || "").trim().toLowerCase();
+        if (targetDepts.size > 0 && !targetDepts.has(rowDept)) continue;
+        if (String(existingRow.enrollment_status || "Active").toLowerCase() !== "active") continue;
+
+        if (rolloverAction === "mark_graduated_seniors") {
+          if (terminalLevelRegex.test(String(existingRow.year_level || "").trim())) {
+            await runAsync("UPDATE students SET enrollment_status = 'Graduated' WHERE student_id = ?", [
+              existingRow.student_id,
+            ]);
+            archivedCount += 1;
+          }
+        } else if (rolloverAction === "mark_missing_inactive") {
+          await runAsync("UPDATE students SET enrollment_status = 'Inactive' WHERE student_id = ?", [
+            existingRow.student_id,
+          ]);
+          archivedCount += 1;
+        }
+      }
+    }
+
     await insertActivityLog(
       { adminId: req.auth.accountId },
       "add",
       "Student Database Masterlist Import",
-      `Imported student database (${insertedCount} added, ${updatedCount} updated, ${skippedCount} skipped out of ${rawList.length} records)`,
+      `Imported student database (${insertedCount} added, ${updatedCount} updated, ${skippedCount} skipped${archivedCount > 0 ? `, ${archivedCount} transitioned via ${rolloverAction}` : ""} out of ${rawList.length} records)`,
     );
 
     await runAsync("COMMIT");
@@ -4279,6 +5593,8 @@ app.post("/api/students/bulk-import", async (req, res) => {
       insertedCount,
       updatedCount,
       skippedCount,
+      archivedCount,
+      rolloverAction,
       totalProcessed: rawList.length,
     });
   } catch (error) {
@@ -4403,15 +5719,32 @@ app.post("/api/students", async (req, res) => {
       return res.status(400).json({ error: "Invalid department value." });
     }
 
+    const normalizedContact = normalizeContactNumberInput(contactNo);
+    if (!normalizedContact.valid) {
+      return res.status(400).json({
+        error: `Contact number must contain up to ${CONTACT_NUMBER_MAX_DIGITS} digits only.`,
+      });
+    }
+    const sanitizedContactNo = normalizedContact.value || "";
+
     const sanitizedId = isDepEdDepartment(normalizedDepartment)
       ? String(student_number).replace(/\D/g, "")
-      : String(student_number).trim();
+      : sanitizeCollegeStudentId(student_number);
     if (isDepEdDepartment(normalizedDepartment) && !isValidDepEdLrn(sanitizedId)) {
       return res.status(400).json({
         error:
           "DepEd Learner Reference Number (LRN) for Elementary to Senior High School must be exactly 12 digits.",
       });
     }
+    if (isCollegeDepartment(normalizedDepartment) && !isValidCollegeStudentId(sanitizedId)) {
+      return res.status(400).json({
+        error:
+          "College Student ID No. must be 5–20 alphanumeric/hyphen characters (e.g., 2026-00101 or 2026001001).",
+      });
+    }
+    const resolvedStrand = normalizedDepartment === "Senior High School"
+      ? normalizeShsStrandValue(req.body?.strand || "", section)
+      : "";
 
     if (["Senior High School", "College"].includes(normalizedDepartment)) {
       const duplicateCase = await getAsync(
@@ -4455,8 +5788,8 @@ app.post("/api/students", async (req, res) => {
     let insertedStudent;
     try {
       await runAsync(
-        `INSERT OR IGNORE INTO students (student_number, full_name, gender, department, year_level, section, contactNo, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [sanitizedId, full_name, gender, normalizedDepartment, year_level, section, contactNo || "", created_at]
+        `INSERT OR IGNORE INTO students (student_number, full_name, gender, department, year_level, strand, section, contactNo, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [sanitizedId, full_name, gender, normalizedDepartment, year_level, resolvedStrand, section, sanitizedContactNo, created_at]
       );
 
       const rows = await allAsync(`SELECT * FROM students WHERE student_number = ?`, [sanitizedId]);
@@ -4468,8 +5801,8 @@ app.post("/api/students", async (req, res) => {
       insertedStudent = rows[0];
 
       await runAsync(
-        `UPDATE students SET full_name = ?, gender = ?, department = ?, year_level = ?, section = ?, contactNo = COALESCE(NULLIF(?, ''), contactNo), created_at = ? WHERE student_id = ?`,
-        [full_name, gender, normalizedDepartment, year_level, section, contactNo || "", created_at, studentId]
+        `UPDATE students SET full_name = ?, gender = ?, department = ?, year_level = ?, strand = COALESCE(NULLIF(?, ''), strand), section = ?, contactNo = COALESCE(NULLIF(?, ''), contactNo), created_at = ? WHERE student_id = ?`,
+        [full_name, gender, normalizedDepartment, year_level, resolvedStrand, section, sanitizedContactNo, created_at, studentId]
       );
 
       const refreshed = await allAsync(`SELECT * FROM students WHERE student_id = ?`, [studentId]);
@@ -4508,7 +5841,7 @@ app.post("/api/students", async (req, res) => {
       year_level,
       section,
       normalizedDepartment,
-      contactNo || "",
+      sanitizedContactNo,
       violation_type,
       specific_violation || "",
       sanction || "",
@@ -4573,9 +5906,7 @@ app.get("/api/students/:studentId/details", async (req, res) => {
       return res.status(400).json({ error: "Invalid student ID." });
     }
 
-    console.log("profile request studentId=", studentId);
     const studentRows = await allAsync(`SELECT * FROM students WHERE student_id = ?`, [studentId]);
-    console.log("studentRows", studentRows);
     if (!studentRows.length) {
       return res.status(404).json({ error: "Student not found." });
     }
@@ -4585,8 +5916,7 @@ app.get("/api/students/:studentId/details", async (req, res) => {
       && departmentGroup(student.department) !== departmentGroup(req.auth.department)) {
       return res.status(403).json({ error: "You can only access students in your assigned department." });
     }
-    const violationColumns = await allAsync("PRAGMA table_info(violations)");
-    console.log("violationColumns", violationColumns);
+    const violationColumns = await getTableColumnsCached("violations");
     const hasViolationStudentId = violationColumns.some((col) => col.name === "student_id");
     const violationStudentNumberColumn = violationColumns.some((col) => col.name === "student_number")
       ? "student_number"
@@ -4602,15 +5932,16 @@ app.get("/api/students/:studentId/details", async (req, res) => {
         ? violationColumns.some((col) => col.name === "date_of_incident") ? "date_of_incident" : "dateOfIncident"
         : null;
 
+    const trimmedStudentNumber = String(student.student_number || "").trim();
     const violationConditions = [];
     const violationParams = [];
     if (hasViolationStudentId) {
       violationConditions.push("student_id = ?");
       violationParams.push(studentId);
     }
-    if (violationStudentNumberColumn) {
-      violationConditions.push(`${violationStudentNumberColumn} = ?`);
-      violationParams.push(student.student_number);
+    if (violationStudentNumberColumn && trimmedStudentNumber) {
+      violationConditions.push(`LOWER(TRIM(COALESCE(${violationStudentNumberColumn}, ''))) = LOWER(TRIM(?))`);
+      violationParams.push(trimmedStudentNumber);
     }
 
     const violationQuery = violationConditions.length > 0
@@ -4618,14 +5949,9 @@ app.get("/api/students/:studentId/details", async (req, res) => {
       }`
       : null;
 
-    console.log("violationQuery", violationQuery);
-    console.log("violationParams", violationParams);
-
     const violations = violationQuery
       ? await allAsync(violationQuery, violationParams)
       : [];
-
-    console.log("violations", violations);
 
     const normalizedViolations = violations.map((violation) => ({
       ...violation,
@@ -4635,6 +5961,18 @@ app.get("/api/students/:studentId/details", async (req, res) => {
       violation_attempt: violation.violation_attempt || violation.violationAttempt || null,
       encoded_by: violation.encoded_by || violation.encodedBy || null,
     }));
+
+    const complaintNumberCond = trimmedStudentNumber
+      ? `OR LOWER(TRIM(COALESCE(c.complainant_student_number, ''))) = LOWER(TRIM(?))`
+      : "";
+    const violationNumberCond = violationStudentNumberColumn && trimmedStudentNumber
+      ? ` OR LOWER(TRIM(COALESCE(v.${violationStudentNumberColumn}, ''))) = LOWER(TRIM(?))`
+      : "";
+
+    const complaintParams = [studentId];
+    if (trimmedStudentNumber) complaintParams.push(trimmedStudentNumber);
+    complaintParams.push(studentId, studentId);
+    if (violationStudentNumberColumn && trimmedStudentNumber) complaintParams.push(trimmedStudentNumber);
 
     const complaintRows = await allAsync(
       `SELECT c.complaint_id, c.student_id, c.assigned_officer_student_id,
@@ -4653,7 +5991,7 @@ app.get("/api/students/:studentId/details", async (req, res) => {
        LEFT JOIN students assigned_officer
          ON assigned_officer.student_id = c.assigned_officer_student_id
        WHERE c.student_id = ?
-          OR c.complainant_student_number = ?
+          ${complaintNumberCond}
           OR EXISTS (
                SELECT 1 FROM complaint_victims cv
                WHERE cv.complaint_id = c.complaint_id AND cv.student_id = ?
@@ -4661,13 +5999,18 @@ app.get("/api/students/:studentId/details", async (req, res) => {
           OR EXISTS (
                SELECT 1 FROM violations v
                WHERE v.complaint_id = c.complaint_id
-                 AND (v.student_id = ?${violationStudentNumberColumn ? ` OR v.${violationStudentNumberColumn} = ?` : ""})
+                 AND (v.student_id = ?${violationNumberCond})
              )
        ORDER BY datetime(c.date_filed) DESC`,
-      violationStudentNumberColumn
-        ? [studentId, student.student_number, studentId, studentId, student.student_number]
-        : [studentId, student.student_number, studentId, studentId]
+      complaintParams,
     );
+
+    const invParams = [studentId];
+    if (trimmedStudentNumber) invParams.push(trimmedStudentNumber);
+    invParams.push(studentId, studentId);
+    if (violationStudentNumberColumn && trimmedStudentNumber) invParams.push(trimmedStudentNumber);
+    invParams.push(studentId);
+
     const investigationRows = await allAsync(
       `SELECT i.investigation_id, i.complaint_id, i.student_id, i.email,
               i.personinvolved_name, i.personinvolved_role, i.personinvolved_contact,
@@ -4677,21 +6020,19 @@ app.get("/api/students/:studentId/details", async (req, res) => {
        FROM investigations i
        JOIN complaints c ON c.complaint_id = i.complaint_id
        WHERE c.student_id = ?
-          OR c.complainant_student_number = ?
+          ${complaintNumberCond}
           OR i.student_id = ?
           OR EXISTS (
                SELECT 1 FROM violations v
                WHERE v.complaint_id = i.complaint_id
-                 AND (v.student_id = ?${violationStudentNumberColumn ? ` OR v.${violationStudentNumberColumn} = ?` : ""})
+                 AND (v.student_id = ?${violationNumberCond})
              )
           OR EXISTS (
                SELECT 1 FROM complaint_victims cv
                WHERE cv.complaint_id = i.complaint_id AND cv.student_id = ?
              )
        ORDER BY datetime(i.date_filed) DESC, i.investigation_id DESC`,
-      violationStudentNumberColumn
-        ? [studentId, student.student_number, studentId, studentId, student.student_number, studentId]
-        : [studentId, student.student_number, studentId, studentId, studentId]
+      invParams,
     );
 
     const detailComplaintIds = [
@@ -4794,7 +6135,7 @@ app.get("/api/students/:studentId/details", async (req, res) => {
         case_reference_no: formatCaseReferenceNo(
           complaint.complaint_id,
           complaint.violation_type,
-          complaint.complaint_details,
+          normalizedComplaint.complaint_details,
         ),
         victims: victims.length > 0 ? victims : parseJsonArray(normalizedComplaint.victims),
         respondents: complaintRespondents.length > 0
@@ -4816,14 +6157,27 @@ app.get("/api/students/:studentId/details", async (req, res) => {
     });
 
     const investigations = investigationRows.map((investigation) => ({
-      ...investigation,
+      ...decryptInvestigationRecord(investigation),
       evidence_files: evidenceByComplaint.get(investigation.complaint_id) || [],
     }));
 
-    console.log("complaints", complaints);
-    console.log("investigations", investigations);
+    const hasCases =
+      normalizedViolations.length > 0 || complaints.length > 0 || investigations.length > 0;
+    const studentWithPhoto = {
+      ...student,
+      photo_url: student.profile_photo
+        ? `/api/students/${studentId}/photo?v=${encodeURIComponent(student.profile_photo)}`
+        : null,
+      has_cases: hasCases,
+    };
 
-    res.json({ student, violations: normalizedViolations, complaints, investigations });
+    res.json({
+      student: studentWithPhoto,
+      has_cases: hasCases,
+      violations: normalizedViolations,
+      complaints,
+      investigations,
+    });
   } catch (error) {
     console.error("/api/students/:studentId/details failed:", error);
     res.status(500).json({
@@ -4832,8 +6186,278 @@ app.get("/api/students/:studentId/details", async (req, res) => {
   }
 });
 
+const STUDENT_PHOTOS_DIR = path.join(EVIDENCE_STORAGE_DIR, "student-photos");
+
+const detectStudentPhotoType = (buffer) => {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
+  // JPEG: FF D8 FF
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return { mime: "image/jpeg", ext: "jpg" };
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    return { mime: "image/png", ext: "png" };
+  }
+  // GIF: GIF87a / GIF89a
+  const header6 = buffer.subarray(0, 6).toString("ascii");
+  if (header6 === "GIF87a" || header6 === "GIF89a") {
+    return { mime: "image/gif", ext: "gif" };
+  }
+  // WEBP: RIFF....WEBP
+  if (
+    buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buffer.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return { mime: "image/webp", ext: "webp" };
+  }
+  return null;
+};
+
+const resolveStudentPhotoFilePath = (storedName) => {
+  const safeBase = path.basename(String(storedName || "").trim());
+  if (!safeBase || safeBase === "." || safeBase === "..") return null;
+  return path.join(STUDENT_PHOTOS_DIR, safeBase);
+};
+
+const checkStudentHasCases = async (student) => {
+  const studentId = Number(student?.student_id);
+  const studentNumber = String(student?.student_number || "").trim();
+  const vioRow = await getAsync(
+    `SELECT 1 AS found FROM violations
+     WHERE student_id = ?${studentNumber ? " OR LOWER(TRIM(COALESCE(student_number, ''))) = LOWER(TRIM(?))" : ""}
+     LIMIT 1`,
+    studentNumber ? [studentId, studentNumber] : [studentId],
+  );
+  if (vioRow) return true;
+
+  const compRow = await getAsync(
+    `SELECT 1 AS found FROM complaints c
+     WHERE c.student_id = ?
+        ${studentNumber ? "OR LOWER(TRIM(COALESCE(c.complainant_student_number, ''))) = LOWER(TRIM(?))" : ""}
+        OR EXISTS (
+          SELECT 1 FROM complaint_victims cv
+          WHERE cv.complaint_id = c.complaint_id AND cv.student_id = ?
+        )
+     LIMIT 1`,
+    studentNumber ? [studentId, studentNumber, studentId] : [studentId, studentId],
+  );
+  if (compRow) return true;
+
+  const invRow = await getAsync(
+    `SELECT 1 AS found FROM investigations i
+     LEFT JOIN complaints c ON c.complaint_id = i.complaint_id
+     WHERE i.student_id = ?
+        OR c.student_id = ?
+        OR EXISTS (
+          SELECT 1 FROM complaint_victims cv
+          WHERE cv.complaint_id = i.complaint_id AND cv.student_id = ?
+        )
+     LIMIT 1`,
+    [studentId, studentId, studentId],
+  );
+  return Boolean(invRow);
+};
+
+const studentPhotoUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, callback) => {
+    const ext = path.extname(file.originalname || "").toLowerCase();
+    const allowedExt = [".jpg", ".jpeg", ".png", ".webp", ".gif"];
+    const allowedMime = ["image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif", "application/octet-stream"];
+    if (!allowedExt.includes(ext) && !allowedMime.includes(String(file.mimetype || "").toLowerCase())) {
+      callback(new Error("Student profile photo must be a JPG, PNG, WEBP, or GIF image."));
+      return;
+    }
+    callback(null, true);
+  },
+});
+
+app.get("/api/students/:studentId/photo", async (req, res) => {
+  try {
+    const studentId = parseInt(req.params.studentId, 10);
+    if (Number.isNaN(studentId)) {
+      return res.status(400).json({ error: "Invalid student ID." });
+    }
+    const student = await getAsync(
+      "SELECT student_id, department, profile_photo FROM students WHERE student_id = ?",
+      [studentId],
+    );
+    if (!student) {
+      return res.status(404).json({ error: "Student not found." });
+    }
+    if (
+      req.auth?.accountType === "sub_admin" &&
+      departmentGroup(student.department) !== departmentGroup(req.auth.department)
+    ) {
+      return res.status(403).json({ error: "You can only access students in your assigned department." });
+    }
+    const filePath = resolveStudentPhotoFilePath(student.profile_photo);
+    if (!filePath || !fs.existsSync(filePath)) {
+      return res.status(404).json({ error: "No profile photo found." });
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    const contentType =
+      ext === ".png"
+        ? "image/png"
+        : ext === ".webp"
+          ? "image/webp"
+          : ext === ".gif"
+            ? "image/gif"
+            : "image/jpeg";
+    const photoBuffer = decryptVaultFileBuffer(fs.readFileSync(filePath));
+    res.setHeader("Content-Type", contentType);
+    res.setHeader("Cache-Control", "private, max-age=300");
+    return res.send(photoBuffer);
+  } catch (error) {
+    console.error("GET /api/students/:studentId/photo failed:", error);
+    return res.status(500).json({ error: "Failed to load student profile photo." });
+  }
+});
+
+app.post(
+  "/api/students/:studentId/photo",
+  (req, res, next) => {
+    studentPhotoUpload.single("photo")(req, res, (uploadErr) => {
+      if (uploadErr) {
+        const status = uploadErr instanceof multer.MulterError && uploadErr.code === "LIMIT_FILE_SIZE" ? 413 : 400;
+        return res.status(status).json({
+          error:
+            uploadErr instanceof multer.MulterError && uploadErr.code === "LIMIT_FILE_SIZE"
+              ? "Student profile photo must be 5 MB or smaller."
+              : uploadErr.message || "Invalid photo file.",
+        });
+      }
+      return next();
+    });
+  },
+  async (req, res) => {
+    try {
+      const studentId = parseInt(req.params.studentId, 10);
+      if (Number.isNaN(studentId)) {
+        return res.status(400).json({ error: "Invalid student ID." });
+      }
+      if (!["admin", "sub_admin"].includes(String(req.auth?.accountType || ""))) {
+        return res.status(403).json({ error: "Only administrators can upload student profile photos." });
+      }
+      const student = await getAsync("SELECT * FROM students WHERE student_id = ?", [studentId]);
+      if (!student) {
+        return res.status(404).json({ error: "Student not found." });
+      }
+      if (
+        req.auth.accountType === "sub_admin" &&
+        departmentGroup(student.department) !== departmentGroup(req.auth.department)
+      ) {
+        return res.status(403).json({ error: "You can only update student photos in your assigned department." });
+      }
+
+      const hasCases = await checkStudentHasCases(student);
+      if (!hasCases) {
+        return res.status(400).json({
+          error: "Student profile photos can only be uploaded for students with recorded cases.",
+        });
+      }
+
+      const file = req.file;
+      if (!file || !Buffer.isBuffer(file.buffer)) {
+        return res.status(400).json({ error: "Select an image file to upload." });
+      }
+      const detected = detectStudentPhotoType(file.buffer);
+      if (!detected) {
+        return res.status(400).json({ error: "File must be a valid JPG, PNG, WEBP, or GIF image." });
+      }
+
+      fs.mkdirSync(STUDENT_PHOTOS_DIR, { recursive: true });
+      const fileName = `student-${studentId}-${crypto.randomBytes(8).toString("hex")}.${detected.ext}`;
+      const destPath = path.join(STUDENT_PHOTOS_DIR, fileName);
+      fs.writeFileSync(destPath, encryptVaultFileBuffer(file.buffer));
+
+      const previousPath = resolveStudentPhotoFilePath(student.profile_photo);
+      await runAsync("UPDATE students SET profile_photo = ? WHERE student_id = ?", [fileName, studentId]);
+      if (previousPath && previousPath !== destPath) {
+        try {
+          if (fs.existsSync(previousPath)) fs.unlinkSync(previousPath);
+        } catch (_) { }
+      }
+
+      const logActor =
+        req.auth.accountType === "sub_admin"
+          ? { subAdminId: req.auth.accountId }
+          : { adminId: req.auth.accountId };
+      insertActivityLog(
+        logActor,
+        "edit",
+        `Student Photo: ${student.full_name} (${student.student_number || studentId})`,
+        `Uploaded profile photo for student with active/recorded case in ${student.department || "General"}`,
+      ).catch(() => { });
+
+      const photoUrl = `/api/students/${studentId}/photo?v=${encodeURIComponent(fileName)}`;
+      return res.json({ success: true, profile_photo: fileName, photo_url: photoUrl });
+    } catch (error) {
+      console.error("POST /api/students/:studentId/photo failed:", error);
+      return res.status(500).json({ error: "Failed to upload student profile photo." });
+    }
+  },
+);
+
+app.delete("/api/students/:studentId/photo", async (req, res) => {
+  try {
+    const studentId = parseInt(req.params.studentId, 10);
+    if (Number.isNaN(studentId)) {
+      return res.status(400).json({ error: "Invalid student ID." });
+    }
+    if (!["admin", "sub_admin"].includes(String(req.auth?.accountType || ""))) {
+      return res.status(403).json({ error: "Only administrators can remove student profile photos." });
+    }
+    const student = await getAsync("SELECT * FROM students WHERE student_id = ?", [studentId]);
+    if (!student) {
+      return res.status(404).json({ error: "Student not found." });
+    }
+    if (
+      req.auth.accountType === "sub_admin" &&
+      departmentGroup(student.department) !== departmentGroup(req.auth.department)
+    ) {
+      return res.status(403).json({ error: "You can only update student photos in your assigned department." });
+    }
+
+    const previousPath = resolveStudentPhotoFilePath(student.profile_photo);
+    await runAsync("UPDATE students SET profile_photo = NULL WHERE student_id = ?", [studentId]);
+    if (previousPath) {
+      try {
+        if (fs.existsSync(previousPath)) fs.unlinkSync(previousPath);
+      } catch (_) { }
+    }
+
+    const logActor =
+      req.auth.accountType === "sub_admin"
+        ? { subAdminId: req.auth.accountId }
+        : { adminId: req.auth.accountId };
+    insertActivityLog(
+      logActor,
+      "delete",
+      `Student Photo: ${student.full_name} (${student.student_number || studentId})`,
+      `Removed profile photo for student in ${student.department || "General"}`,
+    ).catch(() => { });
+
+    return res.json({ success: true, profile_photo: null, photo_url: null });
+  } catch (error) {
+    console.error("DELETE /api/students/:studentId/photo failed:", error);
+    return res.status(500).json({ error: "Failed to remove student profile photo." });
+  }
+});
+
 app.get("/api/dashboard/grade-counts", async (req, res) => {
   try {
+    const schoolYearCtx = await resolveRequestedSchoolYear(req);
     const departmentParam = req.query.department?.toString();
     const normalizedDepartment = normalizeDepartmentValue(departmentParam);
 
@@ -4857,16 +6481,22 @@ app.get("/api/dashboard/grade-counts", async (req, res) => {
     const gradeByNormalizedName = new Map(
       grades.map((grade) => [grade.toLowerCase(), grade]),
     );
+    const syParams = [];
+    const syClause = buildSchoolYearClause("v", schoolYearCtx, syParams);
+    const violationStateClause = schoolYearCtx.isArchivedView
+      ? "1=1"
+      : buildActiveUnresolvedViolationClause("v");
     const rows = await allAsync(
       `
         SELECT LOWER(TRIM(v.year_level)) AS grade, COUNT(*) AS count
         FROM violations AS v
         WHERE v.department IN (${departmentPlaceholders})
           AND LOWER(TRIM(v.year_level)) IN (${gradePlaceholders})
-          AND ${buildActiveUnresolvedViolationClause("v")}
+          AND ${violationStateClause}
+          AND ${syClause}
         GROUP BY LOWER(TRIM(v.year_level))
       `,
-      [...departmentFilterValues, ...grades.map((grade) => grade.toLowerCase())],
+      [...departmentFilterValues, ...grades.map((grade) => grade.toLowerCase()), ...syParams],
     );
 
     rows.forEach(({ grade, count }) => {
@@ -4964,6 +6594,7 @@ app.get("/api/dashboard/department-record-counts", async (req, res) => {
 
 app.get("/api/dashboard/violation-severity-counts", async (req, res) => {
   try {
+    const schoolYearCtx = await resolveRequestedSchoolYear(req);
     const department = normalizeDepartmentValue(req.query.department?.toString());
     const departmentValues = department ? getDepartmentFilterValues(department) : [];
     if (!departmentValues.length) {
@@ -4971,6 +6602,11 @@ app.get("/api/dashboard/violation-severity-counts", async (req, res) => {
     }
 
     const placeholders = departmentValues.map(() => "?").join(", ");
+    const syParams = [];
+    const syClause = buildSchoolYearClause("v", schoolYearCtx, syParams);
+    const violationStateClause = schoolYearCtx.isArchivedView
+      ? "1=1"
+      : buildActiveUnresolvedViolationClause("v");
     const rows = await allAsync(
       `SELECT
          CASE
@@ -4990,11 +6626,12 @@ app.get("/api/dashboard/violation-severity-counts", async (req, res) => {
            )
          WHERE s.department IN (${placeholders})
              AND v.department IN (${placeholders})
-             AND ${buildActiveUnresolvedViolationClause("v")}
+             AND ${violationStateClause}
+             AND ${syClause}
            GROUP BY s.student_id
        ) AS student_violations
        GROUP BY category`,
-      [...departmentValues, ...departmentValues],
+      [...departmentValues, ...departmentValues, ...syParams],
     );
 
     const counts = { Minor: 0, Major: 0, Grave: 0 };
@@ -5012,6 +6649,16 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
   try {
     const scope = String(req.query.scope || "").toLowerCase().trim();
     const value = String(req.query.value || "").trim();
+    const schoolYearCtx = await resolveRequestedSchoolYear(req);
+    const effectiveYearCtx =
+      scope === "year" && /^\d{4}-\d{4}$/.test(value) && req.auth?.accountType === "admin"
+        ? {
+          activeSchoolYear: schoolYearCtx.activeSchoolYear,
+          selectedSchoolYear: value,
+          isAllYears: false,
+          isArchivedView: value !== schoolYearCtx.activeSchoolYear,
+        }
+        : schoolYearCtx;
     const rawDepartment = req.auth?.accountType === "sub_admin"
       ? req.auth.department
       : (req.query.department?.toString() || "");
@@ -5023,6 +6670,8 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
     if (scope === "category") {
       const cat = value.toLowerCase().trim();
       if (cat.includes("victim")) {
+        const params = [];
+        const syClause = buildSchoolYearClause("c", effectiveYearCtx, params);
         let sql = `
           SELECT
             cv.victim_id AS id,
@@ -5043,15 +6692,14 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
           FROM complaint_victims cv
           LEFT JOIN students s ON s.student_id = cv.student_id
           LEFT JOIN complaints c ON c.complaint_id = cv.complaint_id
-          WHERE 1=1
+          WHERE ${syClause}
         `;
-        const params = [];
         if (deptFilterValues.length > 0) {
           sql += ` AND (s.department IN (${deptPlaceholders}) OR c.complainant_department IN (${deptPlaceholders}))`;
           params.push(...deptFilterValues, ...deptFilterValues);
         }
         sql += ` ORDER BY datetime(COALESCE(c.date_of_incident, c.date_filed)) DESC`;
-        const rows = await allAsync(sql, params);
+        const rows = (await allAsync(sql, params)).map((r) => ({ ...r, details: decryptVaultText(r.details) }));
         return res.json({
           scope: "category",
           category: "victims",
@@ -5063,6 +6711,8 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
       }
 
       if (cat.includes("witness")) {
+        const params = [];
+        const syClause = buildSchoolYearClause("c", effectiveYearCtx, params);
         let sql = `
           SELECT
             cw.witness_id AS id,
@@ -5079,15 +6729,14 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
             'Logged' AS status
           FROM complaint_witnesses cw
           LEFT JOIN complaints c ON c.complaint_id = cw.complaint_id
-          WHERE 1=1
+          WHERE ${syClause}
         `;
-        const params = [];
         if (deptFilterValues.length > 0) {
           sql += ` AND (cw.department IN (${deptPlaceholders}) OR c.complainant_department IN (${deptPlaceholders}))`;
           params.push(...deptFilterValues, ...deptFilterValues);
         }
         sql += ` ORDER BY datetime(COALESCE(c.date_of_incident, c.date_filed)) DESC`;
-        const rows = await allAsync(sql, params);
+        const rows = (await allAsync(sql, params)).map((r) => ({ ...r, details: decryptVaultText(r.details) }));
         return res.json({
           scope: "category",
           category: "witnesses",
@@ -5099,6 +6748,8 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
       }
 
       if (cat.includes("complaint")) {
+        const params = [];
+        const syClause = buildSchoolYearClause("c", effectiveYearCtx, params);
         let sql = `
           SELECT
             c.complaint_id AS id,
@@ -5118,15 +6769,14 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
             'Complaint' AS record_type
           FROM complaints c
           LEFT JOIN investigations i ON i.complaint_id = c.complaint_id
-          WHERE 1=1
+          WHERE ${syClause}
         `;
-        const params = [];
         if (deptFilterValues.length > 0) {
           sql += ` AND c.complainant_department IN (${deptPlaceholders})`;
           params.push(...deptFilterValues);
         }
         sql += ` ORDER BY datetime(COALESCE(c.date_filed, c.date_of_incident)) DESC`;
-        const rows = await allAsync(sql, params);
+        const rows = (await allAsync(sql, params)).map((r) => ({ ...r, details: decryptVaultText(r.details) }));
         return res.json({
           scope: "category",
           category: "complaints",
@@ -5138,6 +6788,11 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
       }
 
       if (cat.includes("violator")) {
+        const params = [];
+        const syClause = buildSchoolYearClause("v", effectiveYearCtx, params);
+        const violatorActiveClause = effectiveYearCtx.isArchivedView
+          ? "1=1"
+          : buildActiveUnresolvedViolationClause("v");
         let sql = `
           SELECT
             COALESCE(s.student_id, v.student_id) AS id,
@@ -5159,9 +6814,8 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
             s.student_id = v.student_id OR
             (NULLIF(TRIM(v.student_number), '') IS NOT NULL AND LOWER(TRIM(s.student_number)) = LOWER(TRIM(v.student_number)))
           )
-          WHERE ${buildActiveUnresolvedViolationClause("v")}
+          WHERE ${violatorActiveClause} AND ${syClause}
         `;
-        const params = [];
         if (deptFilterValues.length > 0) {
           sql += ` AND (v.department IN (${deptPlaceholders}) OR s.department IN (${deptPlaceholders}))`;
           params.push(...deptFilterValues, ...deptFilterValues);
@@ -5182,9 +6836,11 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
       }
     }
 
-    const includeResolved = req.query.include_resolved === "true";
+    const includeResolved = req.query.include_resolved === "true" || effectiveYearCtx.isArchivedView || scope === "year";
 
     // ── Drill down into Violations: Department, Total, Gender, Grade, Severity, Academic Year, Quarter ──
+    const params = [];
+    const syClause = buildSchoolYearClause("v", effectiveYearCtx, params);
     let sql = `
       SELECT
         v.violation_id AS id,
@@ -5193,11 +6849,13 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
         COALESCE(v.gender, s.gender, 'Unspecified') AS gender,
         COALESCE(v.department, s.department, 'Unassigned') AS department,
         COALESCE(v.year_level, s.year_level, 'N/A') AS year_level,
+        COALESCE(NULLIF(TRIM(s.strand), ''), '') AS strand,
         COALESCE(v.section, s.section, 'N/A') AS section,
         COALESCE(v.contactNo, s.contactNo, 'N/A') AS contact_no,
         COALESCE(v.violation_type, 'General Violation') AS violation_type,
         COALESCE(v.specific_violation, '') AS specific_violation,
         COALESCE(v.sanction, 'None assigned') AS sanction,
+        COALESCE(NULLIF(TRIM(v.school_year), ''), ?) AS school_year,
         CASE
           WHEN LOWER(TRIM(COALESCE(v.status, ''))) IN ('resolved', 'closed', 'dismissed')
             OR LOWER(TRIM(COALESCE(inv.current_status, ''))) IN ('resolved', 'closed', 'dismissed')
@@ -5220,9 +6878,9 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
         ORDER BY i2.investigation_id DESC
         LIMIT 1
       )
-      WHERE ${includeResolved ? "1=1" : buildActiveUnresolvedViolationClause("v")}
+      WHERE ${includeResolved ? "1=1" : buildActiveUnresolvedViolationClause("v")} AND ${syClause}
     `;
-    const params = [];
+    params.unshift(effectiveYearCtx.activeSchoolYear);
 
     // Department filter
     if (scope === "department" || (deptFilterValues.length > 0 && scope !== "total_violations")) {
@@ -5248,44 +6906,36 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
     if (scope === "severity" && value) {
       const sev = value.toLowerCase();
       const activeSubClause = includeResolved ? "1=1" : buildActiveUnresolvedViolationClause("v2");
+      const sySubParams = [];
+      const sySubClause = buildSchoolYearClause("v2", effectiveYearCtx, sySubParams);
       if (sev === "minor") {
         sql += ` AND v.student_id IN (
           SELECT s2.student_id FROM violations v2
           JOIN students s2 ON s2.student_id = v2.student_id
-          WHERE ${activeSubClause}
+          WHERE ${activeSubClause} AND ${sySubClause}
           GROUP BY s2.student_id HAVING COUNT(DISTINCT v2.violation_id) BETWEEN 1 AND 3
         )`;
+        params.push(...sySubParams);
       } else if (sev === "major") {
         sql += ` AND v.student_id IN (
           SELECT s2.student_id FROM violations v2
           JOIN students s2 ON s2.student_id = v2.student_id
-          WHERE ${activeSubClause}
+          WHERE ${activeSubClause} AND ${sySubClause}
           GROUP BY s2.student_id HAVING COUNT(DISTINCT v2.violation_id) BETWEEN 4 AND 6
         )`;
+        params.push(...sySubParams);
       } else if (sev === "grave") {
         sql += ` AND v.student_id IN (
           SELECT s2.student_id FROM violations v2
           JOIN students s2 ON s2.student_id = v2.student_id
-          WHERE ${activeSubClause}
+          WHERE ${activeSubClause} AND ${sySubClause}
           GROUP BY s2.student_id HAVING COUNT(DISTINCT v2.violation_id) >= 7
         )`;
+        params.push(...sySubParams);
       }
     }
 
-    // Academic year filter (e.g. "2025-2026")
-    if (scope === "year" && value) {
-      const [startStr] = value.split("-");
-      const startYear = parseInt(startStr, 10);
-      if (!isNaN(startYear)) {
-        sql += ` AND (
-          (strftime('%Y', COALESCE(v.date_of_incident, v.created_at)) = ? AND CAST(strftime('%m', COALESCE(v.date_of_incident, v.created_at)) AS INTEGER) >= 7)
-          OR
-          (strftime('%Y', COALESCE(v.date_of_incident, v.created_at)) = ? AND CAST(strftime('%m', COALESCE(v.date_of_incident, v.created_at)) AS INTEGER) < 7)
-        )`;
-        params.push(String(startYear), String(startYear + 1));
-      }
-    }
-
+    // Academic year drill-down already applies effectiveYearCtx via syClause above.
     sql += ` ORDER BY datetime(COALESCE(v.date_of_incident, v.created_at)) DESC`;
 
     const rows = await allAsync(sql, params);
@@ -5305,6 +6955,7 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
 
 app.get("/api/dashboard/metrics", async (req, res) => {
   try {
+    const schoolYearCtx = await resolveRequestedSchoolYear(req);
     const students = await allAsync(`
       SELECT department, gender, created_at
       FROM students
@@ -5322,18 +6973,62 @@ app.get("/api/dashboard/metrics", async (req, res) => {
       "Senior High": 0,
       College: 0,
     };
-    const [victimCount, witnessCount, complaintCount, violationCountsByDepartment, violatingPeople, violationDates] = await Promise.all([
-      getAsync("SELECT COUNT(DISTINCT student_id) AS count FROM complaint_victims"),
-      getAsync("SELECT COUNT(*) AS count FROM complaint_witnesses"),
-      getAsync("SELECT COUNT(*) AS count FROM complaints"),
-      allAsync(`
-        SELECT v.department, COUNT(*) AS count
-        FROM violations AS v
-        WHERE ${buildActiveUnresolvedViolationClause("v")}
-        GROUP BY v.department
-      `),
-      allAsync(`
-        SELECT
+
+    const victimParams = [];
+    const victimSyClause = buildSchoolYearClause("c", schoolYearCtx, victimParams);
+    const witnessParams = [];
+    const witnessSyClause = buildSchoolYearClause("c", schoolYearCtx, witnessParams);
+    const complaintParams = [];
+    const complaintSyClause = buildSchoolYearClause("c", schoolYearCtx, complaintParams);
+    const deptCountParams = [];
+    const deptCountSyClause = buildSchoolYearClause("v", schoolYearCtx, deptCountParams);
+    const peopleParams = [];
+    const peopleSyClause = buildSchoolYearClause("v", schoolYearCtx, peopleParams);
+    const datesParams = [];
+    const datesSyClause = buildSchoolYearClause("v", schoolYearCtx, datesParams);
+
+    const violationStateClause = schoolYearCtx.isArchivedView
+      ? "1=1"
+      : buildActiveUnresolvedViolationClause("v");
+
+    const [
+      victimCount,
+      witnessCount,
+      complaintCount,
+      violationCountsByDepartment,
+      violatingPeople,
+      violationDates,
+      allYearViolationRows,
+    ] = await Promise.all([
+      getAsync(
+        `SELECT COUNT(DISTINCT cv.student_id) AS count
+         FROM complaint_victims cv
+         LEFT JOIN complaints c ON c.complaint_id = cv.complaint_id
+         WHERE ${victimSyClause}`,
+        victimParams,
+      ),
+      getAsync(
+        `SELECT COUNT(*) AS count
+         FROM complaint_witnesses cw
+         LEFT JOIN complaints c ON c.complaint_id = cw.complaint_id
+         WHERE ${witnessSyClause}`,
+        witnessParams,
+      ),
+      getAsync(
+        `SELECT COUNT(*) AS count
+         FROM complaints c
+         WHERE ${complaintSyClause}`,
+        complaintParams,
+      ),
+      allAsync(
+        `SELECT v.department, COUNT(*) AS count
+         FROM violations AS v
+         WHERE ${violationStateClause} AND ${deptCountSyClause}
+         GROUP BY v.department`,
+        deptCountParams,
+      ),
+      allAsync(
+        `SELECT
           v.department,
           COALESCE(
             (
@@ -5378,13 +7073,21 @@ app.get("/api/dashboard/metrics", async (req, res) => {
             END
           ) AS identifier
         FROM violations AS v
-        WHERE ${buildActiveUnresolvedViolationClause("v")}
-      `),
-      allAsync(`
-        SELECT v.date_of_incident, v.created_at
-        FROM violations AS v
-        WHERE ${buildActiveUnresolvedViolationClause("v")}
-      `),
+        WHERE ${violationStateClause} AND ${peopleSyClause}`,
+        peopleParams,
+      ),
+      allAsync(
+        `SELECT v.date_of_incident, v.created_at, v.school_year
+         FROM violations AS v
+         WHERE ${violationStateClause} AND ${datesSyClause}`,
+        datesParams,
+      ),
+      allAsync(
+        `SELECT COALESCE(NULLIF(TRIM(v.school_year), ''), ?) AS school_year, COUNT(*) AS total
+         FROM violations AS v
+         GROUP BY COALESCE(NULLIF(TRIM(v.school_year), ''), ?)`,
+        [schoolYearCtx.activeSchoolYear, schoolYearCtx.activeSchoolYear],
+      ),
     ]);
     const studentsByDepartment = new Map();
     const uniqueViolatorIdentifiers = new Set();
@@ -5430,7 +7133,12 @@ app.get("/api/dashboard/metrics", async (req, res) => {
       Male: maleViolatorIdentifiers.size,
       Female: femaleViolatorIdentifiers.size,
     };
-    const yearKeys = ["2025-2026", "2026-2027"];
+    const yearKeySet = new Set(["2025-2026", "2026-2027", schoolYearCtx.activeSchoolYear]);
+    allYearViolationRows.forEach((row) => {
+      const sy = String(row.school_year || "").trim();
+      if (sy) yearKeySet.add(sy);
+    });
+    const yearKeys = Array.from(yearKeySet).sort((a, b) => a.localeCompare(b));
     const byYear = yearKeys.reduce((acc, year) => {
       acc[year] = { elem: 0, jh: 0, sh: 0, col: 0, male: 0, female: 0, total: 0 };
       return acc;
@@ -5460,14 +7168,17 @@ app.get("/api/dashboard/metrics", async (req, res) => {
 
     const years = yearKeys;
     const trendCounts = new Map(yearKeys.map((year) => [year, 0]));
-    violationDates.forEach(({ date_of_incident, created_at }) => {
-      const year = getAcademicYear(date_of_incident || created_at);
-      if (!trendCounts.has(year)) return;
-      trendCounts.set(year, trendCounts.get(year) + 1);
+    allYearViolationRows.forEach((row) => {
+      const sy = String(row.school_year || "").trim();
+      if (!sy) return;
+      trendCounts.set(sy, (trendCounts.get(sy) || 0) + Number(row.total || 0));
     });
     const trend = yearKeys.map((year) => ({ year, total: trendCounts.get(year) || 0 }));
 
     res.json({
+      activeSchoolYear: schoolYearCtx.activeSchoolYear,
+      selectedSchoolYear: schoolYearCtx.selectedSchoolYear,
+      isArchivedView: schoolYearCtx.isArchivedView,
       years,
       byYear,
       trend,
@@ -5542,12 +7253,25 @@ app.get("/api/academic-period", async (req, res) => {
         [department, schoolYear, department],
       )
       : null;
+    let activeUnresolvedCasesCount = 0;
+    if (req.auth?.accountType === "admin" && !department) {
+      const unresolvedParams = [schoolYear, schoolYear];
+      const unresolvedRow = await getAsync(
+        `SELECT COUNT(*) AS count
+         FROM violations v
+         WHERE ${buildActiveUnresolvedViolationClause("v")}
+           AND COALESCE(NULLIF(TRIM(v.school_year), ''), ?) = ?`,
+        unresolvedParams,
+      );
+      activeUnresolvedCasesCount = Number(unresolvedRow?.count || 0);
+    }
     res.json({
       schoolYear,
       startMonth,
       endMonth,
       updatedAt: yearRow?.updated_at || null,
       period: period || null,
+      activeUnresolvedCasesCount,
     });
   } catch (error) {
     console.error("Failed to load academic period", error);
@@ -5571,10 +7295,10 @@ app.put("/api/academic-period", async (req, res) => {
 
     if (rawDepartment) {
       if (!department) return res.status(400).json({ error: "A valid department is required." });
-      const expectedPeriodType = ["Elementary", "Junior High School"].includes(department)
-        ? "Quarter"
+      const expectedPeriodType = ["Elementary", "Junior High School", "Senior High School"].includes(department)
+        ? "Trimester"
         : "Semester";
-      const periodLimit = expectedPeriodType === "Quarter" ? 4 : 2;
+      const periodLimit = expectedPeriodType === "Trimester" ? 3 : 2;
       if (periodType !== expectedPeriodType || !Number.isInteger(periodNumber) || periodNumber < 1 || periodNumber > periodLimit) {
         return res.status(400).json({ error: `A valid ${expectedPeriodType.toLowerCase()} number is required for ${department}.` });
       }
@@ -5688,7 +7412,7 @@ app.put("/api/academic-period", async (req, res) => {
     }
 
     const adminAccount = await getAsync(
-      "SELECT id FROM admin WHERE username = ? OR email = ?",
+      "SELECT id, password FROM admin WHERE username = ? OR email = ?",
       [username, username],
     );
     if (!adminAccount) return res.status(403).json({ error: "Super Admin account not found." });
@@ -5698,6 +7422,20 @@ app.put("/api/academic-period", async (req, res) => {
     );
     const existingMap = new Map(existingRows.map((r) => [r.setting_key, r.setting_value]));
     const previousSchoolYear = existingMap.get("active_school_year");
+    if (previousSchoolYear && previousSchoolYear !== schoolYear) {
+      const confirmPassword = String(req.body?.confirmPassword || "");
+      if (!confirmPassword) {
+        return res.status(400).json({
+          error: "Super Admin password confirmation is required to switch the active school year.",
+        });
+      }
+      const passwordOk = await verifyPassword(confirmPassword, adminAccount.password);
+      if (!passwordOk) {
+        return res.status(401).json({
+          error: "Incorrect Super Admin password. Active school year was not changed.",
+        });
+      }
+    }
     const nextStartMonth = normalizedStartMonth || normalizeAcademicMonth(existingMap.get("academic_start_month")) || "August";
     const nextEndMonth = normalizedEndMonth || normalizeAcademicMonth(existingMap.get("academic_end_month")) || "June";
 
@@ -5716,15 +7454,15 @@ app.put("/api/academic-period", async (req, res) => {
           [key, val],
         );
       }
-      const updatedPeriods = await runAsync(
-        "UPDATE academic_settings SET school_year = ? WHERE school_year <> ?",
-        [schoolYear, schoolYear],
-      );
+      let updatedPeriods = { changes: 0 };
       if (previousSchoolYear !== schoolYear) {
-        await runAsync(
+        // Preserve historical academic_settings rows intact for Super Admin audit & archive browsing;
+        // only deactivate currently active prior-year department periods.
+        updatedPeriods = await runAsync(
           `UPDATE academic_settings
-           SET is_active = 0, "ends" = CURRENT_TIMESTAMP
-           WHERE is_active = 1`,
+           SET is_active = 0, "ends" = COALESCE("ends", CURRENT_TIMESTAMP)
+           WHERE is_active = 1 AND school_year <> ?`,
+          [schoolYear],
         );
       }
       await runAsync("COMMIT");
@@ -5736,6 +7474,7 @@ app.put("/api/academic-period", async (req, res) => {
       );
       res.json({
         schoolYear,
+        previousSchoolYear: previousSchoolYear || schoolYear,
         startMonth: nextStartMonth,
         endMonth: nextEndMonth,
         updatedAcademicPeriodRows: updatedPeriods.changes,
@@ -5750,6 +7489,167 @@ app.put("/api/academic-period", async (req, res) => {
   }
 });
 
+app.get("/api/academic-years/archive-summary", async (req, res) => {
+  try {
+    if (req.auth?.accountType !== "admin") {
+      return res.status(403).json({
+        error: "Only the Super Admin can view the historical academic years directory.",
+      });
+    }
+    const activeSchoolYear = await getActiveSchoolYearSetting();
+    const settingsRows = await allAsync(
+      "SELECT setting_key, setting_value FROM app_settings WHERE setting_key IN ('academic_start_month', 'academic_end_month')",
+    );
+    const settingsMap = new Map(settingsRows.map((row) => [row.setting_key, row.setting_value]));
+    const defaultStartMonth = normalizeAcademicMonth(settingsMap.get("academic_start_month")) || "August";
+    const defaultEndMonth = normalizeAcademicMonth(settingsMap.get("academic_end_month")) || "June";
+
+    const [violationStats, complaintStats, investigationStats, resolutionStats, academicSettingYears] =
+      await Promise.all([
+        allAsync(
+          `SELECT COALESCE(NULLIF(TRIM(v.school_year), ''), ?) AS school_year,
+                  COUNT(*) AS violations_count,
+                  SUM(CASE
+                    WHEN LOWER(TRIM(COALESCE(v.status, ''))) IN ('resolved', 'closed', 'dismissed')
+                      OR LOWER(TRIM(COALESCE(inv.current_status, ''))) IN ('resolved', 'closed', 'dismissed')
+                      THEN 1 ELSE 0
+                  END) AS resolved_violations_count,
+                  SUM(CASE WHEN LOWER(TRIM(COALESCE(v.violation_type, ''))) LIKE '%grave%' THEN 1 ELSE 0 END) AS grave_violations_count,
+                  MIN(COALESCE(NULLIF(TRIM(v.date_of_incident), ''), v.created_at)) AS first_recorded_at,
+                  MAX(COALESCE(NULLIF(TRIM(v.date_of_incident), ''), v.created_at)) AS last_recorded_at
+           FROM violations v
+           LEFT JOIN investigations inv ON inv.investigation_id = (
+             SELECT i2.investigation_id FROM investigations i2
+             WHERE i2.complaint_id = v.complaint_id
+             ORDER BY i2.investigation_id DESC LIMIT 1
+           )
+           GROUP BY COALESCE(NULLIF(TRIM(v.school_year), ''), ?)`,
+          [activeSchoolYear, activeSchoolYear],
+        ),
+        allAsync(
+          `SELECT COALESCE(NULLIF(TRIM(school_year), ''), ?) AS school_year,
+                  COUNT(*) AS complaints_count,
+                  MIN(COALESCE(NULLIF(TRIM(date_filed), ''), date_of_incident)) AS first_recorded_at,
+                  MAX(COALESCE(NULLIF(TRIM(date_filed), ''), date_of_incident)) AS last_recorded_at
+           FROM complaints
+           GROUP BY COALESCE(NULLIF(TRIM(school_year), ''), ?)`,
+          [activeSchoolYear, activeSchoolYear],
+        ),
+        allAsync(
+          `SELECT COALESCE(NULLIF(TRIM(school_year), ''), ?) AS school_year,
+                  COUNT(*) AS investigations_count
+           FROM investigations
+           GROUP BY COALESCE(NULLIF(TRIM(school_year), ''), ?)`,
+          [activeSchoolYear, activeSchoolYear],
+        ),
+        allAsync(
+          `SELECT COALESCE(NULLIF(TRIM(school_year), ''), ?) AS school_year,
+                  COUNT(*) AS resolutions_count
+           FROM student_resolutions
+           GROUP BY COALESCE(NULLIF(TRIM(school_year), ''), ?)`,
+          [activeSchoolYear, activeSchoolYear],
+        ),
+        allAsync(
+          `SELECT DISTINCT school_year, MIN("begin") AS started_at, MAX("ends") AS ended_at
+           FROM academic_settings
+           WHERE NULLIF(TRIM(COALESCE(school_year, '')), '') IS NOT NULL
+           GROUP BY school_year`,
+        ),
+      ]);
+
+    const yearMap = new Map();
+    const ensureYearEntry = (sy) => {
+      const normalized = String(sy || "").trim();
+      if (!normalized) return null;
+      if (!yearMap.has(normalized)) {
+        yearMap.set(normalized, {
+          schoolYear: normalized,
+          isActive: normalized === activeSchoolYear,
+          startMonth: defaultStartMonth,
+          endMonth: defaultEndMonth,
+          startedAt: null,
+          endedAt: null,
+          firstRecordedAt: null,
+          lastRecordedAt: null,
+          violationsCount: 0,
+          resolvedViolationsCount: 0,
+          activeViolationsCount: 0,
+          graveViolationsCount: 0,
+          complaintsCount: 0,
+          investigationsCount: 0,
+          resolutionsCount: 0,
+          resolutionRate: 0,
+        });
+      }
+      return yearMap.get(normalized);
+    };
+
+    ensureYearEntry(activeSchoolYear);
+
+    const mergeTimestampMin = (prev, next) => {
+      if (!next) return prev;
+      if (!prev) return next;
+      return String(next) < String(prev) ? next : prev;
+    };
+    const mergeTimestampMax = (prev, next) => {
+      if (!next) return prev;
+      if (!prev) return next;
+      return String(next) > String(prev) ? next : prev;
+    };
+
+    for (const row of violationStats) {
+      const entry = ensureYearEntry(row.school_year);
+      if (!entry) continue;
+      entry.violationsCount = Number(row.violations_count || 0);
+      entry.resolvedViolationsCount = Number(row.resolved_violations_count || 0);
+      entry.activeViolationsCount = Math.max(0, entry.violationsCount - entry.resolvedViolationsCount);
+      entry.graveViolationsCount = Number(row.grave_violations_count || 0);
+      entry.firstRecordedAt = mergeTimestampMin(entry.firstRecordedAt, row.first_recorded_at);
+      entry.lastRecordedAt = mergeTimestampMax(entry.lastRecordedAt, row.last_recorded_at);
+    }
+    for (const row of complaintStats) {
+      const entry = ensureYearEntry(row.school_year);
+      if (!entry) continue;
+      entry.complaintsCount = Number(row.complaints_count || 0);
+      entry.firstRecordedAt = mergeTimestampMin(entry.firstRecordedAt, row.first_recorded_at);
+      entry.lastRecordedAt = mergeTimestampMax(entry.lastRecordedAt, row.last_recorded_at);
+    }
+    for (const row of investigationStats) {
+      const entry = ensureYearEntry(row.school_year);
+      if (entry) entry.investigationsCount = Number(row.investigations_count || 0);
+    }
+    for (const row of resolutionStats) {
+      const entry = ensureYearEntry(row.school_year);
+      if (entry) entry.resolutionsCount = Number(row.resolutions_count || 0);
+    }
+    for (const row of academicSettingYears) {
+      const entry = ensureYearEntry(row.school_year);
+      if (!entry) continue;
+      entry.startedAt = row.started_at || entry.startedAt;
+      entry.endedAt = row.ended_at || entry.endedAt;
+    }
+
+    const years = Array.from(yearMap.values())
+      .map((entry) => ({
+        ...entry,
+        resolutionRate:
+          entry.violationsCount > 0
+            ? Math.round((entry.resolvedViolationsCount / entry.violationsCount) * 100)
+            : 0,
+      }))
+      .sort((a, b) => {
+        if (a.isActive && !b.isActive) return -1;
+        if (!a.isActive && b.isActive) return 1;
+        return b.schoolYear.localeCompare(a.schoolYear);
+      });
+
+    res.json({ activeSchoolYear, years });
+  } catch (error) {
+    console.error("Failed to load academic year archive summary", error);
+    res.status(500).json({ error: "Failed to load academic years archive directory." });
+  }
+});
+
 app.get("/api/activity-logs", async (req, res) => {
   try {
     res.set({
@@ -5757,7 +7657,9 @@ app.get("/api/activity-logs", async (req, res) => {
       Pragma: "no-cache",
       Expires: "0",
     });
-    await archiveExpiredActivityLogs();
+    void archiveExpiredActivityLogs().catch((archiveErr) => {
+      console.warn("Background activity log archival check failed:", archiveErr);
+    });
     const tableName = req.auth.accountType === "admin" ? "admin" : "sub_admin";
     const username = req.auth.username;
     const scope = req.auth.accountType === "admin"
@@ -5970,6 +7872,7 @@ app.get("/api/profile", async (req, res) => {
         "SELECT COUNT(*) AS count FROM recovery_codes WHERE account_type = 'admin' AND account_id = ?",
         [req.auth.accountId],
       );
+      const recoveryKeyLength = await getRecoveryKeyLengthForRole("admin");
 
       return res.json({
         id: row.id,
@@ -5987,6 +7890,7 @@ app.get("/api/profile", async (req, res) => {
         department: row.department,
         signature_data: row.signature_data || null,
         remaining_recovery_keys: recoveryCountRow?.count ?? 0,
+        recovery_key_length: recoveryKeyLength,
         verified_by: null,
         date_verified: null,
         last_login: row.last_login,
@@ -6014,6 +7918,7 @@ app.get("/api/profile", async (req, res) => {
         "SELECT COUNT(*) AS count FROM recovery_codes WHERE account_type = 'sub_admin' AND account_id = ?",
         [req.auth.accountId],
       );
+      const recoveryKeyLength = await getRecoveryKeyLengthForRole("sub_admin");
 
       return res.json({
         id: row.id,
@@ -6034,6 +7939,7 @@ app.get("/api/profile", async (req, res) => {
         office_hours: row.office_hours || "Mon-Fri 1:00 PM - 4:00 PM",
         office_venue: row.office_venue || "Guidance Office",
         remaining_recovery_keys: recoveryCountRow?.count ?? 0,
+        recovery_key_length: recoveryKeyLength,
         verified_by: row.verified_by,
         date_verified: row.date_verified,
         last_login: row.last_login,
@@ -6048,6 +7954,21 @@ app.get("/api/profile", async (req, res) => {
 
   return res.status(404).json({ error: "Unknown role" });
 });
+
+const buildSubAdminSignatoryPayload = (subRow) => {
+  if (!subRow) return null;
+  const dept = normalizeDepartmentValue(subRow.department) || subRow.department || "";
+  const venueRaw = String(subRow.office_venue || "").trim();
+  return {
+    accountType: "sub_admin",
+    department: dept || null,
+    signatoryName: subRow.full_name || subRow.username || (dept ? `${dept} Sub-Admin` : "Department Sub-Admin"),
+    designation: subRow.designation || subRow.position || "Registered Guidance Counselor (RGC)",
+    prcLicenseNo: subRow.prc_license_no ? String(subRow.prc_license_no).trim() : undefined,
+    signatureDataUrl: subRow.signature_data || null,
+    venue: venueRaw || (dept ? `${dept} Guidance Office` : "Guidance Office"),
+  };
+};
 
 app.get("/api/super-admin/signatory", async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
@@ -6066,17 +7987,62 @@ app.get("/api/super-admin/signatory", async (req, res) => {
        LIMIT 1`,
       [activeAdminId],
     );
-    if (!row) {
-      return res.json({
+
+    const superAdminPayload = !row
+      ? {
         signatoryName: "Super Admin",
         designation: "Super Administrator",
         signatureDataUrl: null,
-      });
+      }
+      : {
+        signatoryName: row.full_name || row.username || "Super Admin",
+        designation: row.designation || row.role || "Super Administrator",
+        signatureDataUrl: row.signature_data || null,
+      };
+
+    let actorSignatory = null;
+    if (req.auth?.accountType === "sub_admin" && req.auth?.accountId) {
+      const subRow = await getAsync(
+        `SELECT id, username, full_name, department, position, designation, prc_license_no, office_venue, signature_data
+         FROM sub_admin
+         WHERE id = ?
+         LIMIT 1`,
+        [req.auth.accountId],
+      );
+      actorSignatory = buildSubAdminSignatoryPayload(subRow);
+    } else if (req.auth?.accountType === "admin") {
+      actorSignatory = {
+        accountType: "admin",
+        ...superAdminPayload,
+      };
     }
+
+    let departmentSignatory = null;
+    const requestedDepartment = normalizeDepartmentValue(req.query?.department?.toString());
+    if (req.auth?.accountType === "sub_admin") {
+      departmentSignatory = actorSignatory;
+    } else if (requestedDepartment) {
+      const deptValues = getDepartmentFilterValues(requestedDepartment);
+      if (deptValues.length > 0) {
+        const placeholders = deptValues.map(() => "?").join(", ");
+        const deptSubRow = await getAsync(
+          `SELECT id, username, full_name, department, position, designation, prc_license_no, office_venue, signature_data
+           FROM sub_admin
+           WHERE department IN (${placeholders})
+           ORDER BY CASE WHEN signature_data IS NOT NULL AND TRIM(signature_data) != '' THEN 0 ELSE 1 END,
+                    id DESC
+           LIMIT 1`,
+          deptValues,
+        );
+        departmentSignatory = buildSubAdminSignatoryPayload(deptSubRow);
+      }
+    }
+
     return res.json({
-      signatoryName: row.full_name || row.username || "Super Admin",
-      designation: row.designation || row.role || "Super Administrator",
-      signatureDataUrl: row.signature_data || null,
+      ...superAdminPayload,
+      actorAccountType: req.auth?.accountType || null,
+      actorSignatory,
+      departmentSignatory,
     });
   } catch (err) {
     console.error("Failed to fetch Super Admin signatory:", err);
@@ -6146,6 +8112,13 @@ const formatFormalNameValue = (value) =>
 app.put("/api/profile/credentials", async (req, res) => {
   try {
     const { fullName, username, designation, prcLicenseNo, prcValidityDate, officeHours, officeVenue, contact, address } = req.body || {};
+    const normalizedContact = normalizeContactNumberInput(contact);
+    if (!normalizedContact.valid) {
+      return res.status(400).json({
+        error: `Contact number must contain up to ${CONTACT_NUMBER_MAX_DIGITS} digits only.`,
+      });
+    }
+    const persistedContact = normalizedContact.provided ? normalizedContact.value : null;
     let nextFullName = null;
     if (fullName !== undefined) {
       nextFullName = formatFormalNameValue(fullName);
@@ -6195,7 +8168,7 @@ app.put("/api/profile/credentials", async (req, res) => {
            contact = COALESCE(?, contact),
            address = COALESCE(?, address)
          WHERE id = ?`,
-        [nextUsername, nextFullName, designation ?? null, contact ?? null, address ?? null, req.auth.accountId],
+        [nextUsername, nextFullName, designation ?? null, persistedContact, address ?? null, req.auth.accountId],
       );
     } else {
       await runAsync(
@@ -6216,7 +8189,7 @@ app.put("/api/profile/credentials", async (req, res) => {
           prcValidityDate ?? null,
           officeHours ?? null,
           officeVenue ?? null,
-          contact ?? null,
+          persistedContact,
           address ?? null,
           req.auth.accountId,
         ],
@@ -6341,6 +8314,94 @@ app.delete("/api/auth/sessions/other", async (req, res) => {
   }
 });
 
+app.get("/api/auth/recovery/settings", async (req, res) => {
+  try {
+    const isSuperAdmin = req.auth.accountType === "admin";
+    const [superAdminKeyLength, subAdminKeyLength] = await Promise.all([
+      getRecoveryKeyLengthForRole("admin"),
+      getRecoveryKeyLengthForRole("sub_admin"),
+    ]);
+    return res.json({
+      role: req.auth.accountType,
+      recoveryKeyLength: isSuperAdmin ? superAdminKeyLength : subAdminKeyLength,
+      ...(isSuperAdmin ? { superAdminKeyLength, subAdminKeyLength } : {}),
+      minLength: MIN_RECOVERY_KEY_LENGTH,
+      maxLength: MAX_RECOVERY_KEY_LENGTH,
+      presets: RECOVERY_KEY_PRESET_LENGTHS,
+    });
+  } catch (error) {
+    console.error("Failed to load recovery key settings:", error);
+    return res.status(500).json({ error: "Failed to load recovery key settings." });
+  }
+});
+
+app.put("/api/auth/recovery/settings", async (req, res) => {
+  try {
+    const isSuperAdmin = req.auth.accountType === "admin";
+    const rawOwn = req.body?.recoveryKeyLength ?? req.body?.keyLength;
+    const rawSuper = req.body?.superAdminKeyLength;
+    const rawSub = req.body?.subAdminKeyLength;
+
+    if (!isSuperAdmin && rawSuper !== undefined) {
+      return res.status(403).json({ error: "Only Super Admin accounts can change Super Admin recovery key settings." });
+    }
+
+    if (rawOwn !== undefined) {
+      const check = normalizeRecoveryKeyLength(rawOwn);
+      if (!check.valid) {
+        return res.status(400).json({
+          error: `Recovery key length must be between ${MIN_RECOVERY_KEY_LENGTH} and ${MAX_RECOVERY_KEY_LENGTH} characters.`,
+        });
+      }
+      await saveRecoveryKeyLengthForRole(req.auth.accountType, check.value);
+    }
+
+    if (isSuperAdmin && rawSuper !== undefined) {
+      const check = normalizeRecoveryKeyLength(rawSuper);
+      if (!check.valid) {
+        return res.status(400).json({
+          error: `Super Admin recovery key length must be between ${MIN_RECOVERY_KEY_LENGTH} and ${MAX_RECOVERY_KEY_LENGTH} characters.`,
+        });
+      }
+      await saveRecoveryKeyLengthForRole("admin", check.value);
+    }
+
+    if (rawSub !== undefined) {
+      const check = normalizeRecoveryKeyLength(rawSub);
+      if (!check.valid) {
+        return res.status(400).json({
+          error: `Sub Admin recovery key length must be between ${MIN_RECOVERY_KEY_LENGTH} and ${MAX_RECOVERY_KEY_LENGTH} characters.`,
+        });
+      }
+      await saveRecoveryKeyLengthForRole("sub_admin", check.value);
+    }
+
+    const [superAdminKeyLength, subAdminKeyLength] = await Promise.all([
+      getRecoveryKeyLengthForRole("admin"),
+      getRecoveryKeyLengthForRole("sub_admin"),
+    ]);
+
+    await insertActivityLog(
+      getActor(req),
+      "security",
+      `RecoveryPolicy:${req.auth.username}`,
+      isSuperAdmin
+        ? `Updated recovery key length policy (Super Admin: ${superAdminKeyLength} chars, Sub Admin: ${subAdminKeyLength} chars)`
+        : `Updated Sub Admin recovery key length preference to ${subAdminKeyLength} chars`,
+    );
+
+    return res.json({
+      success: true,
+      role: req.auth.accountType,
+      recoveryKeyLength: isSuperAdmin ? superAdminKeyLength : subAdminKeyLength,
+      ...(isSuperAdmin ? { superAdminKeyLength, subAdminKeyLength } : {}),
+    });
+  } catch (error) {
+    console.error("Failed to save recovery key settings:", error);
+    return res.status(500).json({ error: "Failed to save recovery key settings." });
+  }
+});
+
 app.post("/api/auth/recovery/regenerate", async (req, res) => {
   try {
     const currentPassword = String(req.body?.currentPassword || "");
@@ -6348,6 +8409,14 @@ app.post("/api/auth/recovery/regenerate", async (req, res) => {
 
     if (!currentPassword || !totpCode) {
       return res.status(400).json({ error: "Password confirmation and 6-digit authenticator code are required." });
+    }
+
+    const roleDefaultLen = await getRecoveryKeyLengthForRole(req.auth.accountType);
+    const lenCheck = normalizeRecoveryKeyLength(req.body?.recoveryKeyLength ?? req.body?.keyLength, roleDefaultLen);
+    if (!lenCheck.valid) {
+      return res.status(400).json({
+        error: `Recovery key length must be between ${MIN_RECOVERY_KEY_LENGTH} and ${MAX_RECOVERY_KEY_LENGTH} characters.`,
+      });
     }
 
     const tableName = req.auth.accountType === "admin" ? "admin" : "sub_admin";
@@ -6367,9 +8436,13 @@ app.post("/api/auth/recovery/regenerate", async (req, res) => {
       return res.status(401).json({ error: totpCheck.error || "Invalid or expired authenticator code." });
     }
 
+    if (lenCheck.provided) {
+      await saveRecoveryKeyLengthForRole(req.auth.accountType, lenCheck.value);
+    }
+
     await runAsync("DELETE FROM recovery_codes WHERE account_type = ? AND account_id = ?", [req.auth.accountType, req.auth.accountId]);
 
-    const freshCodes = createRecoveryCodes();
+    const freshCodes = createRecoveryCodes({ keyLength: lenCheck.value });
     for (const code of freshCodes) {
       await runAsync(
         "INSERT INTO recovery_codes (account_type, account_id, code_hash) VALUES (?, ?, ?)",
@@ -6381,10 +8454,10 @@ app.post("/api/auth/recovery/regenerate", async (req, res) => {
       getActor(req),
       "security",
       `RecoveryVault:${req.auth.username}`,
-      "Regenerated 5 single-use emergency recovery keys after dual-factor re-authentication",
+      `Regenerated ${freshCodes.length} single-use emergency recovery keys (${lenCheck.value} chars each) after dual-factor re-authentication`,
     );
 
-    res.json({ success: true, recoveryCodes: freshCodes });
+    res.json({ success: true, recoveryCodes: freshCodes, recoveryKeyLength: lenCheck.value });
   } catch (error) {
     console.error("Failed to regenerate recovery keys:", error);
     res.status(500).json({ error: "Failed to regenerate recovery keys." });
@@ -6436,6 +8509,8 @@ app.post("/api/auth/2fa/migrate-init", async (req, res) => {
       challengeToken,
       secret: newSecret,
       qrCode: qrCodeDataUrl,
+      serverTimeMs: getAuthoritativeNowMs(),
+      utcSynced: authoritativeUtcSynced,
     });
   } catch (error) {
     console.error("Failed to initialize 2FA migration:", error);
@@ -6712,10 +8787,34 @@ app.post("/api/admin/backup/restore-encrypted", async (req, res) => {
       });
     }
 
-    // Verify SQLite3 file header ("SQLite format 3\0")
-    const sqliteMagic = decompressedDb.subarray(0, 16).toString("ascii");
-    if (!sqliteMagic.startsWith("SQLite format 3")) {
-      return res.status(400).json({ error: "Decrypted payload is not a valid SQLite 3 database image." });
+    // Verify restored payload can be opened as either legacy plaintext SQLite 3 or encrypted SQLCipher DB
+    const verifyStagingPath = `${DB_PATH}.verify-staging-${Date.now()}.db`;
+    let isLegacyPlaintextSnapshot = false;
+    try {
+      fs.writeFileSync(verifyStagingPath, decompressedDb);
+      isLegacyPlaintextSnapshot = isPlaintextSqliteFile(verifyStagingPath);
+      const inspectDb = openAnyValidReadonlySnapshot(verifyStagingPath);
+      await new Promise((resolve, reject) => {
+        inspectDb.get("PRAGMA quick_check", (err, row) => {
+          inspectDb.close(() => {
+            if (err) return reject(err);
+            if (row?.quick_check !== "ok") {
+              return reject(new Error(`SQLite quick_check failed: ${row?.quick_check}`));
+            }
+            resolve(true);
+          });
+        });
+      });
+    } catch (verifyErr) {
+      return res.status(400).json({
+        error: verifyErr instanceof Error
+          ? `Decrypted payload is not a valid SQLite database image: ${verifyErr.message}`
+          : "Decrypted payload is not a valid SQLite 3 database image.",
+      });
+    } finally {
+      if (fs.existsSync(verifyStagingPath)) {
+        try { fs.unlinkSync(verifyStagingPath); } catch { /* ignore */ }
+      }
     }
 
     const sha256Checksum = crypto.createHash("sha256").update(decompressedDb).digest("hex");
@@ -6740,23 +8839,25 @@ app.post("/api/admin/backup/restore-encrypted", async (req, res) => {
       });
     }
 
-    // Write verified snapshot to a staging file, validate with sqlite3, then copy into DB_PATH
+    // Write verified snapshot to a staging file, validate & encrypt with SQLCipher if needed, then copy into DB_PATH
     const stagingPath = `${DB_PATH}.restore-staging-${Date.now()}.db`;
     fs.writeFileSync(stagingPath, decompressedDb);
 
     try {
-      await new Promise((resolve, reject) => {
-        const tempDb = new sqlite3.Database(stagingPath, sqlite3.OPEN_READONLY, (openErr) => {
-          if (openErr) return reject(openErr);
-          tempDb.get("PRAGMA quick_check", (err, row) => {
-            tempDb.close(() => {
-              if (err) return reject(err);
-              if (row?.quick_check !== "ok") return reject(new Error(`SQLite quick_check failed: ${row?.quick_check}`));
-              resolve(true);
+      if (isLegacyPlaintextSnapshot) {
+        await new Promise((resolve, reject) => {
+          const encryptedStagingDb = openSvmsDatabase(stagingPath, (openErr) => {
+            if (openErr) return reject(openErr);
+            encryptedStagingDb.get("PRAGMA quick_check", (err, row) => {
+              encryptedStagingDb.close(() => {
+                if (err) return reject(err);
+                if (row?.quick_check !== "ok") return reject(new Error(`SQLite quick_check failed: ${row?.quick_check}`));
+                resolve(true);
+              });
             });
           });
         });
-      });
+      }
 
       const safetyCopyPath = `${DB_PATH}.pre-restore-safety.bak`;
       try {
@@ -6898,6 +8999,20 @@ app.get("/api/violations", async (req, res) => {
     const normalizedDepartment = normalizeDepartmentValue(department);
     const departmentFilterValues = normalizedDepartment ? getDepartmentFilterValues(normalizedDepartment) : [];
     const includeComplaintViolations = req.query.include_complaints === "true";
+    const activeSchoolYear = await getActiveSchoolYearSetting();
+    const schoolYearCtx =
+      req.auth?.accountType === "admin" && includeComplaintViolations
+        ? await resolveRequestedSchoolYear(req)
+        : {
+          activeSchoolYear,
+          selectedSchoolYear: activeSchoolYear,
+          isAllYears: false,
+          isArchivedView: false,
+        };
+    const syParams = [];
+    const syClause = buildSchoolYearClause("v", schoolYearCtx, syParams);
+    const filterStudentId = String(req.query.student_id || "").trim();
+    const filterStudentNumber = String(req.query.student_number || "").trim();
 
     const departmentMatches = departmentFilterValues.map(() => "?").join(", ");
     const investigatedComplaintFilter = `(
@@ -6909,6 +9024,10 @@ app.get("/api/violations", async (req, res) => {
       )
     )`;
     const latestInvJoin = `
+      LEFT JOIN students st_meta ON (
+        st_meta.student_id = v.student_id
+        OR (v.student_id IS NULL AND NULLIF(TRIM(COALESCE(v.student_number, '')), '') IS NOT NULL AND LOWER(TRIM(st_meta.student_number)) = LOWER(TRIM(v.student_number)))
+      )
       LEFT JOIN investigations inv ON inv.investigation_id = (
         SELECT i2.investigation_id
         FROM investigations i2
@@ -6919,31 +9038,53 @@ app.get("/api/violations", async (req, res) => {
     `;
     const violationSelect = `
       SELECT v.*,
+             st_meta.strand AS strand,
+             COALESCE(NULLIF(TRIM(v.school_year), ''), ?) AS school_year,
              inv.current_status AS investigation_status,
              inv.date_resolved AS investigation_date_resolved
       FROM violations v
       ${latestInvJoin}
     `;
-    const sql = normalizedDepartment
-      ? `${violationSelect}
-         WHERE ${includeComplaintViolations
-        ? `(v.department IN (${departmentMatches}) OR EXISTS (
-                  SELECT 1 FROM students s
-                  WHERE (s.student_id = v.student_id OR
-                    (v.student_id IS NULL AND s.student_number = v.student_number))
-                    AND s.department IN (${departmentMatches})
-                ))`
-        : `${investigatedComplaintFilter} AND v.department IN (${departmentMatches})`
-      }
-         ORDER BY datetime(v.date_of_incident) DESC`
-      : `${violationSelect} ${includeComplaintViolations ? "" : `WHERE ${investigatedComplaintFilter}`
-      } ORDER BY datetime(v.date_of_incident) DESC`;
 
-    const params = normalizedDepartment
-      ? includeComplaintViolations
-        ? [...departmentFilterValues, ...departmentFilterValues]
-        : departmentFilterValues
-      : [];
+    const whereParts = [syClause];
+    const params = [schoolYearCtx.activeSchoolYear, ...syParams];
+
+    if (normalizedDepartment) {
+      if (includeComplaintViolations) {
+        whereParts.push(
+          `(v.department IN (${departmentMatches}) OR EXISTS (
+            SELECT 1 FROM students s
+            WHERE (s.student_id = v.student_id OR
+              (v.student_id IS NULL AND s.student_number = v.student_number))
+              AND s.department IN (${departmentMatches})
+          ))`,
+        );
+        params.push(...departmentFilterValues, ...departmentFilterValues);
+      } else {
+        whereParts.push(`${investigatedComplaintFilter} AND v.department IN (${departmentMatches})`);
+        params.push(...departmentFilterValues);
+      }
+    } else if (!includeComplaintViolations) {
+      whereParts.push(investigatedComplaintFilter);
+    }
+
+    if (filterStudentId && filterStudentNumber) {
+      whereParts.push(
+        `(v.student_id = ? OR LOWER(TRIM(COALESCE(v.student_number, ''))) = LOWER(TRIM(?)))`,
+      );
+      params.push(filterStudentId, filterStudentNumber);
+    } else if (filterStudentId) {
+      whereParts.push(`v.student_id = ?`);
+      params.push(filterStudentId);
+    } else if (filterStudentNumber) {
+      whereParts.push(`LOWER(TRIM(COALESCE(v.student_number, ''))) = LOWER(TRIM(?))`);
+      params.push(filterStudentNumber);
+    }
+
+    const sql = `${violationSelect}
+      WHERE ${whereParts.join(" AND ")}
+      ORDER BY datetime(COALESCE(NULLIF(TRIM(v.date_of_incident), ''), v.created_at)) DESC, v.violation_id DESC`;
+
     const rows = await allAsync(sql, params);
     res.json(rows);
   } catch (error) {
@@ -6985,10 +9126,23 @@ const buildStudentMatchKey = (row) => {
   return trimmedName ? `name:${trimmedName}` : `vid:${row.violation_id}`;
 };
 
-const loadRepeatOffendersWithOffenses = async ({ department = "", minOffenses = 3 } = {}) => {
+const loadRepeatOffendersWithOffenses = async ({
+  department = "",
+  minOffenses = 3,
+  schoolYearCtx = null,
+} = {}) => {
   const normalizedFilterDept = normalizeDepartmentValue(department);
-  const rows = await allAsync(`
-    SELECT v.violation_id,
+  const vParams = [];
+  const vSyClause = schoolYearCtx
+    ? `WHERE ${buildSchoolYearClause("v", schoolYearCtx, vParams)}`
+    : "";
+  const rParams = [];
+  const rSyClause = schoolYearCtx
+    ? `WHERE ${buildSchoolYearClause("student_resolutions", schoolYearCtx, rParams)}`
+    : "";
+
+  const rows = await allAsync(
+    `SELECT v.violation_id,
            v.student_id,
            v.complaint_id,
            v.full_name,
@@ -7000,6 +9154,7 @@ const loadRepeatOffendersWithOffenses = async ({ department = "", minOffenses = 
            v.specific_violation,
            v.sanction,
            v.status,
+           v.school_year,
            v.date_of_incident,
            v.date_resolved,
            v.created_at,
@@ -7029,14 +9184,18 @@ const loadRepeatOffendersWithOffenses = async ({ department = "", minOffenses = 
       ORDER BY i2.investigation_id DESC
       LIMIT 1
     )
-    ORDER BY datetime(COALESCE(NULLIF(TRIM(v.date_of_incident), ''), v.created_at)) ASC, v.violation_id ASC
-  `);
+    ${vSyClause}
+    ORDER BY datetime(COALESCE(NULLIF(TRIM(v.date_of_incident), ''), v.created_at)) ASC, v.violation_id ASC`,
+    vParams,
+  );
 
-  const resolutionRows = await allAsync(`
-    SELECT *
-    FROM student_resolutions
-    ORDER BY datetime(created_at) DESC, resolution_id DESC
-  `);
+  const resolutionRows = await allAsync(
+    `SELECT *
+     FROM student_resolutions
+     ${rSyClause}
+     ORDER BY datetime(created_at) DESC, resolution_id DESC`,
+    rParams,
+  );
 
   const resolutionsByStudentKey = new Map();
   for (const resRow of resolutionRows) {
@@ -7152,11 +9311,26 @@ app.get("/api/resolutions/repeat-offenders", async (req, res) => {
         error: "Only the Super Admin can view and manage 3+ offense disciplinary resolutions.",
       });
     }
+    const activeSchoolYear = await getActiveSchoolYearSetting();
+    const schoolYearCtx = {
+      activeSchoolYear,
+      selectedSchoolYear: activeSchoolYear,
+      isAllYears: false,
+      isArchivedView: false,
+    };
     const department = req.query.department?.toString() || "";
     const parsedMin = Number.parseInt(String(req.query.min_offenses || "3"), 10);
     const minOffenses = Number.isFinite(parsedMin) && parsedMin >= 1 ? parsedMin : 3;
-    const students = await loadRepeatOffendersWithOffenses({ department, minOffenses });
-    res.json({ students });
+    const students = await loadRepeatOffendersWithOffenses({
+      department,
+      minOffenses,
+      schoolYearCtx,
+    });
+    res.json({
+      students,
+      activeSchoolYear: schoolYearCtx.activeSchoolYear,
+      selectedSchoolYear: schoolYearCtx.selectedSchoolYear,
+    });
   } catch (error) {
     console.error("/api/resolutions/repeat-offenders failed:", error);
     res.status(500).json({ error: "Failed to load repeat offender records." });
@@ -7170,16 +9344,31 @@ app.get("/api/resolutions", async (req, res) => {
         error: "Only the Super Admin can access disciplinary resolutions.",
       });
     }
+    const activeSchoolYear = await getActiveSchoolYearSetting();
+    const schoolYearCtx = {
+      activeSchoolYear,
+      selectedSchoolYear: activeSchoolYear,
+      isAllYears: false,
+      isArchivedView: false,
+    };
+    const rParams = [];
+    const rSyClause = buildSchoolYearClause("student_resolutions", schoolYearCtx, rParams);
     const department = normalizeDepartmentValue(req.query.department?.toString() || "");
-    const rows = await allAsync(`
-      SELECT *
-      FROM student_resolutions
-      ORDER BY datetime(created_at) DESC, resolution_id DESC
-    `);
+    const rows = await allAsync(
+      `SELECT *
+       FROM student_resolutions
+       WHERE ${rSyClause}
+       ORDER BY datetime(created_at) DESC, resolution_id DESC`,
+      rParams,
+    );
     const formatted = rows
       .map(formatResolutionRecordRow)
       .filter((item) => !department || normalizeDepartmentValue(item.department) === department);
-    res.json({ resolutions: formatted });
+    res.json({
+      resolutions: formatted,
+      activeSchoolYear: schoolYearCtx.activeSchoolYear,
+      selectedSchoolYear: schoolYearCtx.selectedSchoolYear,
+    });
   } catch (error) {
     console.error("/api/resolutions failed:", error);
     res.status(500).json({ error: "Failed to load disciplinary resolutions." });
@@ -7281,6 +9470,7 @@ app.post("/api/resolutions", async (req, res) => {
 
     const resolutionNumber = await generateUniqueResolutionNumber();
     const snapshotJson = JSON.stringify(matchedStudent.offenses);
+    const activeSchoolYear = await getActiveSchoolYearSetting();
 
     const insertResult = await runAsync(
       `INSERT INTO student_resolutions (
@@ -7288,8 +9478,8 @@ app.post("/api/resolutions", async (req, res) => {
          department, year_level, section, offense_count, offenses_snapshot,
          resolution_title, disciplinary_action, resolution_summary, sanction_terms,
          effective_date, violations_marked_resolved, issued_by_admin_id,
-         issued_by_name, issued_by_username
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         issued_by_name, issued_by_username, school_year
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         resolutionNumber,
         matchedStudent.student_id || null,
@@ -7309,6 +9499,7 @@ app.post("/api/resolutions", async (req, res) => {
         adminRow?.id || req.auth.accountId || null,
         issuedByName,
         issuedByUsername,
+        activeSchoolYear,
       ],
     );
 
@@ -7329,6 +9520,41 @@ app.post("/api/resolutions", async (req, res) => {
           [sanctionNote, resolvedEffectiveDate, ...openViolationIds],
         );
         updatedViolationsCount = updateRes?.changes || openViolationIds.length;
+
+        const linkedComplaints = await allAsync(
+          `SELECT DISTINCT complaint_id FROM violations WHERE violation_id IN (${placeholders}) AND complaint_id IS NOT NULL`,
+          openViolationIds,
+        );
+        for (const row of linkedComplaints) {
+          const cid = Number(row?.complaint_id) || 0;
+          if (!cid) continue;
+          const openSibling = await getAsync(
+            `SELECT COUNT(*) AS openCount FROM violations WHERE complaint_id = ? AND ${buildActiveUnresolvedViolationClause("violations")}`,
+            [cid],
+          );
+          if (Number(openSibling?.openCount || 0) === 0) {
+            const existingInv = await getAsync(
+              "SELECT investigation_id FROM investigations WHERE complaint_id = ? ORDER BY investigation_id DESC LIMIT 1",
+              [cid],
+            );
+            if (existingInv) {
+              await runAsync(
+                `UPDATE investigations
+                 SET current_status = 'Resolved',
+                     recommended_action = COALESCE(NULLIF(TRIM(?), ''), recommended_action),
+                     date_resolved = COALESCE(NULLIF(TRIM(date_resolved), ''), ?)
+                 WHERE investigation_id = ?`,
+                [sanctionNote, resolvedEffectiveDate, existingInv.investigation_id],
+              );
+            } else {
+              await runAsync(
+                `INSERT INTO investigations (complaint_id, current_status, recommended_action, school_year, date_filed, date_resolved)
+                 VALUES (?, 'Resolved', ?, ?, CURRENT_TIMESTAMP, ?)`,
+                [cid, sanctionNote, activeSchoolYear, resolvedEffectiveDate],
+              );
+            }
+          }
+        }
       }
     }
 
@@ -7455,6 +9681,13 @@ app.post("/api/violations", async (req, res) => {
       return res.status(400).json({ error: "Missing required fields." });
     }
 
+    const normalizedContact = normalizeContactNumberInput(contactNo);
+    if (!normalizedContact.valid) {
+      return res.status(400).json({
+        error: `Contact number must contain up to ${CONTACT_NUMBER_MAX_DIGITS} digits only.`,
+      });
+    }
+
     const suppliedStudentId = student_id || req.body.student_id || null;
 
     // Try to resolve a student record by student_number first, then by student_id
@@ -7490,6 +9723,7 @@ app.post("/api/violations", async (req, res) => {
 
     // Ensure resolvedStudentNumber is populated from the authoritative students table
     resolvedStudentNumber = studentRecord.student_number || resolvedStudentNumber;
+    const activeSchoolYear = await getActiveSchoolYearSetting();
 
     const insertSql = `
       INSERT INTO violations (
@@ -7506,8 +9740,9 @@ app.post("/api/violations", async (req, res) => {
         violation_type,
         specific_violation,
         sanction,
-        status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+        status,
+        school_year
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
     const { lastID } = await runAsync(insertSql, [
       studentRecord.student_id,
@@ -7518,15 +9753,16 @@ app.post("/api/violations", async (req, res) => {
       resolvedYearLevel,
       section,
       department,
-      contactNo || "",
+      normalizedContact.value || "",
       resolvedDateOfIncident,
       resolvedViolationType,
       resolvedSpecificViolation,
       resolvedSanction,
       status || "Pending",
+      activeSchoolYear,
     ]);
 
-    const violationColumns = await allAsync("PRAGMA table_info(violations)");
+    const violationColumns = await getTableColumnsCached("violations");
     const idColumn = violationColumns.some((col) => col.name === "violation_id") ? "violation_id" : "id";
     const inserted = await allAsync(`SELECT * FROM violations WHERE ${idColumn} = ?`, [lastID]);
     await insertActivityLog(
@@ -7578,26 +9814,66 @@ app.put("/api/violations/:violationId", async (req, res) => {
     if (!result.changes) return res.status(404).json({ error: "Violation record not found." });
 
     const saved = await getAsync("SELECT * FROM violations WHERE violation_id = ?", [violationId]);
-    if (updates.includes("status") || updates.includes("date_resolved")) {
+    if (updates.includes("status") || updates.includes("date_resolved") || updates.includes("sanction")) {
       if (saved?.complaint_id) {
-        const isResolved = ["resolved", "closed"].includes(String(saved.status || "").trim().toLowerCase());
-        await runAsync(
-          `UPDATE investigations
-           SET date_resolved = ?
-           WHERE investigation_id = (
-             SELECT investigation_id
-             FROM investigations
-             WHERE complaint_id = ?
-             ORDER BY investigation_id DESC
-             LIMIT 1
-           )`,
-          [
-            isResolved
-              ? saved.date_resolved || new Date().toISOString().slice(0, 10)
-              : null,
-            saved.complaint_id,
-          ],
+        const isResolved = ["resolved", "closed", "dismissed", "completed"].includes(
+          String(saved.status || "").trim().toLowerCase(),
         );
+        const resolvedTimestamp = isResolved
+          ? saved.date_resolved || new Date().toISOString().slice(0, 10)
+          : null;
+        if (isResolved && !saved.date_resolved) {
+          await runAsync("UPDATE violations SET date_resolved = ? WHERE violation_id = ?", [
+            resolvedTimestamp,
+            violationId,
+          ]);
+          saved.date_resolved = resolvedTimestamp;
+        }
+        const openSibling = isResolved
+          ? await getAsync(
+            `SELECT COUNT(*) AS openCount FROM violations WHERE complaint_id = ? AND ${buildActiveUnresolvedViolationClause("violations")}`,
+            [saved.complaint_id],
+          )
+          : { openCount: 1 };
+        const shouldCloseInvestigation = isResolved && Number(openSibling?.openCount || 0) === 0;
+        const existingInv = await getAsync(
+          "SELECT investigation_id FROM investigations WHERE complaint_id = ? ORDER BY investigation_id DESC LIMIT 1",
+          [saved.complaint_id],
+        );
+        if (existingInv) {
+          await runAsync(
+            `UPDATE investigations
+             SET current_status = CASE
+                   WHEN ? = 1 THEN 'Resolved'
+                   WHEN LOWER(TRIM(COALESCE(current_status, ''))) IN ('resolved', 'closed', 'dismissed', 'completed')
+                     THEN 'Under Investigation'
+                   ELSE current_status
+                 END,
+                 recommended_action = COALESCE(NULLIF(TRIM(?), ''), recommended_action),
+                 date_resolved = CASE WHEN ? = 1 THEN COALESCE(NULLIF(TRIM(date_resolved), ''), ?) ELSE NULL END
+             WHERE investigation_id = ?`,
+            [
+              shouldCloseInvestigation ? 1 : 0,
+              saved.sanction || "",
+              shouldCloseInvestigation ? 1 : 0,
+              resolvedTimestamp,
+              existingInv.investigation_id,
+            ],
+          );
+        } else if (shouldCloseInvestigation) {
+          const fallbackSy = String(saved.school_year || "").trim() || (await getActiveSchoolYearSetting());
+          await runAsync(
+            `INSERT INTO investigations (complaint_id, student_id, current_status, recommended_action, school_year, date_filed, date_resolved)
+             VALUES (?, ?, 'Resolved', ?, ?, CURRENT_TIMESTAMP, ?)`,
+            [
+              saved.complaint_id,
+              saved.student_id || null,
+              saved.sanction || "Resolved",
+              fallbackSy,
+              resolvedTimestamp,
+            ],
+          );
+        }
       }
     }
     await insertActivityLog(
@@ -7639,17 +9915,25 @@ app.post("/api/complaints", (req, res, next) => {
     const respondents = Array.isArray(payload.respondents) ? payload.respondents : [];
     const victims = Array.isArray(payload.victims) ? payload.victims : [];
     const witnesses = Array.isArray(payload.witnesses) ? payload.witnesses : [];
-    const normalizeComplaintStudentNumber = (value) => {
+    const normalizeComplaintStudentNumber = (value, departmentHint = "") => {
       if (value === undefined || value === null || value === "") return "";
       if (typeof value !== "string" && typeof value !== "number") return null;
       const normalized = String(value).trim();
       if (normalized === "") return "";
-      return /^\d{1,12}$/.test(normalized) ? normalized : null;
+      if (isDepEdDepartment(departmentHint)) {
+        return /^\d{1,12}$/.test(normalized) ? normalized : null;
+      }
+      return /^[A-Za-z0-9-]{1,20}$/.test(normalized) ? normalized.toUpperCase() : null;
     };
     for (const key of ["complainant_student_number", "assigned_officer_student_number"]) {
-      const studentNumber = normalizeComplaintStudentNumber(payload[key]);
+      const deptHint = key === "complainant_student_number" ? payload.complainant_department : payload.assigned_officer_department;
+      const studentNumber = normalizeComplaintStudentNumber(payload[key], deptHint);
       if (studentNumber === null) {
-        return res.status(400).json({ error: "Student numbers must contain digits only and be no longer than 12 digits." });
+        return res.status(400).json({
+          error: isDepEdDepartment(deptHint)
+            ? "DepEd LRN must contain up to 12 numeric digits."
+            : "Student ID numbers must be alphanumeric (with optional hyphens), up to 20 characters.",
+        });
       }
       payload[key] = studentNumber;
     }
@@ -7658,9 +9942,13 @@ app.post("/api/complaints", (req, res, next) => {
         if (!participant || typeof participant !== "object" || Array.isArray(participant)) {
           return res.status(400).json({ error: "Complaint participant data is invalid." });
         }
-        const studentNumber = normalizeComplaintStudentNumber(participant.student_number);
+        const studentNumber = normalizeComplaintStudentNumber(participant.student_number, participant.department);
         if (studentNumber === null) {
-          return res.status(400).json({ error: "Student numbers must contain digits only and be no longer than 12 digits." });
+          return res.status(400).json({
+            error: isDepEdDepartment(participant.department)
+              ? "DepEd LRN must contain up to 12 numeric digits."
+              : "Student ID numbers must be alphanumeric (with optional hyphens), up to 20 characters.",
+          });
         }
         participant.student_number = studentNumber;
       }
@@ -7743,6 +10031,7 @@ app.post("/api/complaints", (req, res, next) => {
       gender,
       department,
       yearLevel,
+      strand,
       section,
       contactNumber,
       replaceDepartment = false,
@@ -7761,7 +10050,20 @@ app.post("/api/complaints", (req, res, next) => {
           throw error;
         }
         number = cleanedDigits;
+      } else if (number && isCollegeDepartment(department)) {
+        const cleanedCol = sanitizeCollegeStudentId(number);
+        if (!isValidCollegeStudentId(cleanedCol)) {
+          const error = new Error(
+            "College Student ID No. must be 5–20 alphanumeric/hyphen characters (e.g., 2026-00101).",
+          );
+          error.statusCode = 400;
+          throw error;
+        }
+        number = cleanedCol;
       }
+      const normalizedStrand = normalizeDepartmentValue(department || "") === "Senior High School"
+        ? normalizeShsStrandValue(strand || "", section)
+        : "";
       const id = Number(studentId);
       let student = Number.isInteger(id) && id > 0
         ? await getAsync("SELECT * FROM students WHERE student_id = ? LIMIT 1", [id])
@@ -7814,6 +10116,7 @@ app.post("/api/complaints", (req, res, next) => {
                gender = COALESCE(NULLIF(gender, ''), ?),
                department = ${replaceDepartment ? "COALESCE(NULLIF(?, ''), department)" : "COALESCE(NULLIF(department, ''), ?)"},
                year_level = COALESCE(NULLIF(year_level, ''), ?),
+               strand = COALESCE(NULLIF(strand, ''), ?),
                section = COALESCE(NULLIF(section, ''), ?),
                contactNo = COALESCE(NULLIF(contactNo, ''), ?)
            WHERE student_id = ?`,
@@ -7822,6 +10125,7 @@ app.post("/api/complaints", (req, res, next) => {
             String(gender || "").trim() || null,
             String(department || "").trim() || null,
             String(yearLevel || "").trim() || null,
+            normalizedStrand || null,
             String(section || "").trim() || null,
             String(contactNumber || "").trim() || null,
             student.student_id,
@@ -7832,14 +10136,15 @@ app.post("/api/complaints", (req, res, next) => {
 
       const { lastID } = await runAsync(
         `INSERT INTO students
-          (student_number, full_name, gender, department, year_level, section, contactNo)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          (student_number, full_name, gender, department, year_level, strand, section, contactNo)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           number || null,
           name,
           String(gender || "").trim() || null,
           String(department || "").trim() || null,
           String(yearLevel || "").trim() || null,
+          normalizedStrand || null,
           String(section || "").trim() || null,
           String(contactNumber || "").trim() || null,
         ],
@@ -7923,6 +10228,7 @@ app.post("/api/complaints", (req, res, next) => {
         : [],
     }));
 
+    const activeSchoolYear = await getActiveSchoolYearSetting();
     const complaintResult = await runAsync(
       `INSERT INTO complaints (
         student_id, assigned_officer_student_id,
@@ -7931,8 +10237,8 @@ app.post("/api/complaints", (req, res, next) => {
         complainant_year_level, complainant_section, complainant_department,
         is_affected_person, violation_type, complaint_details,
         date_of_incident, incident_time, incident_location, additional_remarks,
-        date_filed, encoded_by
-      ) VALUES (${Array(21).fill("?").join(", ")})`,
+        date_filed, encoded_by, school_year
+      ) VALUES (${Array(22).fill("?").join(", ")})`,
       [
         complainantStudent?.student_id || null,
         assignedOfficerStudent?.student_id || null,
@@ -7948,13 +10254,14 @@ app.post("/api/complaints", (req, res, next) => {
         complaintComplainantDepartment,
         victims.length,
         payload.violation_type || payload.complaint_category || "Unspecified",
-        complaintDetails,
+        encryptVaultText(complaintDetails),
         incidentDate,
         payload.incident_time || "",
         payload.incident_location || "",
-        payload.additional_remarks || payload.complainant_remarks || "",
+        encryptVaultText(payload.additional_remarks || payload.complainant_remarks || ""),
         payload.date_filed || new Date().toISOString(),
         payload.encoded_by || "Unknown",
+        activeSchoolYear,
       ],
     );
 
@@ -8020,6 +10327,7 @@ app.post("/api/complaints", (req, res, next) => {
         gender: respondent.gender,
         department: respondent.department,
         yearLevel: respondent.year_level,
+        strand: respondent.strand,
         section: respondent.section,
       });
       const respondentStudentId = respondentStudent?.student_id || null;
@@ -8029,8 +10337,8 @@ app.post("/api/complaints", (req, res, next) => {
       await runAsync(
         `INSERT INTO violations
           (student_id, complaint_id, student_number, full_name, gender, department, year_level,
-           section, contactNo, violation_type, specific_violation, status, date_of_incident)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)` ,
+           section, contactNo, violation_type, specific_violation, status, date_of_incident, school_year)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           respondentStudentId,
           complaintResult.lastID,
@@ -8045,6 +10353,7 @@ app.post("/api/complaints", (req, res, next) => {
           buildComplaintSpecificViolation(complaintDetails),
           "Active",
           incidentDate,
+          activeSchoolYear,
         ],
       );
 
@@ -8163,7 +10472,7 @@ app.post("/api/complaints", (req, res, next) => {
       if (!fs.existsSync(EVIDENCE_STORAGE_DIR)) {
         fs.mkdirSync(EVIDENCE_STORAGE_DIR, { recursive: true });
       }
-      fs.writeFileSync(path.join(EVIDENCE_STORAGE_DIR, diskFileName), file.buffer);
+      fs.writeFileSync(path.join(EVIDENCE_STORAGE_DIR, diskFileName), encryptVaultFileBuffer(file.buffer));
       const evidenceResult = await runAsync(
         `INSERT INTO complaint_evidence
           (complaint_id, file_name, mime_type, file_size, file_data, file_path, uploaded_by, sha256_hash)
@@ -8274,7 +10583,7 @@ app.post("/api/complaints/:complaintId/evidence", (req, res, next) => {
       if (!fs.existsSync(EVIDENCE_STORAGE_DIR)) {
         fs.mkdirSync(EVIDENCE_STORAGE_DIR, { recursive: true });
       }
-      fs.writeFileSync(path.join(EVIDENCE_STORAGE_DIR, diskFileName), file.buffer);
+      fs.writeFileSync(path.join(EVIDENCE_STORAGE_DIR, diskFileName), encryptVaultFileBuffer(file.buffer));
       const saved = await runAsync(
         `INSERT INTO complaint_evidence
           (complaint_id, file_name, mime_type, file_size, file_data, file_path, uploaded_by, sha256_hash)
@@ -8333,7 +10642,7 @@ app.get("/api/complaint-evidence/:evidenceId", async (req, res) => {
         [requestedStudentId],
       );
       if (!profileStudent) return res.status(404).json({ error: "Student not found." });
-      const violationColumns = await allAsync("PRAGMA table_info(violations)");
+      const violationColumns = await getTableColumnsCached("violations");
       const violationStudentNumberColumn = violationColumns.some((column) => column.name === "student_number")
         ? "student_number"
         : violationColumns.some((column) => column.name === "studentNumber")
@@ -8384,7 +10693,7 @@ app.get("/api/complaint-evidence/:evidenceId", async (req, res) => {
     if (evidence.file_path) {
       const safeDiskPath = path.join(EVIDENCE_STORAGE_DIR, path.basename(evidence.file_path));
       if (fs.existsSync(safeDiskPath)) {
-        payloadBuffer = fs.readFileSync(safeDiskPath);
+        payloadBuffer = decryptVaultFileBuffer(fs.readFileSync(safeDiskPath));
       }
     }
     if (!payloadBuffer && evidence.file_data && evidence.file_data.length > 0) {
@@ -8455,6 +10764,13 @@ app.delete("/api/complaint-evidence/:evidenceId", async (req, res) => {
 
 app.get("/api/complaints", async (req, res) => {
   try {
+    const activeSchoolYear = await getActiveSchoolYearSetting();
+    const schoolYearCtx = {
+      activeSchoolYear,
+      selectedSchoolYear: activeSchoolYear,
+      isAllYears: false,
+      isArchivedView: false,
+    };
     const authenticatedDepartment = req.auth.accountType === "sub_admin" ? req.auth.department : null;
     const normalizedDepartment = normalizeDepartmentValue(authenticatedDepartment || req.query.department?.toString());
     const departmentFilterValues = normalizedDepartment
@@ -8466,14 +10782,22 @@ app.get("/api/complaints", async (req, res) => {
     const complainantDepartmentFilterValues = normalizedComplainantDepartment
       ? getDepartmentFilterValues(normalizedComplainantDepartment)
       : [];
-    const departmentWhere = complainantDepartmentFilterValues.length
-      ? `WHERE c.complainant_department IN (${complainantDepartmentFilterValues.map(() => "?").join(", ")})`
-      : departmentFilterValues.length
-        ? `WHERE COALESCE(s.department, c.complainant_department) IN (${departmentFilterValues.map(() => "?").join(", ")})`
-        : "";
-    const departmentQueryValues = complainantDepartmentFilterValues.length
-      ? complainantDepartmentFilterValues
-      : departmentFilterValues;
+    const whereClauses = [];
+    const queryValues = [];
+    const syClause = buildSchoolYearClause("c", schoolYearCtx, queryValues);
+    whereClauses.push(syClause);
+    if (complainantDepartmentFilterValues.length) {
+      whereClauses.push(
+        `c.complainant_department IN (${complainantDepartmentFilterValues.map(() => "?").join(", ")})`,
+      );
+      queryValues.push(...complainantDepartmentFilterValues);
+    } else if (departmentFilterValues.length) {
+      whereClauses.push(
+        `COALESCE(s.department, c.complainant_department) IN (${departmentFilterValues.map(() => "?").join(", ")})`,
+      );
+      queryValues.push(...departmentFilterValues);
+    }
+    const departmentWhere = whereClauses.length ? `WHERE ${whereClauses.join(" AND ")}` : "";
 
     const complaints = await allAsync(
       `SELECT c.complaint_id, c.student_id, c.complainant_name, c.complainant_gender,
@@ -8489,6 +10813,7 @@ app.get("/api/complaints", async (req, res) => {
             c.violation_type, c.complaint_details, c.date_of_incident,
             c.incident_time, c.incident_location, c.additional_remarks,
             c.encoded_by, c.date_filed,
+            COALESCE(NULLIF(TRIM(c.school_year), ''), ?) AS school_year,
             COALESCE(c.is_reviewed, 0) AS is_reviewed, c.reviewed_at, c.reviewed_by,
             s.full_name AS student_full_name, s.student_number AS student_student_number,
               s.gender AS student_gender, s.contactNo AS student_contactNo,
@@ -8510,7 +10835,7 @@ app.get("/api/complaints", async (req, res) => {
          ON assigned_officer.student_id = c.assigned_officer_student_id
             ${departmentWhere}
        ORDER BY datetime(c.date_filed) DESC`
-      , departmentQueryValues
+      , [schoolYearCtx.activeSchoolYear, ...queryValues]
     );
 
     const complaintIds = [
@@ -8668,7 +10993,7 @@ app.get("/api/complaints", async (req, res) => {
         case_reference_no: formatCaseReferenceNo(
           complaint.complaint_id,
           complaint.violation_type,
-          complaint.complaint_details,
+          complaintRecord.complaint_details,
         ),
         investigation_status: investigation?.current_status || "Pending",
         victims,
@@ -8690,7 +11015,7 @@ app.get("/api/complaints", async (req, res) => {
           }))
           : [],
         witnesses: witnesses.length > 0 ? witnesses : [],
-        investigation: investigation || null,
+        investigation: investigation ? decryptInvestigationRecord(investigation) : null,
         evidence_files: evidenceFiles,
       };
     });
@@ -8748,7 +11073,14 @@ app.put("/api/complaints/:complaintId", async (req, res) => {
 
     const result = await runAsync(
       `UPDATE complaints SET ${updates.map((field) => `${field} = ?`).join(", ")} WHERE complaint_id = ?`,
-      [...updates.map((field) => req.body[field]), complaintId],
+      [
+        ...updates.map((field) =>
+          field === "complaint_details" || field === "additional_remarks"
+            ? encryptVaultText(req.body[field])
+            : req.body[field],
+        ),
+        complaintId,
+      ],
     );
     if (!result.changes) return res.status(404).json({ error: "Complaint record not found." });
 
@@ -8763,7 +11095,7 @@ app.put("/api/complaints/:complaintId", async (req, res) => {
          WHERE complaint_id = ?`,
         [
           complaintFields.violation_type,
-          buildComplaintSpecificViolation(complaintFields.complaint_details),
+          buildComplaintSpecificViolation(decryptVaultText(complaintFields.complaint_details)),
           complaintId,
         ],
       );
@@ -8793,6 +11125,13 @@ app.put("/api/complaints/:complaintId", async (req, res) => {
 
 app.get("/api/notifications/incidents", async (req, res) => {
   try {
+    const activeSchoolYear = await getActiveSchoolYearSetting();
+    const activeYearCtx = {
+      activeSchoolYear,
+      selectedSchoolYear: activeSchoolYear,
+      isAllYears: false,
+      isArchivedView: false,
+    };
     const authenticatedDepartment = req.auth.accountType === "sub_admin" ? req.auth.department : null;
     const normalizedDepartment = normalizeDepartmentValue(authenticatedDepartment || req.query.department?.toString());
     const departmentFilterValues = normalizedDepartment
@@ -8803,14 +11142,60 @@ app.get("/api/notifications/incidents", async (req, res) => {
       ? `WHERE COALESCE(s.department, c.complainant_department) IN (${departmentFilterValues.map(() => "?").join(", ")})`
       : "";
 
+    const unreadParams = [...departmentFilterValues];
+    const unreadSyClause = buildSchoolYearClause("c", activeYearCtx, unreadParams);
     const unreadRow = await getAsync(
       `SELECT COUNT(*) AS count
        FROM complaints c
        LEFT JOIN students s ON s.student_id = c.student_id
-       ${departmentWhere ? departmentWhere + " AND" : "WHERE"} (c.is_reviewed IS NULL OR c.is_reviewed = 0)`,
-      departmentFilterValues
+       ${departmentWhere ? departmentWhere + " AND" : "WHERE"} ${unreadSyClause} AND (c.is_reviewed IS NULL OR c.is_reviewed = 0)`,
+      unreadParams
     );
 
+    const isSummaryOnly = req.query.summary === "1" || req.query.summary === "true";
+    const infractionDepartmentWhere = departmentFilterValues.length
+      ? `WHERE COALESCE(s.department, v.department) IN (${departmentFilterValues.map(() => "?").join(", ")})`
+      : "";
+
+    if (isSummaryOnly) {
+      const summaryVParams = [...departmentFilterValues];
+      const summaryVSyClause = buildSchoolYearClause("v", activeYearCtx, summaryVParams);
+      const unreadDisciplinarySummary = await allAsync(
+        `SELECT
+           CASE
+             WHEN a.acknowledged_infraction_count >= COUNT(v.violation_id) THEN 1
+             ELSE 0
+           END AS is_acknowledged
+         FROM violations v
+         LEFT JOIN students s ON (
+           (v.student_id IS NOT NULL AND s.student_id = v.student_id)
+           OR (v.student_id IS NULL AND v.student_number IS NOT NULL AND s.student_number = v.student_number)
+         )
+         LEFT JOIN student_infraction_acknowledgments a ON a.student_identifier = (
+           CASE
+             WHEN COALESCE(s.student_id, v.student_id) IS NOT NULL THEN 'id:' || COALESCE(s.student_id, v.student_id)
+             WHEN COALESCE(s.student_number, v.student_number) IS NOT NULL THEN 'num:' || COALESCE(s.student_number, v.student_number)
+             ELSE 'name:' || COALESCE(s.full_name, v.full_name)
+           END
+         )
+         ${infractionDepartmentWhere ? infractionDepartmentWhere + " AND" : "WHERE"} ${summaryVSyClause} AND (v.status IS NULL OR v.status != 'Dismissed')
+         GROUP BY COALESCE(s.student_id, v.student_id, v.student_number, v.full_name)
+         HAVING COUNT(v.violation_id) >= 3`,
+        summaryVParams,
+      );
+      const unreadDisciplinaryCount = unreadDisciplinarySummary.filter((r) => !r.is_acknowledged).length;
+      const unreadIncidentsCount = unreadRow?.count || 0;
+      return res.json({
+        summary: true,
+        active_school_year: activeSchoolYear,
+        unread_count: unreadIncidentsCount + unreadDisciplinaryCount,
+        unread_incidents_count: unreadIncidentsCount,
+        unread_disciplinary_alerts_count: unreadDisciplinaryCount,
+      });
+    }
+
+    const incidentsParams = [...departmentFilterValues];
+    const incidentsSyClause = buildSchoolYearClause("c", activeYearCtx, incidentsParams);
     const incidents = await allAsync(
       `SELECT c.complaint_id, c.student_id, c.complainant_name, c.complainant_gender,
               c.complainant_student_number, c.relationship, c.complainant_role,
@@ -8828,10 +11213,10 @@ app.get("/api/notifications/incidents", async (req, res) => {
               ) AS evidence_count
        FROM complaints c
        LEFT JOIN students s ON s.student_id = c.student_id
-       ${departmentWhere}
+       ${departmentWhere ? departmentWhere + " AND" : "WHERE"} ${incidentsSyClause}
        ORDER BY datetime(c.date_filed) DESC
        LIMIT 50`,
-      departmentFilterValues
+      incidentsParams
     );
 
     const incidentComplaintIds = [
@@ -8925,13 +11310,17 @@ app.get("/api/notifications/incidents", async (req, res) => {
       const investigation = latestInvestigationByComplaint.get(item.complaint_id);
 
       const dept = item.complainant_department || item.student_department || "General";
+      const decryptedDetails = decryptVaultText(item.complaint_details);
+      const decryptedRemarks = decryptVaultText(item.additional_remarks);
       return {
         ...item,
+        complaint_details: decryptedDetails,
+        additional_remarks: decryptedRemarks,
         department: dept,
         case_reference_no: formatCaseReferenceNo(
           item.complaint_id,
           item.violation_type,
-          item.complaint_details,
+          decryptedDetails,
         ),
         investigation_status: investigation?.current_status || "Pending",
         evidence_files: evidenceFiles,
@@ -8941,11 +11330,8 @@ app.get("/api/notifications/incidents", async (req, res) => {
       };
     });
 
-    // Query students with 3 or more recorded disciplinary infractions
-    const infractionDepartmentWhere = departmentFilterValues.length
-      ? `WHERE COALESCE(s.department, v.department) IN (${departmentFilterValues.map(() => "?").join(", ")})`
-      : "";
-
+    const discParams = [...departmentFilterValues];
+    const discSyClause = buildSchoolYearClause("v", activeYearCtx, discParams);
     const rawDisciplinaryRows = await allAsync(
       `SELECT 
         COALESCE(s.student_id, v.student_id) AS student_id,
@@ -8983,15 +11369,17 @@ app.get("/api/notifications/incidents", async (req, res) => {
           ELSE 'name:' || COALESCE(s.full_name, v.full_name)
         END
       )
-      ${infractionDepartmentWhere ? infractionDepartmentWhere + " AND" : "WHERE"} (v.status IS NULL OR v.status != 'Dismissed')
+      ${infractionDepartmentWhere ? infractionDepartmentWhere + " AND" : "WHERE"} ${discSyClause} AND (v.status IS NULL OR v.status != 'Dismissed')
       GROUP BY 
         COALESCE(s.student_id, v.student_id, v.student_number, v.full_name)
       HAVING COUNT(v.violation_id) >= 3
       ORDER BY is_acknowledged ASC, infraction_count DESC, datetime(MAX(v.created_at)) DESC`,
-      departmentFilterValues
+      discParams
     );
 
     const detailedDisciplinaryAlerts = await Promise.all(rawDisciplinaryRows.map(async (row) => {
+      const svParams = [row.student_id, row.student_id, row.student_number, row.student_number, row.student_name, row.student_name];
+      const svSyClause = buildSchoolYearClause("v", activeYearCtx, svParams);
       const studentViolations = await allAsync(
         `SELECT v.violation_id, v.violation_type, v.specific_violation, v.sanction, v.status,
                 v.date_of_incident, v.created_at
@@ -9000,9 +11388,9 @@ app.get("/api/notifications/incidents", async (req, res) => {
            (? IS NOT NULL AND v.student_id = ?)
            OR (? IS NOT NULL AND v.student_number = ?)
            OR (? IS NOT NULL AND v.full_name = ?)
-         ) AND (v.status IS NULL OR v.status != 'Dismissed')
+         ) AND ${svSyClause} AND (v.status IS NULL OR v.status != 'Dismissed')
          ORDER BY datetime(v.date_of_incident) DESC, v.violation_id DESC`,
-        [row.student_id, row.student_id, row.student_number, row.student_number, row.student_name, row.student_name]
+        svParams
       );
 
       return {
@@ -9016,6 +11404,7 @@ app.get("/api/notifications/incidents", async (req, res) => {
     const unreadIncidentsCount = unreadRow?.count || 0;
 
     res.json({
+      active_school_year: activeSchoolYear,
       unread_count: unreadIncidentsCount + unreadDisciplinaryCount,
       unread_incidents_count: unreadIncidentsCount,
       unread_disciplinary_alerts_count: unreadDisciplinaryCount,
@@ -9096,6 +11485,13 @@ app.post("/api/notifications/incidents/:complaintId/review", async (req, res) =>
 
 app.post("/api/notifications/incidents/mark-all-read", async (req, res) => {
   try {
+    const activeSchoolYear = await getActiveSchoolYearSetting();
+    const activeYearCtx = {
+      activeSchoolYear,
+      selectedSchoolYear: activeSchoolYear,
+      isAllYears: false,
+      isArchivedView: false,
+    };
     const authenticatedDepartment = req.auth.accountType === "sub_admin" ? req.auth.department : null;
     const normalizedDepartment = normalizeDepartmentValue(authenticatedDepartment || req.query.department?.toString());
     const departmentFilterValues = normalizedDepartment
@@ -9109,11 +11505,13 @@ app.post("/api/notifications/incidents/mark-all-read", async (req, res) => {
     const reviewedAt = new Date().toISOString();
     const reviewedBy = req.auth.username || "Staff";
 
+    const markParams = [reviewedAt, reviewedBy, ...departmentFilterValues];
+    const markSyClause = buildSchoolYearClause("", activeYearCtx, markParams);
     const markResult = await runAsync(
       `UPDATE complaints
        SET is_reviewed = 1, reviewed_at = ?, reviewed_by = ?
-       ${departmentWhere ? departmentWhere + " AND" : "WHERE"} (is_reviewed IS NULL OR is_reviewed = 0)`,
-      [reviewedAt, reviewedBy, ...departmentFilterValues]
+       ${departmentWhere ? departmentWhere + " AND" : "WHERE"} ${markSyClause} AND (is_reviewed IS NULL OR is_reviewed = 0)`,
+      markParams
     );
 
     await insertActivityLog(
@@ -9285,24 +11683,553 @@ app.post("/api/notifications/disciplinary-alerts/mark-all-read", async (req, res
   }
 });
 
+// ============================================================================
+// BUILT-IN HEADER GUIDANCE & DISCIPLINARY CALENDAR API
+// ============================================================================
+
+const normalizeCalendarIsoDate = (raw) => {
+  const str = String(raw || "").trim();
+  if (!str) return "";
+  if (/^\d{4}-\d{2}-\d{2}/.test(str)) return str.slice(0, 10);
+  const parsed = new Date(str);
+  if (Number.isNaN(parsed.getTime())) return "";
+  return parsed.toISOString().slice(0, 10);
+};
+
+const formatLocalIsoDate = (dateObj) => {
+  const yr = dateObj.getFullYear();
+  const mo = String(dateObj.getMonth() + 1).padStart(2, "0");
+  const day = String(dateObj.getDate()).padStart(2, "0");
+  return `${yr}-${mo}-${day}`;
+};
+
+const computeCatholicEaster = (year) => {
+  const a = year % 19;
+  const b = Math.floor(year / 100);
+  const c = year % 100;
+  const d = Math.floor(b / 4);
+  const e = b % 4;
+  const f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4);
+  const k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31);
+  const day = ((h + l - 7 * m + 114) % 31) + 1;
+  return new Date(year, month - 1, day);
+};
+
+const buildPhilippineHolidaysForCalendarYear = (year) => {
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const fixedHolidays = [
+    [1, 1, "New Year's Day", "Regular Holiday"],
+    [2, 25, "EDSA People Power Revolution Anniversary", "Special Holiday"],
+    [4, 9, "Araw ng Kagitingan (Day of Valor)", "Regular Holiday"],
+    [5, 1, "Labor Day", "Regular Holiday"],
+    [6, 12, "Independence Day", "Regular Holiday"],
+    [8, 21, "Ninoy Aquino Day", "Special Non-Working Day"],
+    [11, 1, "All Saints' Day", "Special Non-Working Day"],
+    [11, 2, "All Souls' Day", "Special Non-Working Day"],
+    [11, 30, "Bonifacio Day", "Regular Holiday"],
+    [12, 8, "Feast of the Immaculate Conception", "Special Non-Working Day"],
+    [12, 24, "Christmas Eve", "Special Non-Working Day"],
+    [12, 25, "Christmas Day", "Regular Holiday"],
+    [12, 30, "Rizal Day", "Regular Holiday"],
+    [12, 31, "Last Day of the Year", "Special Non-Working Day"],
+  ].map(([mo, day, title, kind]) => ({
+    id: `holiday-${year}-${pad2(mo)}-${pad2(day)}`,
+    category: "holiday",
+    event_type: kind,
+    title,
+    event_date: `${year}-${pad2(mo)}-${pad2(day)}`,
+    event_time: "",
+    venue: "Nationwide (Philippines)",
+    department: "All Departments",
+    notes: `${kind} — Avoid scheduling hearings or regular conferences.`,
+  }));
+
+  // National Heroes Day (Last Monday of August)
+  const aug31 = new Date(year, 7, 31);
+  const dayOfWeek = aug31.getDay(); // 0=Sun, 1=Mon...
+  const offsetToMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
+  const heroesDate = new Date(year, 7, 31 - offsetToMonday);
+  fixedHolidays.push({
+    id: `holiday-${year}-heroes`,
+    category: "holiday",
+    event_type: "Regular Holiday",
+    title: "National Heroes Day",
+    event_date: formatLocalIsoDate(heroesDate),
+    event_time: "",
+    venue: "Nationwide (Philippines)",
+    department: "All Departments",
+    notes: "Regular Holiday (Last Monday of August) — No classes.",
+  });
+
+  // Movable Holy Week Holidays from Easter Computus
+  const easter = computeCatholicEaster(year);
+  for (const [deltaDays, title, kind] of [
+    [-3, "Maundy Thursday", "Regular Holiday"],
+    [-2, "Good Friday", "Regular Holiday"],
+    [-1, "Black Saturday", "Special Non-Working Day"],
+  ]) {
+    const d = new Date(easter.getFullYear(), easter.getMonth(), easter.getDate() + deltaDays);
+    fixedHolidays.push({
+      id: `holiday-${year}-hw-${deltaDays}`,
+      category: "holiday",
+      event_type: kind,
+      title,
+      event_date: formatLocalIsoDate(d),
+      event_time: "",
+      venue: "Nationwide (Philippines)",
+      department: "All Departments",
+      notes: `${kind} — Holy Week observance.`,
+    });
+  }
+  return fixedHolidays;
+};
+
+const buildPhilippineHolidaysForSchoolYear = (schoolYear) => {
+  const match = /^(\d{4})-(\d{4})$/.exec(String(schoolYear || "").trim());
+  const startYr = match ? Number(match[1]) : new Date().getFullYear();
+  const endYr = match ? Number(match[2]) : startYr + 1;
+  const rangeStart = `${startYr}-06-01`;
+  const rangeEnd = `${endYr}-05-31`;
+  const all = [
+    ...buildPhilippineHolidaysForCalendarYear(startYr),
+    ...buildPhilippineHolidaysForCalendarYear(endYr),
+  ];
+  return all.filter((h) => h.event_date >= rangeStart && h.event_date <= rangeEnd);
+};
+
+const buildAcademicMilestonesForYear = (schoolYear) => {
+  const match = /^(\d{4})-(\d{4})$/.exec(String(schoolYear || "").trim());
+  if (!match) return [];
+  const startYr = Number(match[1]);
+  const endYr = Number(match[2]);
+  if (startYr >= 2026) {
+    return [
+      {
+        id: `milestone-${schoolYear}-t1-start`,
+        category: "academic",
+        title: `DepEd SY ${schoolYear}: 1st Term Begins (Three-Term Calendar)`,
+        event_date: `${startYr}-06-08`,
+        event_time: "",
+        venue: "All DepEd Basic Ed Departments",
+        department: "All Departments",
+        notes: "DepEd Order No. 009, s. 2026 Opening Block & 1st Trimester start.",
+      },
+      {
+        id: `milestone-${schoolYear}-t1-end`,
+        category: "academic",
+        title: `DepEd SY ${schoolYear}: 1st Term Ends / Term 2 Transition`,
+        event_date: `${startYr}-09-15`,
+        event_time: "",
+        venue: "Elementary, JHS & SHS",
+        department: "All Departments",
+        notes: "End of 1st Term grading block.",
+      },
+      {
+        id: `milestone-${schoolYear}-t2-start`,
+        category: "academic",
+        title: `DepEd SY ${schoolYear}: 2nd Term Begins`,
+        event_date: `${startYr}-09-16`,
+        event_time: "",
+        venue: "Elementary, JHS & SHS",
+        department: "All Departments",
+        notes: "Start of 2nd Trimester instructional period.",
+      },
+      {
+        id: `milestone-${schoolYear}-xmas`,
+        category: "academic",
+        title: `DepEd SY ${schoolYear}: 2nd Term Ends / Christmas Break`,
+        event_date: `${startYr}-12-18`,
+        event_time: "",
+        venue: "School-Wide",
+        department: "All Departments",
+        notes: "Last school day before Dec 19 – Jan 3 holiday break.",
+      },
+      {
+        id: `milestone-${schoolYear}-t3-start`,
+        category: "academic",
+        title: `DepEd SY ${schoolYear}: 3rd Term Begins (Classes Resume)`,
+        event_date: `${endYr}-01-04`,
+        event_time: "",
+        venue: "Elementary, JHS & SHS",
+        department: "All Departments",
+        notes: "Start of 3rd Trimester instructional period.",
+      },
+      {
+        id: `milestone-${schoolYear}-t3-end`,
+        category: "academic",
+        title: `DepEd SY ${schoolYear}: 3rd Term / School Year End`,
+        event_date: `${endYr}-04-08`,
+        event_time: "",
+        venue: "All DepEd Basic Ed Departments",
+        department: "All Departments",
+        notes: "Closing of SY under DepEd Order No. 009, s. 2026.",
+      },
+    ];
+  }
+  return [
+    {
+      id: `milestone-${schoolYear}-open`,
+      category: "academic",
+      title: `SY ${schoolYear}: Academic Year Reference`,
+      event_date: `${startYr}-08-01`,
+      event_time: "",
+      venue: "School-Wide",
+      department: "All Departments",
+      notes: "Active institutional academic calendar cycle.",
+    },
+  ];
+};
+
+app.get("/api/calendar/events", async (req, res) => {
+  try {
+    const activeSchoolYear = await getActiveSchoolYearSetting();
+    const activeYearCtx = {
+      activeSchoolYear,
+      selectedSchoolYear: activeSchoolYear,
+      isAllYears: false,
+      isArchivedView: false,
+    };
+    const isSubAdmin = req.auth?.accountType === "sub_admin";
+    const scopedDept = isSubAdmin
+      ? normalizeDepartmentValue(req.auth.department)
+      : normalizeDepartmentValue(req.query?.department?.toString());
+    const deptFilterValues = scopedDept ? getDepartmentFilterValues(scopedDept) : [];
+    const deptFilterSet = new Set(deptFilterValues.map((d) => d.trim().toLowerCase()));
+
+    const syInvParams = [];
+    const syInvClause = buildSchoolYearClause("i", activeYearCtx, syInvParams);
+    const syCmpParams = [];
+    const syCmpClause = buildSchoolYearClause("c", activeYearCtx, syCmpParams);
+    const syEvtParams = [];
+    const syEvtClause = buildSchoolYearClause("", activeYearCtx, syEvtParams);
+
+    const [invRows, cmpRows, customRows] = await Promise.all([
+      allAsync(
+        `SELECT i.investigation_id, i.complaint_id, i.current_status, i.hearing_schedule_json,
+                i.appeal_status, i.appeal_body, i.appeal_filed_at, i.date_resolved,
+                c.violation_type, c.complaint_details,
+                COALESCE(NULLIF(TRIM(c.complainant_department), ''), s.department, 'General') AS dept,
+                COALESCE(s.full_name, c.complainant_name, 'Respondent on file') AS primary_name
+         FROM investigations i
+         LEFT JOIN complaints c ON c.complaint_id = i.complaint_id
+         LEFT JOIN students s ON s.student_id = COALESCE(i.student_id, c.student_id)
+         WHERE ${syInvClause}`,
+        syInvParams,
+      ),
+      allAsync(
+        `SELECT c.complaint_id, c.violation_type, c.complaint_details, c.date_of_incident,
+                c.incident_time, c.incident_location, c.complainant_name,
+                COALESCE(s.department, c.complainant_department, 'General') AS dept
+         FROM complaints c
+         LEFT JOIN students s ON s.student_id = c.student_id
+         WHERE ${syCmpClause}
+         ORDER BY datetime(c.date_of_incident) DESC
+         LIMIT 120`,
+        syCmpParams,
+      ),
+      allAsync(
+        `SELECT event_id, title, event_type, event_date, event_time, venue, department, notes, created_by
+         FROM guidance_calendar_events
+         WHERE ${syEvtClause}
+         ORDER BY event_date ASC, event_time ASC, event_id DESC`,
+        syEvtParams,
+      ),
+    ]);
+
+    const events = [];
+    const matchDept = (deptValue) => {
+      if (!scopedDept) return true;
+      const lower = String(deptValue || "").trim().toLowerCase();
+      if (!lower || lower === "all departments" || lower === "school-wide") return true;
+      return deptFilterSet.has(lower);
+    };
+
+    // 1. Investigation Hearings & Pending Appeals
+    for (const inv of invRows) {
+      if (!matchDept(inv.dept)) continue;
+      const decryptedDetails = decryptVaultText(inv.complaint_details);
+      const caseRef = formatCaseReferenceNo(inv.complaint_id, inv.violation_type, decryptedDetails);
+      if (inv.hearing_schedule_json) {
+        try {
+          const parsed = JSON.parse(inv.hearing_schedule_json);
+          for (const [label, key] of [["1st Hearing", "hearing1"], ["2nd Hearing", "hearing2"]]) {
+            if (key === "hearing2" && !parsed.hasSecondHearing) continue;
+            const h = parsed[key];
+            const dateStr = normalizeCalendarIsoDate(h?.date);
+            if (!dateStr) continue;
+            events.push({
+              id: `hearing-${inv.investigation_id}-${key}`,
+              category: "hearing",
+              title: `${caseRef}: ${label}`,
+              event_date: dateStr,
+              event_time: String(h?.time || "").trim(),
+              venue: String(h?.venue || "Guidance Office").trim(),
+              department: inv.dept,
+              complaint_id: inv.complaint_id,
+              case_ref: caseRef,
+              status: inv.current_status || "For Hearing",
+              notes: `${inv.primary_name} • ${inv.violation_type || "Case Hearing"}`,
+            });
+          }
+        } catch {
+          // ignore malformed schedule json
+        }
+      }
+      const appealDate = normalizeCalendarIsoDate(inv.appeal_filed_at);
+      if (appealDate && inv.appeal_status && inv.appeal_status !== "None") {
+        events.push({
+          id: `appeal-${inv.investigation_id}`,
+          category: "appeal",
+          title: `${caseRef}: ${inv.appeal_status}`,
+          event_date: appealDate,
+          event_time: "",
+          venue: inv.appeal_body || "School Head",
+          department: inv.dept,
+          complaint_id: inv.complaint_id,
+          case_ref: caseRef,
+          status: inv.appeal_status,
+          notes: `Appellate Office: ${inv.appeal_body || "School Head"}`,
+          is_resolved: true,
+        });
+      }
+    }
+
+    // 2. Filed Incident Dates
+    for (const cmp of cmpRows) {
+      if (!matchDept(cmp.dept)) continue;
+      const dateStr = normalizeCalendarIsoDate(cmp.date_of_incident);
+      if (!dateStr) continue;
+      const decryptedDetails = decryptVaultText(cmp.complaint_details);
+      const caseRef = formatCaseReferenceNo(cmp.complaint_id, cmp.violation_type, decryptedDetails);
+      events.push({
+        id: `incident-${cmp.complaint_id}`,
+        category: "incident",
+        title: `${caseRef}: ${cmp.violation_type || "Filed Complaint"}`,
+        event_date: dateStr,
+        event_time: String(cmp.incident_time || "").trim(),
+        venue: String(cmp.incident_location || "").trim(),
+        department: cmp.dept,
+        complaint_id: cmp.complaint_id,
+        case_ref: caseRef,
+        notes: decryptedDetails.slice(0, 120),
+      });
+    }
+
+    // 3. Custom Guidance Counseling / Conference Events
+    for (const ev of customRows) {
+      if (!matchDept(ev.department)) continue;
+      const dateStr = normalizeCalendarIsoDate(ev.event_date);
+      if (!dateStr) continue;
+      const evType = String(ev.event_type || "Parent Conference");
+      const isCustomHoliday = /holiday|no\s*classes|suspension/i.test(evType);
+      events.push({
+        id: `custom-${ev.event_id}`,
+        event_id: ev.event_id,
+        category: isCustomHoliday ? "holiday" : "custom",
+        event_type: evType,
+        title: ev.title,
+        event_date: dateStr,
+        event_time: ev.event_time || "",
+        venue: ev.venue || "",
+        department: ev.department || "All Departments",
+        notes: decryptVaultText(ev.notes || ""),
+        created_by: ev.created_by || "",
+        can_delete: !isSubAdmin || matchDept(ev.department),
+      });
+    }
+
+    // 4. DepEd SY Milestones & Philippine National/School Holidays
+    for (const m of buildAcademicMilestonesForYear(activeSchoolYear)) {
+      events.push(m);
+    }
+    for (const h of buildPhilippineHolidaysForSchoolYear(activeSchoolYear)) {
+      events.push(h);
+    }
+
+    events.sort((a, b) => (a.event_date + (a.event_time || "")).localeCompare(b.event_date + (b.event_time || "")));
+
+    const nowLocal = new Date();
+    const todayStr = formatLocalIsoDate(nowLocal);
+    const in3DaysStr = formatLocalIsoDate(new Date(nowLocal.getTime() + 3 * 86400000));
+    const in7DaysStr = formatLocalIsoDate(new Date(nowLocal.getTime() + 7 * 86400000));
+    const isNotificationEvent = (e) => {
+      if (e.event_date < todayStr) return false;
+      if (e.category === "hearing" || e.category === "custom" || (e.category === "appeal" && e.status === "Under Appeal")) {
+        return e.event_date <= in7DaysStr;
+      }
+      if (e.category === "holiday") {
+        return e.event_date <= in3DaysStr;
+      }
+      return false;
+    };
+
+    const upcomingAlerts = events.filter(isNotificationEvent).slice(0, 15);
+    const todayCount = events.filter((e) => e.event_date === todayStr && e.category !== "academic").length;
+    const upcomingCount = upcomingAlerts.length;
+
+    if (req.query?.summary === "1" || req.query?.summary === "true") {
+      return res.json({
+        summary: true,
+        active_school_year: activeSchoolYear,
+        today_count: todayCount,
+        upcoming_count: upcomingCount,
+        upcoming_alerts: upcomingAlerts.slice(0, 5),
+        total_events: events.length,
+      });
+    }
+
+    res.json({
+      active_school_year: activeSchoolYear,
+      today_count: todayCount,
+      upcoming_count: upcomingCount,
+      upcoming_alerts: upcomingAlerts,
+      events,
+    });
+  } catch (error) {
+    console.error("/api/calendar/events failed:", error);
+    res.status(500).json({ error: "Failed to load calendar events." });
+  }
+});
+
+app.post("/api/calendar/events", async (req, res) => {
+  try {
+    const title = String(req.body?.title || "").trim();
+    const eventDate = normalizeCalendarIsoDate(req.body?.event_date);
+    const eventType = String(req.body?.event_type || "Parent Conference").trim() || "Parent Conference";
+    const eventTime = String(req.body?.event_time || "").trim().slice(0, 20);
+    const venue = String(req.body?.venue || "").trim().slice(0, 120);
+    const notes = String(req.body?.notes || "").trim();
+    const isSubAdmin = req.auth?.accountType === "sub_admin";
+    const requestedDept = isSubAdmin
+      ? normalizeDepartmentValue(req.auth.department) || req.auth.department
+      : String(req.body?.department || "").trim() === "All Departments"
+        ? "All Departments"
+        : normalizeDepartmentValue(req.body?.department) || "All Departments";
+
+    if (!title) {
+      return res.status(400).json({ error: "Event title is required." });
+    }
+    if (!eventDate) {
+      return res.status(400).json({ error: "A valid YYYY-MM-DD event date is required." });
+    }
+
+    const activeSchoolYear = await getActiveSchoolYearSetting();
+    const createdBy = req.auth?.username || "Staff";
+    const insertRes = await runAsync(
+      `INSERT INTO guidance_calendar_events (
+        title, event_type, event_date, event_time, venue, department, notes, school_year, created_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        title,
+        eventType,
+        eventDate,
+        eventTime,
+        venue,
+        requestedDept,
+        encryptVaultText(notes),
+        activeSchoolYear,
+        createdBy,
+      ],
+    );
+
+    const saved = await getAsync("SELECT * FROM guidance_calendar_events WHERE event_id = ?", [insertRes.lastID]);
+    await insertActivityLog(
+      getActor(req),
+      "add",
+      `Calendar Event #${insertRes.lastID}`,
+      `Scheduled ${eventType}: ${title} on ${eventDate}`,
+    );
+
+    const evCat = /holiday|no\s*classes|suspension/i.test(eventType) ? "holiday" : "custom";
+    res.status(201).json({
+      ...saved,
+      notes: decryptVaultText(saved?.notes || ""),
+      category: evCat,
+    });
+  } catch (error) {
+    console.error("/api/calendar/events POST failed:", error);
+    res.status(500).json({ error: "Failed to save calendar event." });
+  }
+});
+
+app.delete("/api/calendar/events/:eventId", async (req, res) => {
+  try {
+    const eventId = Number.parseInt(req.params.eventId, 10);
+    if (!Number.isInteger(eventId) || eventId < 1) {
+      return res.status(400).json({ error: "A valid calendar event ID is required." });
+    }
+    const existing = await getAsync("SELECT * FROM guidance_calendar_events WHERE event_id = ?", [eventId]);
+    if (!existing) {
+      return res.status(404).json({ error: "Calendar event not found." });
+    }
+    if (req.auth?.accountType === "sub_admin") {
+      if (
+        existing.department &&
+        existing.department !== "All Departments" &&
+        departmentGroup(existing.department) !== departmentGroup(req.auth.department)
+      ) {
+        return res.status(403).json({ error: "You can only remove events within your assigned department." });
+      }
+      if (existing.department === "All Departments" && existing.created_by !== req.auth.username) {
+        return res.status(403).json({ error: "Only the creator or Super Admin can remove this event." });
+      }
+    }
+
+    await runAsync("DELETE FROM guidance_calendar_events WHERE event_id = ?", [eventId]);
+    await insertActivityLog(
+      getActor(req),
+      "delete",
+      `Calendar Event #${eventId}`,
+      `Removed calendar event: ${existing.title} (${existing.event_date})`,
+    );
+    res.json({ deleted: true, event_id: eventId });
+  } catch (error) {
+    console.error("/api/calendar/events DELETE failed:", error);
+    res.status(500).json({ error: "Failed to remove calendar event." });
+  }
+});
+
 app.get("/api/investigations", async (req, res) => {
   try {
+    const activeSchoolYear = await getActiveSchoolYearSetting();
+    const schoolYearCtx = {
+      activeSchoolYear,
+      selectedSchoolYear: activeSchoolYear,
+      isAllYears: false,
+      isArchivedView: false,
+    };
     const departmentValues = req.auth.accountType === "sub_admin"
       ? getDepartmentFilterValues(req.auth.department)
       : [];
-    const whereClause = departmentValues.length
-      ? `WHERE EXISTS (
-          SELECT 1 FROM complaints c
-          LEFT JOIN students s ON s.student_id = c.student_id
-          WHERE c.complaint_id = investigations.complaint_id
-            AND COALESCE(s.department, c.complainant_department) IN (${departmentValues.map(() => "?").join(", ")})
-        )`
-      : "";
+    const whereClauses = [];
+    const params = [];
+    const syClause = buildSchoolYearClause("investigations", schoolYearCtx, params);
+    whereClauses.push(syClause);
+    if (departmentValues.length) {
+      whereClauses.push(`EXISTS (
+        SELECT 1 FROM complaints c
+        LEFT JOIN students s ON s.student_id = c.student_id
+        WHERE c.complaint_id = investigations.complaint_id
+          AND COALESCE(s.department, c.complainant_department) IN (${departmentValues.map(() => "?").join(", ")})
+      )`);
+      params.push(...departmentValues);
+    }
+    const whereClause = whereClauses.length ? `WHERE ${whereClauses.join(" AND ")}` : "";
     const investigations = await allAsync(
-      `SELECT * FROM investigations ${whereClause} ORDER BY investigation_id DESC`,
-      departmentValues,
+      `SELECT investigations.*,
+              COALESCE(NULLIF(TRIM(investigations.school_year), ''), ?) AS school_year
+       FROM investigations
+       ${whereClause}
+       ORDER BY investigation_id DESC`,
+      [schoolYearCtx.activeSchoolYear, ...params],
     );
-    res.json(investigations);
+    res.json(investigations.map(decryptInvestigationRecord));
   } catch (error) {
     console.error("/api/investigations failed:", error);
     res.status(500).json({ error: "Failed to load investigation records." });
@@ -9353,7 +12280,16 @@ app.get("/api/complaint-reference-data", async (req, res) => {
       allAsync("SELECT * FROM violations ORDER BY datetime(created_at) DESC"),
     ]);
 
-    res.json({ students, complaints, activity_logs, assigned_officers, complaint_victims, complaint_witnesses, investigations, violations });
+    res.json({
+      students,
+      complaints: complaints.map(normalizeComplaintRecord),
+      activity_logs,
+      assigned_officers,
+      complaint_victims,
+      complaint_witnesses,
+      investigations: investigations.map(decryptInvestigationRecord),
+      violations,
+    });
   } catch (error) {
     console.error("/api/complaint-reference-data failed:", error);
     res.status(500).json({ error: error instanceof Error ? error.message : "Failed to load complaint reference data." });
@@ -9475,40 +12411,97 @@ app.post("/api/investigations", async (req, res) => {
       }
     }
 
+    const isResolvedPayloadStatus = (value) =>
+      ["resolved", "closed", "dismissed", "completed"].includes(
+        String(value || "").trim().toLowerCase(),
+      );
+    const nextStatus = String(payload.current_status || "Under Investigation").trim() || "Under Investigation";
+    const isResolvedNext = isResolvedPayloadStatus(nextStatus);
+    const nextResolvedAt = isResolvedNext
+      ? (String(payload.date_resolved || "").trim() || new Date().toISOString())
+      : null;
+
+    const guardianNotified =
+      payload.guardian_notified === true || Number(payload.guardian_notified) === 1 ? 1 : 0;
+    const guardianName = String(payload.guardian_name || "").trim();
+    const guardianContact = String(payload.guardian_contact || "").trim();
+    const guardianNotifiedDate = String(payload.guardian_notified_date || "").trim();
+    const writtenNoticeIssued =
+      payload.written_notice_issued === true || Number(payload.written_notice_issued) === 1 ? 1 : 0;
+    const writtenNoticeIssuedAt = String(payload.written_notice_issued_at || "").trim();
+    const hearingScheduleJson =
+      typeof payload.hearing_schedule_json === "string"
+        ? payload.hearing_schedule_json
+        : payload.hearing_schedule && typeof payload.hearing_schedule === "object"
+          ? JSON.stringify(payload.hearing_schedule)
+          : "";
+    const statutoryFramework = String(payload.statutory_framework || "").trim();
+    const investigatingOfficer = String(
+      payload.investigating_officer || req.auth?.username || "",
+    ).trim();
+    const approvingAuthority = String(payload.approving_authority || "").trim();
+
+    // Enforce DepEd Order No. 40, s. 2012 parent/guardian notification gate for Suspension/Expulsion
+    const recommendedLower = String(payload.recommended_action || "").trim().toLowerCase();
+    if (isResolvedNext && (recommendedLower === "suspension" || recommendedLower === "expulsion")) {
+      const complaintDeptRow = await getAsync(
+        `SELECT COALESCE(s.department, c.complainant_department) AS department
+         FROM complaints c LEFT JOIN students s ON s.student_id = c.student_id
+         WHERE c.complaint_id = ?`,
+        [complaintId],
+      );
+      const effectiveDept = String(
+        respondents.find((r) => r?.department)?.department || complaintDeptRow?.department || "",
+      ).trim();
+      const hasNotifiedPersonFallback = Boolean(
+        String(payload.personinvolved_name || "").trim() &&
+        String(payload.personinvolved_contact || "").trim(),
+      );
+      const hasGuardianContact = Boolean(guardianName && guardianContact);
+      const guardianConfirmed = guardianNotified === 1 || hasGuardianContact || hasNotifiedPersonFallback;
+      if (isDepEdDepartment(effectiveDept || "Elementary") && !guardianConfirmed) {
+        return res.status(400).json({
+          error:
+            "Philippine due process (DepEd Order No. 40, s. 2012) requires notifying a parent or legal guardian (name & contact or confirmed notification) before imposing Suspension or Expulsion on a basic education student.",
+        });
+      }
+    }
+
     const values = [
       payload.student_id || investigationStudentId || null,
       payload.email || "",
       payload.personinvolved_name || "",
       payload.personinvolved_role || "",
       payload.personinvolved_contact || "",
-      payload.summary_respondent || "",
-      payload.summary_complainant || "",
-      payload.summary_evidence_witness || "",
-      payload.current_status || "Under Investigation",
+      encryptVaultText(payload.summary_respondent || ""),
+      encryptVaultText(payload.summary_complainant || ""),
+      encryptVaultText(payload.summary_evidence_witness || ""),
+      nextStatus,
       payload.recommended_action || "",
       payload.action_matrix || "",
-      payload.case_note || "",
-      payload.date_resolved || (payload.current_status === "Resolved" ? new Date().toISOString() : null),
+      encryptVaultText(payload.case_note || ""),
+      nextResolvedAt,
     ];
-    const nextStatus = payload.current_status || "Under Investigation";
     await runAsync(
       `UPDATE violations
-       SET violation_type = COALESCE(NULLIF(?, ''), violation_type),
-           specific_violation = COALESCE(NULLIF(?, ''), specific_violation),
-           sanction = ?,
+       SET sanction = COALESCE(NULLIF(TRIM(?), ''), sanction),
+           specific_violation = CASE
+             WHEN NULLIF(TRIM(?), '') IS NOT NULL AND NULLIF(TRIM(COALESCE(specific_violation, '')), '') IS NULL THEN ?
+             ELSE specific_violation
+           END,
            status = ?,
            date_resolved = CASE
-             WHEN ? = 'Resolved' THEN COALESCE(date_resolved, ?)
+             WHEN ? = 1 THEN COALESCE(NULLIF(TRIM(date_resolved), ''), ?)
              ELSE NULL
            END
        WHERE complaint_id = ?`,
       [
         payload.recommended_action || "",
         payload.action_matrix || "",
-        payload.recommended_action || null,
+        payload.action_matrix || "",
         nextStatus,
-        nextStatus,
-        nextStatus === "Resolved" ? values[12] : null,
+        isResolvedNext ? 1 : 0,
+        nextResolvedAt,
         complaintId,
       ],
     );
@@ -9519,23 +12512,66 @@ app.post("/api/investigations", async (req, res) => {
         `UPDATE investigations SET student_id = ?, email = ?, personinvolved_name = ?, personinvolved_role = ?,
           personinvolved_contact = ?, summary_respondent = ?, summary_complainant = ?, summary_evidence_witness = ?,
             current_status = ?, recommended_action = ?, action_matrix = ?, case_note = ?,
+            guardian_notified = ?, guardian_notified_date = ?, guardian_name = ?, guardian_contact = ?,
+            written_notice_issued = ?, written_notice_issued_at = ?, hearing_schedule_json = ?,
+            statutory_framework = ?, investigating_officer = ?, approving_authority = ?,
             date_filed = CURRENT_TIMESTAMP,
             date_resolved = CASE
-              WHEN ? = 'Resolved' THEN COALESCE(date_resolved, CURRENT_TIMESTAMP)
+              WHEN ? = 1 THEN COALESCE(NULLIF(TRIM(date_resolved), ''), ?, CURRENT_TIMESTAMP)
               ELSE NULL
             END
            WHERE investigation_id = ?`,
-        [...values.slice(0, 12), values[8], existing.investigation_id],
+        [
+          ...values.slice(0, 12),
+          guardianNotified,
+          guardianNotifiedDate,
+          guardianName,
+          guardianContact,
+          writtenNoticeIssued,
+          writtenNoticeIssuedAt,
+          hearingScheduleJson,
+          statutoryFramework,
+          investigatingOfficer,
+          approvingAuthority,
+          isResolvedNext ? 1 : 0,
+          nextResolvedAt,
+          existing.investigation_id,
+        ],
       );
     } else {
+      const complaintSchoolYearRow = complaintId
+        ? await getAsync("SELECT school_year FROM complaints WHERE complaint_id = ?", [complaintId])
+        : null;
+      const investigationSchoolYear =
+        String(complaintSchoolYearRow?.school_year || "").trim() || (await getActiveSchoolYearSetting());
       await runAsync(
         `INSERT INTO investigations (
           complaint_id, student_id, email, personinvolved_name, personinvolved_role, personinvolved_contact,
           summary_respondent, summary_complainant, summary_evidence_witness, current_status,
-          recommended_action, action_matrix, case_note, date_filed, date_resolved
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP,
-          CASE WHEN ? = 'Resolved' THEN COALESCE(?, CURRENT_TIMESTAMP) ELSE NULL END)`,
-        [complaintId, ...values.slice(0, 12), values[8], values[12]],
+          recommended_action, action_matrix, case_note,
+          guardian_notified, guardian_notified_date, guardian_name, guardian_contact,
+          written_notice_issued, written_notice_issued_at, hearing_schedule_json,
+          statutory_framework, investigating_officer, approving_authority,
+          school_year, date_filed, date_resolved
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP,
+          CASE WHEN ? = 1 THEN COALESCE(?, CURRENT_TIMESTAMP) ELSE NULL END)`,
+        [
+          complaintId,
+          ...values.slice(0, 12),
+          guardianNotified,
+          guardianNotifiedDate,
+          guardianName,
+          guardianContact,
+          writtenNoticeIssued,
+          writtenNoticeIssuedAt,
+          hearingScheduleJson,
+          statutoryFramework,
+          investigatingOfficer,
+          approvingAuthority,
+          investigationSchoolYear,
+          isResolvedNext ? 1 : 0,
+          nextResolvedAt,
+        ],
       );
     }
     const saved = await getAsync("SELECT * FROM investigations WHERE complaint_id = ? ORDER BY investigation_id DESC LIMIT 1", [complaintId]);
@@ -9545,10 +12581,114 @@ app.post("/api/investigations", async (req, res) => {
       `Investigation #${saved?.investigation_id || ""} (Complaint #${complaintId})`,
       `${existing ? "Updated" : "Filed"} investigation report — Status: ${saved?.current_status || nextStatus}`,
     );
-    res.status(existing ? 200 : 201).json(saved);
+    res.status(existing ? 200 : 201).json(decryptInvestigationRecord(saved));
   } catch (error) {
     console.error("/api/investigations POST failed:", error);
     res.status(500).json({ error: error instanceof Error ? error.message : "Failed to save investigation report." });
+  }
+});
+
+app.post("/api/complaints/:complaintId/appeal", async (req, res) => {
+  try {
+    const complaintId = Number(req.params.complaintId);
+    if (!Number.isInteger(complaintId) || complaintId < 1) {
+      return res.status(400).json({ error: "A valid complaint ID is required." });
+    }
+    if (req.auth?.accountType === "sub_admin") {
+      const complaint = await getAsync(
+        `SELECT COALESCE(s.department, c.complainant_department) AS department
+         FROM complaints c LEFT JOIN students s ON s.student_id = c.student_id
+         WHERE c.complaint_id = ?`,
+        [complaintId],
+      );
+      if (!complaint || departmentGroup(complaint.department) !== departmentGroup(req.auth.department)) {
+        return res.status(403).json({ error: "You can only manage appeals in your assigned department." });
+      }
+    }
+
+    const allowedAppealStatuses = new Set([
+      "None",
+      "Under Appeal",
+      "Appeal Upheld",
+      "Appeal Modified",
+      "Appeal Overturned",
+    ]);
+    const appealStatus = String(req.body?.appeal_status || "Under Appeal").trim();
+    if (!allowedAppealStatuses.has(appealStatus)) {
+      return res.status(400).json({ error: "Invalid appeal status specified." });
+    }
+    const appealBody = String(req.body?.appeal_body || "School Head").trim();
+    const appealNotes = String(req.body?.appeal_notes || "").trim();
+    const appealFiledAt =
+      String(req.body?.appeal_filed_at || "").trim() || new Date().toISOString().slice(0, 10);
+    const appealDecisionDate =
+      appealStatus !== "Under Appeal" && appealStatus !== "None"
+        ? (String(req.body?.appeal_decision_date || "").trim() || new Date().toISOString().slice(0, 10))
+        : "";
+
+    let existing = await getAsync(
+      "SELECT * FROM investigations WHERE complaint_id = ? ORDER BY investigation_id DESC LIMIT 1",
+      [complaintId],
+    );
+    if (!existing) {
+      const complaintRow = await getAsync(
+        "SELECT student_id, school_year FROM complaints WHERE complaint_id = ?",
+        [complaintId],
+      );
+      if (!complaintRow) {
+        return res.status(404).json({ error: "Complaint record not found." });
+      }
+      const sy = String(complaintRow.school_year || "").trim() || (await getActiveSchoolYearSetting());
+      await runAsync(
+        `INSERT INTO investigations (complaint_id, student_id, current_status, school_year, date_resolved)
+         VALUES (?, ?, 'Resolved', ?, CURRENT_TIMESTAMP)`,
+        [complaintId, complaintRow.student_id || null, sy],
+      );
+      existing = await getAsync(
+        "SELECT * FROM investigations WHERE complaint_id = ? ORDER BY investigation_id DESC LIMIT 1",
+        [complaintId],
+      );
+    }
+
+    await runAsync(
+      `UPDATE investigations
+       SET appeal_status = ?,
+           appeal_body = ?,
+           appeal_filed_at = ?,
+           appeal_decision_date = ?,
+           appeal_notes = ?
+       WHERE investigation_id = ?`,
+      [
+        appealStatus,
+        appealBody,
+        appealFiledAt,
+        appealDecisionDate,
+        encryptVaultText(appealNotes),
+        existing.investigation_id,
+      ],
+    );
+
+    if (appealStatus === "Appeal Overturned") {
+      await runAsync(
+        `UPDATE violations SET status = 'Dismissed', date_resolved = COALESCE(NULLIF(TRIM(date_resolved), ''), CURRENT_TIMESTAMP)
+         WHERE complaint_id = ?`,
+        [complaintId],
+      );
+    }
+
+    const updated = await getAsync("SELECT * FROM investigations WHERE investigation_id = ?", [
+      existing.investigation_id,
+    ]);
+    await insertActivityLog(
+      getActor(req),
+      "edit",
+      `Case Appeal (Complaint #${complaintId})`,
+      `Recorded appeal status: ${appealStatus} (${appealBody || "School Head"})`,
+    );
+    res.json(decryptInvestigationRecord(updated));
+  } catch (error) {
+    console.error("/api/complaints/:complaintId/appeal failed:", error);
+    res.status(500).json({ error: error instanceof Error ? error.message : "Failed to save case appeal." });
   }
 });
 
@@ -9593,22 +12733,50 @@ app.put("/api/investigations/:investigationId", async (req, res) => {
 
     const result = await runAsync(
       `UPDATE investigations SET ${updates.map((field) => `${field} = ?`).join(", ")} WHERE investigation_id = ?`,
-      [...updates.map((field) => req.body[field]), investigationId],
+      [
+        ...updates.map((field) =>
+          ENCRYPTED_INVESTIGATION_FIELDS.has(field) ? encryptVaultText(req.body[field]) : req.body[field],
+        ),
+        investigationId,
+      ],
     );
     if (!result.changes) return res.status(404).json({ error: "Investigation record not found." });
 
-    const saved = await getAsync("SELECT * FROM investigations WHERE investigation_id = ?", [investigationId]);
-    if (saved?.complaint_id && Object.hasOwn(req.body || {}, "current_status")) {
+    let saved = await getAsync("SELECT * FROM investigations WHERE investigation_id = ?", [investigationId]);
+    if (saved && Object.hasOwn(req.body || {}, "current_status")) {
       const nextStatus = String(saved.current_status || "").trim() || "Under Investigation";
+      const isResolvedNext = ["resolved", "closed", "dismissed", "completed"].includes(
+        nextStatus.toLowerCase(),
+      );
+      await runAsync(
+        `UPDATE investigations
+         SET date_resolved = CASE
+           WHEN ? = 1 THEN COALESCE(NULLIF(TRIM(date_resolved), ''), CURRENT_TIMESTAMP)
+           ELSE NULL
+         END
+         WHERE investigation_id = ?`,
+        [isResolvedNext ? 1 : 0, investigationId],
+      );
+      saved = await getAsync("SELECT * FROM investigations WHERE investigation_id = ?", [investigationId]);
+    }
+    if (
+      saved?.complaint_id &&
+      (Object.hasOwn(req.body || {}, "current_status") || Object.hasOwn(req.body || {}, "recommended_action"))
+    ) {
+      const nextStatus = String(saved.current_status || "").trim() || "Under Investigation";
+      const isResolvedNext = ["resolved", "closed", "dismissed", "completed"].includes(
+        nextStatus.toLowerCase(),
+      );
       await runAsync(
         `UPDATE violations
-         SET status = ?,
+         SET sanction = COALESCE(NULLIF(TRIM(?), ''), sanction),
+             status = ?,
              date_resolved = CASE
-               WHEN ? = 'Resolved' THEN COALESCE(date_resolved, CURRENT_TIMESTAMP)
+               WHEN ? = 1 THEN COALESCE(NULLIF(TRIM(date_resolved), ''), ?, CURRENT_TIMESTAMP)
                ELSE NULL
              END
          WHERE complaint_id = ?`,
-        [nextStatus, nextStatus, saved.complaint_id],
+        [saved.recommended_action || "", nextStatus, isResolvedNext ? 1 : 0, saved.date_resolved || null, saved.complaint_id],
       );
     }
     await insertActivityLog(
@@ -9617,7 +12785,7 @@ app.put("/api/investigations/:investigationId", async (req, res) => {
       `Investigation #${investigationId} (Complaint #${saved?.complaint_id || ""})`,
       `Updated investigation report (${updates.join(", ")}) — Status: ${saved?.current_status || ""}`,
     );
-    res.json(saved);
+    res.json(decryptInvestigationRecord(saved));
   } catch (error) {
     console.error("/api/investigations/:investigationId PUT failed:", error);
     res.status(500).json({ error: error instanceof Error ? error.message : "Failed to update investigation record." });
@@ -12565,7 +15733,21 @@ const distDir = process.env.SVMS_DIST_DIR
   ? path.resolve(process.env.SVMS_DIST_DIR)
   : path.join(__dirname, "dist");
 if (fs.existsSync(distDir)) {
-  app.use(express.static(distDir));
+  const normalizedAssetsPrefix = `${path.sep}assets${path.sep}`;
+  app.use(
+    express.static(distDir, {
+      etag: true,
+      setHeaders(res, filePath) {
+        if (filePath.endsWith("index.html")) {
+          res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+          res.setHeader("Pragma", "no-cache");
+          res.setHeader("Expires", "0");
+        } else if (filePath.includes(normalizedAssetsPrefix)) {
+          res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+        }
+      },
+    }),
+  );
   const distAssetsDir = path.join(distDir, "assets");
   if (fs.existsSync(distAssetsDir)) {
     app.use((req, res, next) => {
@@ -12575,6 +15757,7 @@ if (fs.existsSync(distDir)) {
         const relAsset = req.path.slice(assetsIdx + assetsMarker.length);
         const resolvedAsset = path.resolve(distAssetsDir, relAsset);
         if (resolvedAsset.startsWith(distAssetsDir + path.sep) && fs.existsSync(resolvedAsset)) {
+          res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
           return res.sendFile(resolvedAsset);
         }
       }
@@ -12590,6 +15773,9 @@ if (fs.existsSync(distDir)) {
     ) {
       return next();
     }
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("Expires", "0");
     res.sendFile(path.join(distDir, "index.html"));
   });
 }
@@ -12597,6 +15783,14 @@ if (fs.existsSync(distDir)) {
 const PORT = process.env.PORT || 5175;
 initializeDatabase()
   .then(() => {
+    tableColumnCache.clear();
+    // Run periodic log archival in the background instead of blocking activity log reads.
+    void archiveExpiredActivityLogs(true).catch(() => { });
+    const archiveTimer = setInterval(() => {
+      void archiveExpiredActivityLogs().catch(() => { });
+    }, ACTIVITY_LOG_ARCHIVE_INTERVAL_MS);
+    archiveTimer.unref?.();
+
     const serverInstance = app.listen(PORT, "0.0.0.0", () => {
       console.log(`SVMS backend listening on http://127.0.0.1:${PORT}`);
     });

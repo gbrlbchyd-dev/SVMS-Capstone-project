@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { cachedFetchJson } from "./fetchCache";
+import { createVisibilityRefreshGuard } from "./refreshGuard";
 
 export interface ViolationSeverityCount {
   label: "Minor" | "Major" | "Grave";
@@ -32,7 +34,10 @@ function isViolationSeverityResponse(payload: unknown): payload is ViolationSeve
   );
 }
 
-export function useViolationSeverityCounts(department: string): ViolationSeverityState {
+export function useViolationSeverityCounts(
+  department: string,
+  schoolYear?: string,
+): ViolationSeverityState {
   const [state, setState] = useState<ViolationSeverityState>({ data: null, error: null });
 
   useEffect(() => {
@@ -44,28 +49,11 @@ export function useViolationSeverityCounts(department: string): ViolationSeverit
       isFetching = true;
 
       try {
-        const response = await fetch(
-          `/api/dashboard/violation-severity-counts?department=${encodeURIComponent(department)}`,
-          { cache: "no-store" },
+        const syParam = schoolYear ? `&school_year=${encodeURIComponent(schoolYear)}` : "";
+        const payload = await cachedFetchJson<unknown>(
+          `/api/dashboard/violation-severity-counts?department=${encodeURIComponent(department)}${syParam}`,
+          { ttlMs: 8_000 },
         );
-        let payload: unknown;
-        try {
-          payload = JSON.parse(await response.text());
-        } catch {
-          if (!response.ok) {
-            throw new Error(
-              `Failed to load ${department} violation severity counts (${response.status}).`,
-            );
-          }
-          throw new Error("The violation severity response was not valid JSON.");
-        }
-        if (!response.ok) {
-          const message =
-            typeof payload === "object" && payload !== null && "error" in payload
-              ? String(payload.error)
-              : `Failed to load ${department} violation severity counts (${response.status}).`;
-          throw new Error(message);
-        }
         if (!isViolationSeverityResponse(payload)) {
           throw new Error("The violation severity response was invalid.");
         }
@@ -95,9 +83,9 @@ export function useViolationSeverityCounts(department: string): ViolationSeverit
 
     void fetchCounts();
     const refreshInterval = window.setInterval(fetchCounts, 30_000);
-    const refreshWhenVisible = () => {
-      if (document.visibilityState === "visible") void fetchCounts();
-    };
+    const refreshWhenVisible = createVisibilityRefreshGuard(() => {
+      void fetchCounts();
+    }, 5_000);
     window.addEventListener("focus", refreshWhenVisible);
     document.addEventListener("visibilitychange", refreshWhenVisible);
 
@@ -107,7 +95,7 @@ export function useViolationSeverityCounts(department: string): ViolationSeverit
       window.removeEventListener("focus", refreshWhenVisible);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
     };
-  }, [department]);
+  }, [department, schoolYear]);
 
   return state;
 }

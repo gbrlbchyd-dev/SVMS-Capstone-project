@@ -2,8 +2,10 @@ import { useEffect, useState } from "react";
 import QRCode from "qrcode";
 import { useNavigate } from "react-router-dom";
 import { formatFormalNameInput, handleFormalNameInput } from "../../lib/nameFormat";
+import { recordServerTimeOffset, useTotpCountdown } from "../../lib/totpTimer";
 import {
   Check,
+  Clock,
   Copy,
   Download,
   KeyRound,
@@ -64,8 +66,9 @@ export default function InitialSuperAdminSetup({ onComplete }: Props) {
     let cancelled = false;
     fetch("/api/auth/bootstrap/start", { method: "POST" })
       .then(async (response) => {
-        const data = await response.json() as SetupPayload & { error?: string };
+        const data = await response.json() as SetupPayload & { serverTimeMs?: number; error?: string };
         if (!response.ok) throw new Error(data.error || "Could not start initial setup.");
+        if (data.serverTimeMs) recordServerTimeOffset(data.serverTimeMs);
         if (!cancelled) setSetup(data);
       })
       .catch((requestError: unknown) => {
@@ -191,11 +194,7 @@ export default function InitialSuperAdminSetup({ onComplete }: Props) {
           justify-content: center;
           padding: 40px 16px 80px;
           color: #1e293b;
-          background: 
-            radial-gradient(ellipse 80% 50% at 50% -20%, rgba(20, 83, 45, 0.18), transparent 70%),
-            radial-gradient(circle at 10% 90%, rgba(15, 118, 110, 0.08), transparent 50%),
-            radial-gradient(circle at 90% 90%, rgba(22, 101, 52, 0.08), transparent 50%),
-            #f8fafc;
+          background: #f4f6f8;
           font-family: var(--font-sans, 'Inter', sans-serif);
         }
         .initial-setup * { box-sizing: border-box; }
@@ -203,15 +202,16 @@ export default function InitialSuperAdminSetup({ onComplete }: Props) {
           width: min(100%, 860px);
           margin: 0 auto;
           overflow: hidden;
-          border: 1px solid rgba(226, 232, 240, 0.95);
-          border-radius: 20px;
+          border: 1px solid #cbd5e1;
+          border-radius: 12px;
           background: #ffffff;
-          box-shadow: 0 25px 60px -12px rgba(15, 23, 42, 0.15);
+          box-shadow: 0 8px 28px -8px rgba(15, 23, 42, 0.12);
         }
         .setup-heading {
-          padding: 32px 40px 28px;
+          padding: 28px 36px 24px;
           color: #ffffff;
-          background: linear-gradient(135deg, hsl(158, 64%, 20%) 0%, hsl(158, 55%, 26%) 100%);
+          background: #12472d;
+          border-bottom: 1px solid #0e3824;
         }
         .setup-brand { display: flex; align-items: center; gap: 14px; }
         .setup-mark {
@@ -368,24 +368,22 @@ export default function InitialSuperAdminSetup({ onComplete }: Props) {
           align-items: center;
           justify-content: center;
           gap: 8px;
-          min-height: 48px;
+          min-height: 44px;
           margin: 22px 0 14px;
-          border: 0;
-          border-radius: 10px;
-          padding: 0 24px;
+          border: 1px solid #0e3824;
+          border-radius: 8px;
+          padding: 0 22px;
           color: #ffffff;
-          background: linear-gradient(135deg, hsl(158, 64%, 20%) 0%, hsl(158, 55%, 26%) 100%);
-          box-shadow: 0 4px 14px rgba(20, 83, 45, 0.2);
+          background: #12472d;
           font: inherit;
           font-size: 14px;
           font-weight: 600;
           cursor: pointer;
-          transition: background .15s, transform .15s, box-shadow .15s;
+          transition: background-color .14s ease, border-color .14s ease;
         }
         .setup-submit:hover:not(:disabled) {
-          transform: translateY(-1px);
-          box-shadow: 0 6px 18px rgba(20, 83, 45, 0.28);
-          background: linear-gradient(135deg, hsl(158, 70%, 17%) 0%, hsl(158, 60%, 23%) 100%);
+          background: #0e3824;
+          border-color: #0a2a1b;
         }
         .setup-submit:disabled { opacity: .65; cursor: wait; }
         .setup-recovery-intro {
@@ -576,6 +574,7 @@ function AuthenticatorCard({
   code: string;
   onCodeChange: (value: string) => void;
 }) {
+  const totpSecondsLeft = useTotpCountdown(Boolean(setup));
   return (
     <div className="setup-auth">
       <div className="setup-qr">
@@ -592,7 +591,13 @@ function AuthenticatorCard({
           <span className="setup-key">{setup?.secret || "Preparing setup key..."}</span>
         </div>
         <label className="setup-field setup-code">
-          <span>6-digit authenticator code</span>
+          <span style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <span>6-digit authenticator code</span>
+            <span className={`auth-totp-timer${totpSecondsLeft <= 5 ? " is-expiring" : ""}`}>
+              <Clock size={12} />
+              <span>Refreshes in {totpSecondsLeft}s</span>
+            </span>
+          </span>
           <input
             required
             inputMode="numeric"

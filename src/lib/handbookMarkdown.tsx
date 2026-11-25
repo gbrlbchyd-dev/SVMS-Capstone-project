@@ -523,6 +523,7 @@ export async function exportHandbookToPdf(
     eyebrow: "Official Institutional Handbook",
     title: payload.metadata.title || "Marcelino Fule Memorial College — Student Handbook",
     subtitle: `${departmentLabel || payload.metadata.department} • ${payload.metadata.edition}`,
+    department: departmentLabel || payload.metadata.department,
     footerTitle: `MFMC Student Handbook (${payload.metadata.edition})`,
     statusBadge: payload.metadata.edition || "Active",
     metadata: [

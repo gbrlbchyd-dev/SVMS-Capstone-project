@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Clock, LogIn } from "lucide-react";
 
-const IDLE_TIMEOUT_MINUTES = 3;
+const IDLE_TIMEOUT_MINUTES = 5;
 const IDLE_TIMEOUT_MS = IDLE_TIMEOUT_MINUTES * 60_000;
 const REDIRECT_DELAY_MS = 10_000;
 

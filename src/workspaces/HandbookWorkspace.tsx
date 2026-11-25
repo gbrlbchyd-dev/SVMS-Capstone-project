@@ -634,6 +634,28 @@ export default function HandbookWorkspace({
       {/* Top Toolbar */}
       <div className="hb-toolbar">
         <div className="hb-toolbar-left">
+          <nav className="svms-ux-breadcrumb" aria-label="Handbook workspace breadcrumb">
+            <a
+              href={
+                !departmentLabel || departmentLabel === "All Departments"
+                  ? "/dash"
+                  : departmentLabel.toLowerCase().includes("elementary")
+                    ? "/elemdash"
+                    : departmentLabel.toLowerCase().includes("junior")
+                      ? "/jhdash"
+                      : departmentLabel.toLowerCase().includes("senior")
+                        ? "/shdash"
+                        : "/collegedash"
+              }
+              className="svms-ux-crumb"
+            >
+              {!departmentLabel || departmentLabel === "All Departments"
+                ? "Super Admin Dashboard"
+                : `${departmentLabel} Dashboard`}
+            </a>
+            <span className="svms-ux-crumb-sep" aria-hidden="true">/</span>
+            <span className="svms-ux-crumb is-current">Student Handbook</span>
+          </nav>
           <div className="hb-file-badge" title={payload?.storagePath || "db/handbooks/master.md"}>
             <FileText size={15} />
             <span className="hb-file-name">{payload?.activeFile || "master.md"}</span>
@@ -945,7 +967,7 @@ export default function HandbookWorkspace({
             /* ── VISUAL SECTION EDITOR ───────────────────────────────────────── */
             <div className="hb-editor-layout">
               <div className="hb-meta-card">
-                <div className="hb-meta-card-title">Handbook Document Metadata (YAML Header)</div>
+                <div className="hb-meta-card-title">Document Information</div>
                 <div className="hb-meta-grid">
                   <label className="hb-field">
                     <span>Document Title</span>

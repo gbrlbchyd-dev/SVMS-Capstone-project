@@ -1,20 +1,24 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
-  Activity,
   ArrowRight,
+  CheckCircle2,
+  ClipboardList,
   Download,
+  FileSearch,
+  FileSpreadsheet,
   FileText,
-  GraduationCap,
+  FolderCheck,
+  Search,
   ShieldAlert,
-  Users,
+  X,
 } from "lucide-react";
-import autoTable from "jspdf-autotable";
 import {
   Bar,
   BarChart,
   CartesianGrid,
   Cell,
+  LabelList,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -33,13 +37,16 @@ import DashboardDrillDownModal, {
   type DrillDownTarget,
 } from "./DashboardDrillDownModal";
 import FrequentOffensesPanel, { analyzeFrequentOffenses } from "./FrequentOffensesPanel";
+import TablePagination from "./TablePagination";
 import { logActivity } from "../lib/logActivity";
+import { getStudentIdFieldLabel, isDepEdDepartment } from "../lib/studentNumber";
 import {
-  createOfficialPdfDocument,
-  downloadPdf,
-  drawOffenseColorLegendBar,
-  getExportActorDisplayName,
-} from "../lib/pdfBranding";
+  SHS_STRAND_OPTIONS,
+  formatYearSectionWithStrand,
+  inferStrandFromSection,
+  isSeniorHighDepartment,
+} from "../lib/shsStrands";
+import { createVisibilityRefreshGuard } from "../lib/refreshGuard";
 import { useViolationSeverityCounts } from "../lib/useViolationSeverityCounts";
 
 export interface DepartmentRecordCounts {
@@ -73,39 +80,38 @@ const SEVERITY_COLOR_MAP: Record<string, string> = {
   Grave: CASE_OFFENSE_THEMES.GO.ui.dot,
 };
 
-const CATEGORY_COLORS = ["#059669", "#0284c7", "#d97706", "#dc2626"];
+const CATEGORY_COLORS = ["#12472d", "#1e6b45", "#475569", "#64748b"];
 
 const CHART_TOOLTIP_STYLE = {
-  background: "#0f2f25",
-  border: "1px solid #2f6f58",
-  borderRadius: "10px",
-  color: "#ffffff",
+  background: "#0f172a",
+  border: "1px solid #334155",
+  borderRadius: "8px",
+  color: "#f8fafc",
   fontSize: "12px",
-  boxShadow: "0 10px 24px rgba(15, 47, 37, 0.2)",
+  boxShadow: "0 10px 24px rgba(15, 23, 42, 0.2)",
 };
 
 const SHARED_DEPT_CSS = `
 .dept-shell-app {
-  --bg: #f6fbf8;
+  --bg: #f6f7f9;
   --panel: #ffffff;
-  --panel-alt: #eef6f0;
-  --border: #d3e4d9;
-  --border-strong: #b6d1c0;
+  --panel-alt: #f8fafc;
+  --border: #e2e8f0;
+  --border-strong: #cbd5e1;
   --text: #0f172a;
-  --text-muted: #475569;
-  --primary: hsl(158, 64%, 20%);
-  --primary-bright: #047857;
-  --primary-soft: #ecfdf5;
-  --radius-md: 12px;
-  --radius-lg: 16px;
-  --shadow-soft: 0 2px 10px rgba(15, 23, 42, 0.05);
+  --text-muted: #64748b;
+  --primary: #12472d;
+  --primary-bright: #1a5c3b;
+  --primary-soft: #eef5f1;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --shadow-soft: 0 1px 2px rgba(15, 23, 42, 0.04);
   display: flex;
   flex-direction: column;
   height: 100vh;
   min-height: 0;
   overflow: hidden;
-  background: var(--svms-module-gradient, linear-gradient(138deg, #f1faf5 0%, #e0f2e8 48%, #d1ebdd 100%));
-  background-attachment: fixed;
+  background: var(--svms-canvas, #f6f7f9);
   color: var(--text);
   font-family: 'Inter', sans-serif;
 }
@@ -118,8 +124,8 @@ const SHARED_DEPT_CSS = `
   display: flex;
   flex: 1;
   min-height: 0;
-  height: calc(100vh - 60px);
-  margin-top: 60px;
+  height: calc(100vh - var(--svms-topbar-height, 54px));
+  margin-top: var(--svms-topbar-height, 54px);
   overflow: hidden;
 }
 
@@ -128,12 +134,17 @@ const SHARED_DEPT_CSS = `
   min-width: 0;
   min-height: 0;
   height: 100%;
-  padding: 28px 28px 44px;
+  padding: 24px clamp(20px, 2.4vw, 40px) 44px;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
   transition: margin-left 220ms linear;
+}
+@media (min-width: 1780px) {
+  .dept-shell-main {
+    padding-inline: max(32px, calc((100% - 1760px) / 2));
+  }
 }
 
 .dept-shell-header-row {
@@ -142,13 +153,15 @@ const SHARED_DEPT_CSS = `
   justify-content: space-between;
   gap: 16px;
   flex-wrap: wrap;
-  margin-bottom: 18px;
+  padding-bottom: 16px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid #e2e8f0;
 }
 
 .dept-shell-title-wrap {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 
 .dept-shell-badge-row {
@@ -161,77 +174,196 @@ const SHARED_DEPT_CSS = `
 .dept-shell-badge {
   display: inline-flex;
   align-items: center;
-  padding: 3px 9px;
+  padding: 2px 8px;
   border-radius: 6px;
   font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
   text-transform: uppercase;
 }
 
 .dept-shell-heading {
   margin: 0;
   font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
-  font-size: clamp(1.6rem, 2.2vw, 2.1rem);
+  font-size: clamp(1.45rem, 2.1vw, 1.8rem);
   font-weight: 700;
   letter-spacing: -0.025em;
   color: #0f172a;
+  line-height: 1.2;
 }
 
 .dept-shell-subtitle {
   margin: 0;
-  font-size: 13px;
+  font-size: 12.5px;
   color: #64748b;
   font-weight: 500;
 }
 
-.dept-shell-picker-bar {
+.dept-shell-toolbar-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 14px 18px;
-  margin-bottom: 22px;
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.97) 0%, rgba(242, 251, 246, 0.93) 100%);
-  backdrop-filter: blur(12px);
-  border: 1px solid rgba(16, 185, 129, 0.22);
-  border-radius: 16px;
-  box-shadow: 0 10px 28px -10px rgba(7, 34, 20, 0.1), 0 2px 6px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  margin-bottom: 18px;
 }
 
-.dept-shell-picker-left {
-  display: flex;
+.dept-shell-policy-group {
+  display: inline-flex;
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
 }
 
-.dept-shell-year-pill {
+.dept-resolved-link {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 14px;
-  border: 1px solid var(--border-strong);
-  border-radius: 10px;
-  background: #f8fafc;
-  color: #0f172a;
-  font-size: 13px;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  color: #12472d;
+  font-size: 12px;
   font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.dept-resolved-link:hover {
+  background: #f8fafc;
+  border-color: #94a3b8;
+}
+.dept-resolved-link:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(18, 71, 45, 0.2); }
+
+.dept-explorer-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid #0e3824;
+  background: #12472d;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.dept-explorer-btn:hover {
+  background: #0e3824;
+  border-color: #0a2a1b;
+}
+.dept-explorer-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(18, 71, 45, 0.22); }
+
+.dept-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.dept-export-sec-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.dept-export-sec-btn:hover:not(:disabled) {
+  background: #f8fafc;
+  border-color: #94a3b8;
+  color: #12472d;
+}
+.dept-export-sec-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(18, 71, 45, 0.2); }
+.dept-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 19px;
+  height: 17px;
+  padding: 0 5px;
+  margin-left: 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: rgba(15, 23, 42, 0.07);
+  color: inherit;
+}
+.dept-shell-tab.active .dept-tab-count {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+.dept-ledger-search-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.dept-ledger-search-icon {
+  position: absolute;
+  left: 9px;
+  color: #64748b;
+  pointer-events: none;
+}
+.dept-ledger-search-input {
+  height: 32px;
+  width: 220px;
+  padding: 0 26px 0 28px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 12px;
+  font-family: inherit;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.dept-ledger-search-input:focus {
+  outline: none;
+  border-color: #12472d;
+  box-shadow: 0 0 0 3px rgba(18, 71, 45, 0.14);
+}
+.dept-ledger-search-clear {
+  position: absolute;
+  right: 5px;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: #64748b;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.dept-ledger-search-clear:hover {
+  background: #f1f5f9;
+  color: #0f172a;
 }
 
 .dept-shell-legend {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
 .dept-shell-legend-title {
   font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  font-weight: 600;
   color: #64748b;
   margin-right: 2px;
 }
@@ -239,360 +371,206 @@ const SHARED_DEPT_CSS = `
 .dept-shell-pdf-btn {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 9px 18px;
-  border: 1px solid var(--svms-btn-green-border, hsl(158, 64%, 20%));
+  gap: 7px;
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid #0e3824;
   border-radius: 8px;
-  background: var(--svms-btn-green-bg, linear-gradient(180deg, hsl(158, 55%, 26%) 0%, hsl(158, 64%, 20%) 100%));
+  background: #12472d;
   color: #ffffff;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
-  box-shadow: var(--svms-btn-green-shadow, 0 2px 4px rgba(15, 23, 42, 0.08));
-  transition: var(--svms-btn-green-transition, transform 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease, background 180ms ease);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  transition: background-color 140ms ease, border-color 140ms ease;
 }
 
 .dept-shell-pdf-btn:hover:not(:disabled) {
-  background: var(--svms-btn-green-bg-hover, linear-gradient(180deg, hsl(158, 56%, 29%) 0%, hsl(158, 70%, 15%) 100%));
-  border-color: var(--svms-btn-green-border-hover, hsl(158, 70%, 15%));
-  box-shadow: var(--svms-btn-green-shadow-hover, 0 8px 18px -4px rgba(18, 84, 56, 0.34));
-  transform: translateY(-1.5px);
-}
-
-.dept-shell-pdf-btn:active:not(:disabled) {
-  background: var(--svms-btn-green-bg-active, linear-gradient(180deg, hsl(158, 64%, 20%) 0%, hsl(158, 74%, 13%) 100%));
-  box-shadow: var(--svms-btn-green-shadow-active, 0 2px 5px rgba(18, 84, 56, 0.24));
-  transform: translateY(0) scale(0.985);
+  background: #0e3824;
+  border-color: #0a2a1b;
 }
 
 .dept-shell-pdf-btn:focus-visible {
   outline: none;
-  box-shadow: var(--svms-btn-green-shadow), 0 0 0 3px var(--svms-primary-focus-ring, rgba(16, 185, 129, 0.24));
+  box-shadow: 0 0 0 3px rgba(18, 71, 45, 0.22);
 }
 
 .dept-shell-pdf-btn:disabled {
   opacity: 0.56;
   cursor: wait;
-  transform: none;
-  box-shadow: none;
 }
 
 .dept-shell-tabs {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 3px;
   flex-wrap: wrap;
-  padding: 5px;
-  margin-bottom: 20px;
-  background: rgba(255, 255, 255, 0.72);
-  backdrop-filter: blur(8px);
-  border: 1px solid rgba(167, 215, 186, 0.78);
-  border-radius: 14px;
-  box-shadow: 0 4px 14px -6px rgba(7, 34, 20, 0.08);
+  padding: 3px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
 .dept-shell-tab {
-  padding: 7px 14px;
+  height: 30px;
+  padding: 0 12px;
   border: none;
-  border-radius: 9px;
+  border-radius: 6px;
   background: transparent;
-  color: #334155;
+  color: #475569;
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 140ms ease, color 140ms ease;
 }
 
 .dept-shell-tab:hover {
-  background: rgba(236, 253, 245, 0.9);
-  color: #064e3b;
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.dept-shell-tab:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(18, 71, 45, 0.18);
 }
 
 .dept-shell-tab.active {
-  background: linear-gradient(135deg, #0d3822 0%, #14532d 100%);
-  color: #ffffff;
-  box-shadow: 0 4px 12px rgba(7, 34, 20, 0.25);
-}
-
-.dept-shell-kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 16px;
-  margin-bottom: 24px;
-}
-
-.dept-kpi-card {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  min-height: 138px;
-  padding: 20px 22px;
-  border-radius: 18px;
-  background: linear-gradient(165deg, rgba(255, 255, 255, 0.98) 0%, rgba(245, 251, 247, 0.94) 100%);
-  border: 1px solid rgba(167, 215, 186, 0.72);
-  box-shadow: 0 10px 26px -10px rgba(7, 34, 20, 0.11), 0 2px 6px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.92);
-  cursor: pointer;
-  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease, border-color 180ms ease;
-  overflow: hidden;
-  text-align: left;
-}
-
-.dept-kpi-card::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 4px;
-  background: linear-gradient(90deg, #16a34a, #10b981);
-}
-
-.dept-kpi-card:hover {
-  transform: translateY(-3px);
-  box-shadow: 0 18px 34px -10px rgba(7, 34, 20, 0.16), 0 4px 10px rgba(15, 23, 42, 0.05);
-  border-color: rgba(16, 185, 129, 0.48);
-}
-
-.dept-kpi-card.highlighted {
-  background:
-    radial-gradient(circle at 88% 18%, rgba(34, 197, 94, 0.26) 0%, transparent 56%),
-    linear-gradient(145deg, #072214 0%, #0d3822 48%, #14532d 100%);
-  border-color: rgba(134, 239, 172, 0.28);
-  color: #ffffff;
-  box-shadow: 0 14px 32px -10px rgba(7, 34, 20, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.14);
-}
-
-.dept-kpi-card.highlighted:hover {
-  box-shadow: 0 20px 38px -10px rgba(7, 34, 20, 0.5);
-  border-color: rgba(134, 239, 172, 0.48);
-}
-
-.dept-kpi-card.highlighted::before {
-  background: linear-gradient(90deg, #4ade80, #10b981);
-}
-
-.dept-kpi-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 12px;
-}
-
-.dept-kpi-label {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: #64748b;
-}
-
-.dept-kpi-card.highlighted .dept-kpi-label {
-  color: #a7f3d0;
-}
-
-.dept-kpi-icon {
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  border-radius: 11px;
-  background: linear-gradient(135deg, #ecfdf5, #d1fae5);
-  color: #047857;
-  border: 1px solid #a7f3d0;
-  flex-shrink: 0;
-}
-
-.dept-kpi-card.highlighted .dept-kpi-icon {
-  background: rgba(134, 239, 172, 0.16);
-  color: #ecfdf5;
-  border-color: rgba(134, 239, 172, 0.34);
-}
-
-.dept-kpi-value {
-  margin: 0;
-  font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
-  font-size: 2rem;
-  font-weight: 700;
-  line-height: 1.1;
-  letter-spacing: -0.03em;
-  font-variant-numeric: tabular-nums;
-  color: #0f172a;
-}
-
-.dept-kpi-card.highlighted .dept-kpi-value {
+  background: #12472d;
   color: #ffffff;
 }
 
-.dept-kpi-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 12px;
-  font-size: 11px;
-  color: #64748b;
-}
-
-.dept-kpi-card.highlighted .dept-kpi-meta {
-  color: #d1fae5;
-}
-
-.dept-kpi-action {
-  font-weight: 600;
-  color: #047857;
-}
-
-.dept-kpi-card.highlighted .dept-kpi-action {
-  color: #a7f3d0;
-}
-
-.dept-section-head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin: 4px 0 14px;
-}
-
-.dept-section-title {
-  margin: 0;
-  font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
-  font-size: 1.08rem;
-  font-weight: 700;
-  color: #0f172a;
-}
-
-.dept-section-copy {
-  margin: 3px 0 0;
-  font-size: 12.5px;
-  color: #64748b;
-}
-
-.dept-section-tag {
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: #ecfdf5;
-  border: 1px solid #a7f3d0;
-  color: #047857;
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-.dept-charts-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 18px;
+/* Compact Interactive Grade / Year Level Distribution Bar */
+.dept-grade-panel {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
   margin-bottom: 22px;
-}
-
-@media (max-width: 900px) {
-  .dept-charts-row {
-    grid-template-columns: 1fr;
-  }
-}
-
-.dept-chart-card {
-  display: flex;
-  flex-direction: column;
-  min-height: 270px;
-  min-width: 0;
-  padding: 22px;
-  background: linear-gradient(165deg, rgba(255, 255, 255, 0.98) 0%, rgba(245, 251, 247, 0.94) 100%);
-  border: 1px solid rgba(167, 215, 186, 0.72);
-  border-radius: 18px;
-  box-shadow: 0 10px 26px -10px rgba(7, 34, 20, 0.09), 0 2px 6px rgba(15, 23, 42, 0.03), inset 0 1px 0 rgba(255, 255, 255, 0.92);
-  transition: box-shadow 180ms ease, border-color 180ms ease;
-}
-
-.dept-chart-card:hover {
-  box-shadow: 0 16px 32px -12px rgba(7, 34, 20, 0.13);
-  border-color: rgba(16, 185, 129, 0.35);
-}
-
-.dept-chart-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
-}
-
-.dept-chart-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: #0f172a;
-}
-
-.dept-chart-title::before {
-  content: "";
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #047857;
-  box-shadow: 0 0 0 3px rgba(4, 120, 87, 0.14);
-}
-
-.dept-chart-hint {
-  font-size: 10.5px;
-  font-weight: 600;
-  color: #047857;
-  background: #ecfdf5;
-  border: 1px solid #a7f3d0;
-  padding: 2px 8px;
-  border-radius: 999px;
-  white-space: nowrap;
-}
-
-.dept-chart-inner {
-  flex: 1;
-  min-height: 185px;
-  width: 100%;
-  min-width: 0;
-}
-
-.dept-ledger-card {
-  background: linear-gradient(165deg, rgba(255, 255, 255, 0.98) 0%, rgba(245, 251, 247, 0.94) 100%);
-  border: 1px solid rgba(167, 215, 186, 0.72);
-  border-radius: 18px;
-  box-shadow: 0 10px 26px -10px rgba(7, 34, 20, 0.1), 0 2px 6px rgba(15, 23, 42, 0.03), inset 0 1px 0 rgba(255, 255, 255, 0.92);
   overflow: hidden;
 }
-
-.dept-ledger-card-head {
+.dept-grade-panel-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 16px 20px;
-  background: linear-gradient(180deg, rgba(240, 250, 244, 0.9), rgba(255, 255, 255, 0.96));
-  border-bottom: 1px solid rgba(187, 224, 202, 0.75);
+  padding: 11px 16px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+}
+.dept-grade-panel-title {
+  margin: 0;
+  font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+  color: #0f172a;
+}
+.dept-grade-panel-sub {
+  font-size: 12px;
+  color: #64748b;
+}
+.dept-grade-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  margin-bottom: -1px;
+}
+.dept-grade-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 16px;
+  border: none;
+  border-right: 1px solid #e2e8f0;
+  border-bottom: 1px solid #e2e8f0;
+  background: #ffffff;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background-color 140ms ease;
+}
+.dept-grade-cell:last-child {
+  border-right: none;
+}
+.dept-grade-cell:hover {
+  background: #f8fafc;
+}
+.dept-grade-cell:focus-visible {
+  outline: 2px solid #12472d;
+  outline-offset: -2px;
+}
+.dept-grade-cell__name {
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+}
+.dept-grade-cell__row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.dept-grade-cell__val {
+  font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+  font-size: 1.4rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+  color: #0f172a;
+}
+.dept-grade-cell.is-zero .dept-grade-cell__val {
+  color: #94a3b8;
+}
+.dept-grade-cell__pct {
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: #64748b;
+}
+.dept-legend-inline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  margin-top: 18px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
 }
 
 .dept-ledger-scroll {
-  max-height: 360px;
+  max-height: clamp(260px, calc(100vh - 460px), 560px);
   overflow-y: auto;
   overflow-x: auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 .dept-ledger-table {
   width: 100%;
+  min-width: 780px;
   border-collapse: separate;
   border-spacing: 0;
   font-size: 13px;
+}
+
+@media (max-width: 900px) {
+  .dept-ledger-table {
+    min-width: 0;
+    font-size: 12px;
+  }
+  .dept-ledger-table thead th,
+  .dept-ledger-table tbody td {
+    padding: 9px 8px;
+  }
+  .dept-ledger-table th:nth-child(3),
+  .dept-ledger-table td:nth-child(3),
+  .dept-ledger-table th:nth-child(5),
+  .dept-ledger-table td:nth-child(5) {
+    display: none;
+  }
 }
 
 .dept-ledger-table thead th {
@@ -600,12 +578,12 @@ const SHARED_DEPT_CSS = `
   top: 0;
   z-index: 10;
   background: #f8fafc;
-  color: #475569;
+  color: #334155;
   font-size: 11px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  padding: 11px 14px;
+  padding: 12px 16px;
   border-bottom: 1px solid #cbd5e1;
   box-shadow: inset 0 -1px 0 #cbd5e1;
   text-align: left;
@@ -613,10 +591,15 @@ const SHARED_DEPT_CSS = `
 }
 
 .dept-ledger-table tbody td {
-  padding: 11px 14px;
+  padding: 14px 16px;
   border-bottom: 1px solid #f1f5f9;
-  color: #334155;
+  color: #1e293b;
+  line-height: 1.42;
   vertical-align: middle;
+}
+
+.dept-ledger-table tbody tr {
+  transition: background-color 140ms ease;
 }
 
 .dept-ledger-table tbody tr:hover {
@@ -641,6 +624,15 @@ function matchesSelectedPeriod(
   const parsed = new Date(dateStr);
   if (Number.isNaN(parsed.getTime())) return true;
   const month = parsed.getMonth() + 1;
+  const day = parsed.getDate();
+
+  if (periods.some((p) => p.includes("Term"))) {
+    // DepEd Three-Term (Trimester) School Calendar (DepEd Order No. 009, s. 2026)
+    // Term 1: Jun 8 – Sep 15 | Term 2: Sep 16 – Dec 18 | Term 3: Jan 4 – Apr 8
+    if (selectedPeriod.startsWith("1st")) return (month >= 6 && month <= 8) || (month === 9 && day <= 15);
+    if (selectedPeriod.startsWith("2nd")) return (month === 9 && day >= 16) || (month >= 10 && month <= 12);
+    if (selectedPeriod.startsWith("3rd")) return month >= 1 && month <= 5;
+  }
 
   if (periods.some((p) => p.includes("Quarter"))) {
     if (selectedPeriod.startsWith("1st")) return month >= 6 && month <= 8;
@@ -659,10 +651,10 @@ function matchesSelectedPeriod(
 
 function getResolvedCasesRoute(apiDepartment: string): string {
   const d = apiDepartment.trim().toLowerCase();
-  if (d.includes("elementary")) return "/investigation_elem?view=resolved";
-  if (d.includes("junior high")) return "/jh_investigation?view=resolved";
-  if (d.includes("senior high")) return "/sh_investigation?view=resolved";
-  return "/c_investigation?view=resolved";
+  if (d.includes("elementary")) return "/resolved_elem";
+  if (d.includes("junior high")) return "/jh_resolved";
+  if (d.includes("senior high")) return "/sh_resolved";
+  return "/c_resolved";
 }
 
 function isResolvedCaseStatus(status?: string | null): boolean {
@@ -717,6 +709,9 @@ export default function DepartmentDashboardShell({
   const [year, setYear] = useState("");
   const [academicYearError, setAcademicYearError] = useState<string | null>(null);
   const [activePeriod, setActivePeriod] = useState<string>("All");
+  const [ledgerSearch, setLedgerSearch] = useState<string>("");
+  const [ledgerTierFilter, setLedgerTierFilter] = useState<"ALL" | "LO" | "MO" | "GO">("ALL");
+  const ledgerSearchInputRef = useRef<HTMLInputElement>(null);
   const [gradeCounts, setGradeCounts] = useState<Record<string, number>>(() =>
     grades.reduce((acc, g) => ({ ...acc, [g]: 0 }), {}),
   );
@@ -729,6 +724,10 @@ export default function DepartmentDashboardShell({
     violators: 0,
   });
   const [departmentLedgerRows, setDepartmentLedgerRows] = useState<DrillDownRecord[]>([]);
+  const [ledgerPage, setLedgerPage] = useState(1);
+  // Miller's Law (7 ± 2 working memory items): default to 7 rows per page
+  const [ledgerPageSize, setLedgerPageSize] = useState(7);
+  const ledgerScrollRef = useRef<HTMLDivElement>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
@@ -816,9 +815,7 @@ export default function DepartmentDashboardShell({
     const refreshInterval = window.setInterval(() => {
       if (!document.hidden) fetchDepartmentDashboardData();
     }, 30_000);
-    const refreshWhenVisible = () => {
-      if (document.visibilityState === "visible") fetchDepartmentDashboardData();
-    };
+    const refreshWhenVisible = createVisibilityRefreshGuard(fetchDepartmentDashboardData, 5_000);
     window.addEventListener("focus", refreshWhenVisible);
     window.addEventListener("svms_incident_updated", fetchDepartmentDashboardData);
     document.addEventListener("visibilitychange", refreshWhenVisible);
@@ -839,21 +836,23 @@ export default function DepartmentDashboardShell({
     setDrillDownRecords([]);
 
     try {
-      if (target.scope === "offense_category") {
+      if (target.scope === "offense_category" || target.scope === "strand") {
         const res = await fetch(
           `/api/dashboard/drilldown?scope=department&department=${encodeURIComponent(apiDepartment)}`,
           { cache: "no-store" },
         );
         if (!res.ok) {
-          throw new Error(`Failed to fetch offense records (${res.status}).`);
+          throw new Error(`Failed to fetch records (${res.status}).`);
         }
         const json = await res.json();
         const rows: DrillDownRecord[] = Array.isArray(json.records) ? json.records : [];
         setDepartmentLedgerRows(rows);
-        const filtered = rows.filter(
-          (r) =>
-            (String(r.violation_type || "").trim() || "General Violation") === target.value,
-        );
+        const filtered = target.scope === "strand"
+          ? rows.filter((r) => inferStrandFromSection(r.section, r.strand) === target.value)
+          : rows.filter(
+            (r) =>
+              (String(r.violation_type || "").trim() || "General Violation") === target.value,
+          );
         setDrillDownRecords(filtered);
         return;
       }
@@ -888,20 +887,158 @@ export default function DepartmentDashboardShell({
   ];
 
   // Active-only ledger rows (resolved cases excluded from Student Violation Ledger lists)
-  const activeLedgerRows = departmentLedgerRows.filter(
-    (r) =>
-      !isResolvedCaseStatus(r.status) &&
-      matchesSelectedPeriod(r.date_of_incident || r.created_at, activePeriod, periods),
+  const allUnresolvedLedgerRows = departmentLedgerRows.filter((r) => !isResolvedCaseStatus(r.status));
+  const periodActiveLedgerRows = allUnresolvedLedgerRows.filter((r) =>
+    matchesSelectedPeriod(r.date_of_incident || r.created_at, activePeriod, periods),
   );
+  const activeLedgerRows = periodActiveLedgerRows.filter((r) => {
+    if (ledgerTierFilter !== "ALL") {
+      const code = classifyCaseOffense(r.violation_type || "", r.specific_violation || r.details || "").code;
+      if (code !== ledgerTierFilter) return false;
+    }
+    const q = ledgerSearch.trim().toLowerCase();
+    if (!q) return true;
+    const haystack = [
+      r.full_name,
+      r.student_number,
+      r.year_level,
+      r.strand,
+      r.section,
+      r.violation_type,
+      r.specific_violation,
+      r.sanction,
+      r.status,
+      r.case_reference_no,
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(q);
+  });
   const resolvedCountTotal = departmentLedgerRows.filter((r) => isResolvedCaseStatus(r.status)).length;
+
+  // Jakob's Law: Familiar '/' shortcut to focus the ledger search input
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
+      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select" || (e.target as HTMLElement | null)?.isContentEditable) {
+        return;
+      }
+      e.preventDefault();
+      ledgerSearchInputRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    setLedgerPage(1);
+  }, [activePeriod, apiDepartment, ledgerPageSize, ledgerSearch, ledgerTierFilter]);
+
+  const handleExportDeptTabular = async (ext: "csv" | "xlsx") => {
+    const [{ exportOfficialCsv, exportOfficialExcel }, { getExportActorDisplayName }] = await Promise.all([
+      import("../lib/officialTabularExport"),
+      import("../lib/pdfBranding"),
+    ]);
+    const schoolYearLabel = year || "Current SY";
+    const slug = deptTitle.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    const payload = {
+      filename: `MFMC-${slug}-dashboard-report-${schoolYearLabel}.${ext}`,
+      sheetName: `${deptTitle.slice(0, 18)} Violations`,
+      eyebrow: "Department Analytics Report",
+      title: `${deptTitle} Dashboard & Active Violations`,
+      department: apiDepartment,
+      statusBadge: `SY ${schoolYearLabel}`,
+      metadata: [
+        { label: "Department", value: deptTitle },
+        { label: "Academic Year", value: schoolYearLabel },
+        { label: "Term Filter", value: activePeriod },
+        { label: "Prepared By", value: getExportActorDisplayName("Department Sub-Admin") },
+      ],
+      kpis: [
+        { label: "Total Violations", value: String(departmentCounts.violations) },
+        { label: "Active Cases", value: String(activeLedgerRows.length) },
+        { label: "Resolved Archived", value: String(resolvedCountTotal) },
+        { label: "Investigations", value: String(departmentCounts.investigations) },
+      ],
+      includeCaseLegend: true,
+      sectionTitle: `Active Student Violations (${deptTitle} • ${activePeriod})`,
+      headers: [
+        "#",
+        "Case Reference",
+        getStudentIdFieldLabel(apiDepartment, { short: true }),
+        "Student / Respondent",
+        isSeniorHighDepartment(apiDepartment) ? "Grade, Strand & Section" : "Grade / Level",
+        "Offense Classification",
+        "Offense Tier",
+        "Incident Date",
+        "Status",
+        "Sanction",
+      ],
+      rows: activeLedgerRows.map((r, idx) => {
+        const violationLabel = r.violation_type || "General Violation";
+        const detailsText = r.specific_violation || r.details || "";
+        const caseRef =
+          r.complaint_id !== null && r.complaint_id !== undefined && String(r.complaint_id).trim() !== ""
+            ? formatCaseReference(r.complaint_id, violationLabel, detailsText, r.case_reference_no)
+            : `CASE-${classifyCaseOffense(violationLabel, detailsText).code}-V${r.id ?? idx + 1}`;
+        const theme = classifyCaseOffense(violationLabel, detailsText, caseRef);
+        return [
+          idx + 1,
+          caseRef,
+          r.student_number || "N/A",
+          r.full_name || "Unknown Student",
+          formatYearSectionWithStrand(r.year_level, r.strand, r.section, apiDepartment),
+          violationLabel,
+          `CASE-${theme.code} • ${theme.label}`,
+          r.date_of_incident || "N/A",
+          r.status || "Pending",
+          r.sanction || "None assigned",
+        ];
+      }),
+      footerTitle: `Official Department Report (${deptTitle})`,
+    };
+    if (ext === "csv") {
+      await exportOfficialCsv(payload);
+    } else {
+      await exportOfficialExcel(payload);
+    }
+    void logActivity({
+      action: "download",
+      performed_by: localStorage.getItem("username") || "Sub_Admin",
+      affected: deptTitle,
+      detail: `Exported ${deptTitle} dashboard ${ext.toUpperCase()} report - SY ${schoolYearLabel}`,
+    });
+  };
+
+  const ledgerTotalPages = Math.max(1, Math.ceil(activeLedgerRows.length / ledgerPageSize));
+  const safeLedgerPage = Math.min(ledgerPage, ledgerTotalPages);
+  const paginatedLedgerRows = activeLedgerRows.slice(
+    (safeLedgerPage - 1) * ledgerPageSize,
+    safeLedgerPage * ledgerPageSize,
+  );
 
   const handleDownloadPdfReport = async () => {
     setIsExportingPdf(true);
     try {
+      const [
+        { default: autoTable },
+        {
+          createOfficialPdfDocument,
+          downloadPdf,
+          drawOffenseColorLegendBar,
+          getExportActorDisplayName,
+        },
+      ] = await Promise.all([
+        import("jspdf-autotable"),
+        import("../lib/pdfBranding"),
+      ]);
       const schoolYearLabel = year || "Current SY";
       const doc = await createOfficialPdfDocument({
         eyebrow: "Department Analytics Report",
         title: `${deptTitle} Dashboard Summary`,
+        department: apiDepartment,
         statusBadge: `SY ${schoolYearLabel}`,
         metadata: [
           { label: "Department", value: deptTitle },
@@ -993,6 +1130,20 @@ export default function DepartmentDashboardShell({
           <main className="dept-shell-main" style={{ marginLeft: sidebarWidth }}>
             <div className="dept-shell-header-row">
               <div className="dept-shell-title-wrap">
+                {/* Jakob's Law: Familiar Interactive Breadcrumb Navigation */}
+                <nav className="svms-ux-breadcrumb" aria-label={`${deptTitle} breadcrumb`}>
+                  <button
+                    type="button"
+                    className={`svms-ux-crumb ${activePeriod === "All" ? "is-current" : ""}`}
+                    onClick={() => setActivePeriod("All")}
+                  >
+                    {deptTitle} Dashboard
+                  </button>
+                  <span className="svms-ux-crumb-sep" aria-hidden="true">/</span>
+                  <span className="svms-ux-crumb is-current">
+                    {activePeriod === "All" ? "All Academic Terms" : activePeriod}
+                  </span>
+                </nav>
                 <div className="dept-shell-badge-row">
                   <span
                     className="dept-shell-badge"
@@ -1007,15 +1158,36 @@ export default function DepartmentDashboardShell({
                 <h2 className="dept-shell-heading">{deptTitle} Dashboard</h2>
               </div>
 
-              <button
-                type="button"
-                className="dept-shell-pdf-btn"
-                onClick={handleDownloadPdfReport}
-                disabled={isExportingPdf}
-              >
-                <Download size={15} />
-                <span>{isExportingPdf ? "Preparing PDF..." : "Download PDF Report"}</span>
-              </button>
+              {/* Law of Common Region: Grouped Official Export Controls */}
+              <div className="dept-header-actions svms-common-region svms-common-region--export" role="group" aria-label="Official department report exports">
+                <button
+                  type="button"
+                  className="dept-export-sec-btn"
+                  onClick={() => void handleExportDeptTabular("csv")}
+                  title={`Export ${deptTitle} active violation ledger in official MFMC CSV format`}
+                >
+                  <Download size={14} />
+                  <span>Export CSV</span>
+                </button>
+                <button
+                  type="button"
+                  className="dept-export-sec-btn"
+                  onClick={() => void handleExportDeptTabular("xlsx")}
+                  title={`Export ${deptTitle} active violation ledger in official MFMC Excel (.xlsx) format`}
+                >
+                  <FileSpreadsheet size={14} />
+                  <span>Export Excel</span>
+                </button>
+                <button
+                  type="button"
+                  className="dept-shell-pdf-btn"
+                  onClick={handleDownloadPdfReport}
+                  disabled={isExportingPdf}
+                >
+                  <Download size={15} />
+                  <span>{isExportingPdf ? "Preparing PDF..." : "Download PDF Report"}</span>
+                </button>
+              </div>
             </div>
 
             {academicYearError && (
@@ -1029,94 +1201,56 @@ export default function DepartmentDashboardShell({
               </div>
             )}
 
-            {/* Academic Period & Ledger Policy Bar */}
-            <div className="dept-shell-picker-bar">
-              <div className="dept-shell-picker-left">
-                <span className="dept-shell-year-pill" aria-live="polite">
-                  Academic Year {year || "loading..."}
-                </span>
+            {/* Academic Term Tabs + Policy & Resolved History Toolbar */}
+            <div className="dept-shell-toolbar-row">
+              <div className="dept-shell-tabs" role="tablist" aria-label="Academic period filter">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activePeriod === "All"}
+                  className={`dept-shell-tab ${activePeriod === "All" ? "active" : ""}`}
+                  onClick={() => setActivePeriod("All")}
+                >
+                  <span>All</span>
+                  <span className="dept-tab-count">{allUnresolvedLedgerRows.length}</span>
+                </button>
+                {periods.map((period) => {
+                  const pCount = allUnresolvedLedgerRows.filter((r) =>
+                    matchesSelectedPeriod(r.date_of_incident || r.created_at, period, periods),
+                  ).length;
+                  return (
+                    <button
+                      key={period}
+                      type="button"
+                      role="tab"
+                      aria-selected={activePeriod === period}
+                      className={`dept-shell-tab ${activePeriod === period ? "active" : ""}`}
+                      onClick={() => setActivePeriod(period)}
+                    >
+                      <span>{period}</span>
+                      <span className="dept-tab-count">{pCount}</span>
+                    </button>
+                  );
+                })}
               </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+
+              <div className="dept-shell-policy-group">
                 <span style={{ fontSize: 12, color: "#64748b", fontWeight: 500 }}>
-                  Resolved cases excluded from Active Violation Ledger lists
+                  Resolved cases moved to history
                 </span>
                 <Link
                   to={getResolvedCasesRoute(apiDepartment)}
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 6,
-                    padding: "6px 12px",
-                    borderRadius: 999,
-                    background: "#ecfdf5",
-                    border: "1px solid #a7f3d0",
-                    color: "#047857",
-                    fontSize: 12,
-                    fontWeight: 700,
-                    textDecoration: "none",
-                    whiteSpace: "nowrap",
-                  }}
+                  className="dept-resolved-link"
                 >
-                  <span>View Resolved History</span>
-                  <ArrowRight size={13} />
+                  <FolderCheck size={14} strokeWidth={1.75} aria-hidden="true" />
+                  <span>Resolved History ({resolvedCountTotal})</span>
+                  <ArrowRight size={13} strokeWidth={1.75} />
                 </Link>
               </div>
             </div>
 
-            {/* Quarter / Semester Period Filter Tabs */}
-            <div className="dept-shell-tabs" role="tablist" aria-label="Academic period filter">
-              <button
-                type="button"
-                className={`dept-shell-tab ${activePeriod === "All" ? "active" : ""}`}
-                onClick={() => setActivePeriod("All")}
-              >
-                All
-              </button>
-              {periods.map((period) => (
-                <button
-                  key={period}
-                  type="button"
-                  className={`dept-shell-tab ${activePeriod === period ? "active" : ""}`}
-                  onClick={() => setActivePeriod(period)}
-                >
-                  {period}
-                </button>
-              ))}
-            </div>
-
-            {/* Grade / Level KPI Cards + Highlighted Total Violations Card */}
-            <div key={activePeriod} className="dept-shell-kpi-grid">
-              {grades.map((grade) => (
-                <button
-                  key={grade}
-                  type="button"
-                  className="dept-kpi-card"
-                  onClick={() =>
-                    handleOpenDrillDown({
-                      scope: "grade",
-                      department: apiDepartment,
-                      value: grade,
-                      title: `${deptTitle} — ${grade}`,
-                      subtitle: `Student violation records registered under ${grade}`,
-                    })
-                  }
-                >
-                  <div className="dept-kpi-head">
-                    <span className="dept-kpi-label">{grade} Violations</span>
-                    <span className="dept-kpi-icon">
-                      <GraduationCap size={17} aria-hidden="true" />
-                    </span>
-                  </div>
-                  <h3 className="dept-kpi-value">
-                    {loading ? "..." : (gradeCounts[grade] ?? 0).toLocaleString()}
-                  </h3>
-                  <div className="dept-kpi-meta">
-                    <span>Cases recorded</span>
-                    <span className="dept-kpi-action">Drill down &rarr;</span>
-                  </div>
-                </button>
-              ))}
-
+            {/* Tier 1: Balanced 4-Card Executive Summary Grid */}
+            <div key={activePeriod} className="dept-shell-kpi-grid" data-count="4">
               <button
                 type="button"
                 className="dept-kpi-card highlighted"
@@ -1129,135 +1263,340 @@ export default function DepartmentDashboardShell({
                   })
                 }
               >
-                <div className="dept-kpi-head">
-                  <span className="dept-kpi-label">Total Violations</span>
-                  <span className="dept-kpi-icon">
-                    <Activity size={17} aria-hidden="true" />
-                  </span>
+                <div>
+                  <div className="dept-kpi-head">
+                    <span className="dept-kpi-label">Total Violations</span>
+                    <span className="dept-kpi-icon" aria-hidden="true">
+                      <ShieldAlert size={16} strokeWidth={1.75} />
+                    </span>
+                  </div>
+                  <h3 className="dept-kpi-value">
+                    {loading ? (
+                      <span className="svms-skeleton svms-skeleton--kpi" style={{ opacity: 0.25 }} aria-label="Loading" />
+                    ) : (
+                      departmentCounts.violations.toLocaleString()
+                    )}
+                  </h3>
                 </div>
-                <h3 className="dept-kpi-value">
-                  {loading ? "..." : departmentCounts.violations.toLocaleString()}
-                </h3>
                 <div className="dept-kpi-meta">
-                  <span>All {deptTitle} records</span>
-                  <span className="dept-kpi-action">Drill down &rarr;</span>
+                  <span>{activeLedgerRows.length} Active · {resolvedCountTotal} Resolved</span>
                 </div>
               </button>
+
+              <button
+                type="button"
+                className="dept-kpi-card"
+                onClick={() =>
+                  handleOpenDrillDown({
+                    scope: "department",
+                    department: apiDepartment,
+                    title: `${deptTitle} — Active Cases (${activePeriod})`,
+                    subtitle: `Unresolved student violation reports for ${activePeriod}`,
+                  })
+                }
+              >
+                <div>
+                  <div className="dept-kpi-head">
+                    <span className="dept-kpi-label">Active Cases ({activePeriod})</span>
+                    <span className="dept-kpi-icon" aria-hidden="true">
+                      <ClipboardList size={16} strokeWidth={1.75} />
+                    </span>
+                  </div>
+                  <h3 className="dept-kpi-value">
+                    {loading ? (
+                      <span className="svms-skeleton svms-skeleton--kpi" aria-label="Loading" />
+                    ) : (
+                      activeLedgerRows.length.toLocaleString()
+                    )}
+                  </h3>
+                </div>
+                <div className="dept-kpi-meta">
+                  <span>Unresolved in {activePeriod === "All" ? "current scope" : activePeriod}</span>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                className="dept-kpi-card"
+                onClick={() =>
+                  handleOpenDrillDown({
+                    scope: "category",
+                    value: "complaints",
+                    department: apiDepartment,
+                    title: `${deptTitle} — Investigations & Complaints`,
+                    subtitle: `Active hearing and inquiry queues in ${deptTitle}`,
+                  })
+                }
+              >
+                <div>
+                  <div className="dept-kpi-head">
+                    <span className="dept-kpi-label">Ongoing Investigations</span>
+                    <span className="dept-kpi-icon" aria-hidden="true">
+                      <FileSearch size={16} strokeWidth={1.75} />
+                    </span>
+                  </div>
+                  <h3 className="dept-kpi-value">
+                    {loading ? (
+                      <span className="svms-skeleton svms-skeleton--kpi" aria-label="Loading" />
+                    ) : (
+                      departmentCounts.investigations.toLocaleString()
+                    )}
+                  </h3>
+                </div>
+                <div className="dept-kpi-meta">
+                  <span>{departmentCounts.complaints} filed complaints</span>
+                </div>
+              </button>
+
+              <Link
+                to={getResolvedCasesRoute(apiDepartment)}
+                className="dept-kpi-card"
+                style={{ textDecoration: "none" }}
+              >
+                <div>
+                  <div className="dept-kpi-head">
+                    <span className="dept-kpi-label">Resolved Archive</span>
+                    <span className="dept-kpi-icon" aria-hidden="true">
+                      <CheckCircle2 size={16} strokeWidth={1.75} />
+                    </span>
+                  </div>
+                  <h3 className="dept-kpi-value">
+                    {loading ? (
+                      <span className="svms-skeleton svms-skeleton--kpi" aria-label="Loading" />
+                    ) : (
+                      resolvedCountTotal.toLocaleString()
+                    )}
+                  </h3>
+                </div>
+                <div className="dept-kpi-meta">
+                  <span>Completed &amp; documented cases</span>
+                </div>
+              </Link>
             </div>
+
+            {/* Tier 2: Compact Interactive Grade / Year Level Distribution Panel */}
+            <div className="dept-grade-panel">
+              <div className="dept-grade-panel-head">
+                <h3 className="dept-grade-panel-title">Cases by Grade / Year Level</h3>
+                <span className="dept-grade-panel-sub">Select any level to inspect records</span>
+              </div>
+              <div className="dept-grade-strip" style={{ gridTemplateColumns: `repeat(${Math.min(grades.length, 6)}, minmax(110px, 1fr))` }}>
+                {(() => {
+                  const gradeSum = grades.reduce((s, g) => s + (gradeCounts[g] ?? 0), 0);
+                  const denom = Math.max(departmentCounts.violations, gradeSum, 1);
+                  return grades.map((grade) => {
+                    const val = gradeCounts[grade] ?? 0;
+                    const sharePct = loading ? 0 : Math.round((val / denom) * 100);
+                    return (
+                      <button
+                        key={grade}
+                        type="button"
+                        className={`dept-grade-cell ${val === 0 ? "is-zero" : ""}`}
+                        onClick={() =>
+                          handleOpenDrillDown({
+                            scope: "grade",
+                            department: apiDepartment,
+                            value: grade,
+                            title: `${deptTitle} — ${grade}`,
+                            subtitle: `Student violation records registered under ${grade}`,
+                          })
+                        }
+                      >
+                        <span className="dept-grade-cell__name">{grade}</span>
+                        <div className="dept-grade-cell__row">
+                          <span className="dept-grade-cell__val">
+                            {loading ? "..." : val.toLocaleString()}
+                          </span>
+                          <span className="dept-grade-cell__pct">
+                            {loading ? "" : `${sharePct}%`}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  });
+                })()}
+              </div>
+            </div>
+
+            {isSeniorHighDepartment(apiDepartment) && (
+              <div className="svms-strand-strip" role="group" aria-label="Senior High School strand distribution">
+                <div className="svms-strand-strip__head">
+                  <span className="svms-strand-strip__title">Cases by Senior High Strand (ABM · HE · ICT · STEM)</span>
+                  <span className="svms-strand-strip__hint">Select any strand to inspect records</span>
+                </div>
+                <div className="svms-strand-strip__grid">
+                  {SHS_STRAND_OPTIONS.map((strandOpt) => {
+                    const count = allUnresolvedLedgerRows.filter(
+                      (r) => inferStrandFromSection(r.section, r.strand) === strandOpt.code,
+                    ).length;
+                    const pct = allUnresolvedLedgerRows.length > 0
+                      ? Math.round((count / allUnresolvedLedgerRows.length) * 100)
+                      : 0;
+                    return (
+                      <button
+                        key={strandOpt.code}
+                        type="button"
+                        className={`svms-strand-cell${count === 0 ? " is-zero" : ""}`}
+                        onClick={() =>
+                          handleOpenDrillDown({
+                            scope: "strand",
+                            department: apiDepartment,
+                            value: strandOpt.code,
+                            title: `${deptTitle} — ${strandOpt.code} Strand`,
+                            subtitle: `Student violation records registered under ${strandOpt.label}`,
+                          })
+                        }
+                      >
+                        <span className="svms-strand-cell__code">{strandOpt.code}</span>
+                        <div className="svms-strand-cell__nums">
+                          <span className="svms-strand-cell__val">{loading ? "..." : count.toLocaleString()}</span>
+                          <span className="svms-strand-cell__pct">{loading ? "" : `${pct}%`}</span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* Descriptive Analytics Row */}
             <div className="dept-section-head">
               <div>
                 <h3 className="dept-section-title">Descriptive Analytics</h3>
                 <p className="dept-section-copy">
-                  Interactive department breakdown by record category and offense severity tier. Click any bar to inspect records.
+                  Interactive breakdown by record category and offense severity tier. Select any bar to inspect records.
                 </p>
               </div>
-              <span className="dept-section-tag">Interactive Drill-Down</span>
             </div>
 
             <div className="dept-charts-row">
               <div className="dept-chart-card">
-                <div className="dept-chart-head">
-                  <span className="dept-chart-title">Cases by Category</span>
-                  <span className="dept-chart-hint">Click bar to inspect</span>
+                <div className="svms-chart-head">
+                  <div>
+                    <span className="svms-chart-title">Cases by Involved Party Category</span>
+                    <span className="svms-chart-sub">Volume per record role · Select any bar for details</span>
+                  </div>
                 </div>
                 <div className="dept-chart-inner">
-                  <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={185}>
-                    <BarChart
-                      accessibilityLayer={false}
-                      data={categoryBarData}
-                      margin={{ top: 8, right: 12, left: -24, bottom: 0 }}
-                    >
-                      <CartesianGrid strokeDasharray="4 4" stroke="#dcebe4" vertical={false} />
-                      <XAxis
-                        dataKey="label"
-                        interval={0}
-                        tick={{ fontSize: 11, fill: "#64748b" }}
-                        axisLine={false}
-                        tickLine={false}
-                      />
-                      <YAxis
-                        tick={{ fontSize: 11, fill: "#64748b" }}
-                        axisLine={false}
-                        tickLine={false}
-                      />
-                      <Tooltip cursor={{ fill: "rgba(4, 120, 87, 0.06)" }} contentStyle={CHART_TOOLTIP_STYLE} />
-                      <Bar
-                        dataKey="count"
-                        barSize={40}
-                        radius={[8, 8, 2, 2]}
-                        onClick={(entry: any) => {
-                          if (entry?.key) {
-                            handleOpenDrillDown({
-                              scope: "category",
-                              value: entry.key,
-                              department: apiDepartment,
-                              title: `${deptTitle} — ${entry.label}`,
-                              subtitle: `Department records for ${entry.label.toLowerCase()}`,
-                            });
-                          }
-                        }}
+                  {categoryBarData.every((d) => !d.count) ? (
+                    <div className="svms-chart-empty">
+                      <strong>No category records for {activePeriod}</strong>
+                      <span>Records will chart automatically once logged in {deptTitle}.</span>
+                    </div>
+                  ) : (
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={185}>
+                      <BarChart
+                        accessibilityLayer={false}
+                        data={categoryBarData}
+                        margin={{ top: 22, right: 12, left: -24, bottom: 0 }}
                       >
-                        {categoryBarData.map((entry, idx) => (
-                          <Cell
-                            key={entry.key}
-                            fill={CATEGORY_COLORS[idx % CATEGORY_COLORS.length]}
-                            style={{ cursor: "pointer" }}
-                          />
-                        ))}
-                      </Bar>
-                    </BarChart>
-                  </ResponsiveContainer>
+                        <CartesianGrid stroke="#edf2f7" vertical={false} />
+                        <XAxis
+                          dataKey="label"
+                          interval={0}
+                          tick={{ fontSize: 11, fill: "#475569", fontWeight: 500 }}
+                          axisLine={{ stroke: "#e2e8f0" }}
+                          tickLine={false}
+                        />
+                        <YAxis
+                          allowDecimals={false}
+                          tick={{ fontSize: 11, fill: "#64748b" }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <Tooltip cursor={{ fill: "rgba(18, 71, 45, 0.05)" }} contentStyle={CHART_TOOLTIP_STYLE} />
+                        <Bar
+                          dataKey="count"
+                          barSize={40}
+                          radius={[3, 3, 0, 0]}
+                          isAnimationActive={false}
+                          onClick={(entry: any) => {
+                            if (entry?.key) {
+                              handleOpenDrillDown({
+                                scope: "category",
+                                value: entry.key,
+                                department: apiDepartment,
+                                title: `${deptTitle} — ${entry.label}`,
+                                subtitle: `Department records for ${entry.label.toLowerCase()}`,
+                              });
+                            }
+                          }}
+                        >
+                          <LabelList dataKey="count" position="top" offset={6} style={{ fontSize: 11, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }} />
+                          {categoryBarData.map((entry, idx) => (
+                            <Cell
+                              key={entry.key}
+                              fill={CATEGORY_COLORS[idx % CATEGORY_COLORS.length]}
+                              style={{ cursor: "pointer" }}
+                            />
+                          ))}
+                        </Bar>
+                      </BarChart>
+                    </ResponsiveContainer>
+                  )}
                 </div>
               </div>
 
               <div className="dept-chart-card">
-                <div className="dept-chart-head">
-                  <span className="dept-chart-title">Violation Types (Offense Color Scheme)</span>
-                  <span className="dept-chart-hint">LO Green • MO Orange • GO Red</span>
+                <div className="svms-chart-head">
+                  <div>
+                    <span className="svms-chart-title">Severity Distribution</span>
+                    <span className="svms-chart-sub">Light (LO) · Major (MO) · Grave (GO) violation counts</span>
+                  </div>
                 </div>
                 <div className="dept-chart-inner">
                   {severityError && <p role="alert" style={{ color: "#b91c1c", fontSize: 12 }}>{severityError}</p>}
                   {!severityData && !severityError && (
-                    <p role="status" style={{ color: "#64748b", fontSize: 12 }}>Loading violation types...</p>
+                    <div className="svms-chart-empty" role="status">
+                      <span className="svms-skeleton" style={{ width: "65%", height: 14 }} />
+                      <span className="svms-skeleton" style={{ width: "45%", height: 12 }} />
+                    </div>
                   )}
-                  <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={185}>
-                    <BarChart
-                      accessibilityLayer={false}
-                      data={severityData || []}
-                      margin={{ top: 8, right: 12, left: -24, bottom: 0 }}
-                    >
-                      <CartesianGrid strokeDasharray="4 4" stroke="#dcebe4" vertical={false} />
-                      <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
-                      <YAxis tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
-                      <Tooltip cursor={{ fill: "rgba(4, 120, 87, 0.06)" }} contentStyle={CHART_TOOLTIP_STYLE} />
-                      <Bar
-                        dataKey="count"
-                        barSize={44}
-                        radius={[8, 8, 2, 2]}
-                        onClick={(entry: any) => {
-                          if (entry?.label) {
-                            handleOpenDrillDown({
-                              scope: "severity",
-                              value: entry.label,
-                              department: apiDepartment,
-                              title: `${deptTitle} — ${entry.label} Violations`,
-                              subtitle: `Students categorized under ${entry.label} offense frequency`,
-                            });
-                          }
-                        }}
+                  {severityData && severityData.every((d) => !d.count) ? (
+                    <div className="svms-chart-empty">
+                      <strong>All clear in {deptTitle}</strong>
+                      <span>No Minor, Major, or Grave violation trends recorded.</span>
+                    </div>
+                  ) : (
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={185}>
+                      <BarChart
+                        accessibilityLayer={false}
+                        data={severityData || []}
+                        margin={{ top: 22, right: 12, left: -24, bottom: 0 }}
                       >
-                        {(severityData || []).map((entry, idx) => (
-                          <Cell
-                            key={entry.label || idx}
-                            fill={SEVERITY_COLOR_MAP[entry.label] || CASE_OFFENSE_THEMES.LO.ui.dot}
-                            style={{ cursor: "pointer" }}
-                          />
-                        ))}
-                      </Bar>
-                    </BarChart>
-                  </ResponsiveContainer>
+                        <CartesianGrid stroke="#edf2f7" vertical={false} />
+                        <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#475569", fontWeight: 600 }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
+                        <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
+                        <Tooltip cursor={{ fill: "rgba(18, 71, 45, 0.05)" }} contentStyle={CHART_TOOLTIP_STYLE} />
+                        <Bar
+                          dataKey="count"
+                          barSize={44}
+                          radius={[3, 3, 0, 0]}
+                          isAnimationActive={false}
+                          onClick={(entry: any) => {
+                            if (entry?.label) {
+                              handleOpenDrillDown({
+                                scope: "severity",
+                                value: entry.label,
+                                department: apiDepartment,
+                                title: `${deptTitle} — ${entry.label} Violations`,
+                                subtitle: `Students categorized under ${entry.label} offense frequency`,
+                              });
+                            }
+                          }}
+                        >
+                          <LabelList dataKey="count" position="top" offset={6} style={{ fontSize: 11, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }} />
+                          {(severityData || []).map((entry, idx) => (
+                            <Cell
+                              key={entry.label || idx}
+                              fill={SEVERITY_COLOR_MAP[entry.label] || CASE_OFFENSE_THEMES.LO.ui.dot}
+                              style={{ cursor: "pointer" }}
+                            />
+                          ))}
+                        </Bar>
+                      </BarChart>
+                    </ResponsiveContainer>
+                  )}
                 </div>
               </div>
             </div>
@@ -1287,52 +1626,60 @@ export default function DepartmentDashboardShell({
             <div className="dept-ledger-card">
               <div className="dept-ledger-card-head">
                 <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                  <span
-                    style={{
-                      display: "grid",
-                      placeItems: "center",
-                      width: 34,
-                      height: 34,
-                      borderRadius: 8,
-                      background: "#ecfdf5",
-                      color: "#047857",
-                      border: "1px solid #a7f3d0",
-                    }}
-                  >
-                    <FileText size={16} />
-                  </span>
+                  <FileText size={16} strokeWidth={1.75} color="#12472d" aria-hidden="true" />
                   <div>
-                    <h4 style={{ margin: 0, fontSize: 14, fontWeight: 700, color: "#0f172a" }}>
-                      Active Student Violation Ledger ({activePeriod})
+                    <h4 style={{ margin: 0, fontSize: 14, fontWeight: 600, color: "#0f172a" }}>
+                      Active Student Violations ({activePeriod})
                     </h4>
                     <p style={{ margin: "2px 0 0", fontSize: 12, color: "#64748b" }}>
-                      Showing {activeLedgerRows.length} unresolved cases • {resolvedCountTotal} resolved case(s) excluded from ledger list
+                      Showing {activeLedgerRows.length} unresolved · {departmentCounts.investigations} investigations · {resolvedCountTotal} resolved
                     </p>
                   </div>
                 </div>
 
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                  <span
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 6,
-                      padding: "4px 10px",
-                      borderRadius: 999,
-                      background: "#f8fafc",
-                      border: "1px solid #e2e8f0",
-                      fontSize: 11.5,
-                      fontWeight: 600,
-                      color: "#334155",
-                    }}
-                  >
-                    <Users size={13} />
-                    <span>{departmentCounts.investigations} Investigations</span>
-                  </span>
+                  {/* Doherty Threshold (<10ms instant response): Offense Tier Quick-Filter Pills */}
+                  <div className="svms-tier-filter-pills" role="group" aria-label="Filter ledger by offense tier">
+                    {(["ALL", "LO", "MO", "GO"] as const).map((tierKey) => (
+                      <button
+                        key={tierKey}
+                        type="button"
+                        className={`svms-tier-pill-btn ${ledgerTierFilter === tierKey ? "is-active" : ""}`}
+                        onClick={() => setLedgerTierFilter(tierKey)}
+                      >
+                        {tierKey === "ALL" ? "All Tiers" : `CASE-${tierKey}`}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="dept-ledger-search-wrap">
+                    <Search size={13} className="dept-ledger-search-icon" aria-hidden="true" />
+                    <input
+                      ref={ledgerSearchInputRef}
+                      type="search"
+                      className="dept-ledger-search-input"
+                      placeholder={isDepEdDepartment(apiDepartment)
+                        ? "Quick filter student, LRN, offense..."
+                        : "Quick filter student, ID No., offense..."}
+                      aria-label={`Filter ${deptTitle} active violation ledger`}
+                      value={ledgerSearch}
+                      onChange={(e) => setLedgerSearch(e.target.value)}
+                    />
+                    {!ledgerSearch ? (
+                      <span className="svms-kbd-hint" aria-hidden="true">/</span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="dept-ledger-search-clear"
+                        aria-label="Clear ledger search"
+                        onClick={() => setLedgerSearch("")}
+                      >
+                        <X size={12} />
+                      </button>
+                    )}
+                  </div>
                   <button
                     type="button"
-                    className="dept-shell-tab active"
-                    style={{ fontSize: 12, padding: "6px 12px" }}
+                    className="dept-explorer-btn"
                     onClick={() =>
                       handleOpenDrillDown({
                         scope: "department",
@@ -1347,7 +1694,7 @@ export default function DepartmentDashboardShell({
                 </div>
               </div>
 
-              <div className="dept-ledger-scroll">
+              <div ref={ledgerScrollRef} className="dept-ledger-scroll">
                 {activeLedgerRows.length === 0 ? (
                   <div className="dept-ledger-empty">
                     <ShieldAlert size={22} style={{ color: "#94a3b8", marginBottom: 6 }} />
@@ -1359,25 +1706,42 @@ export default function DepartmentDashboardShell({
                       <tr>
                         <th>Case Reference</th>
                         <th>Student / Respondent</th>
-                        <th>Grade / Level</th>
+                        <th>{isSeniorHighDepartment(apiDepartment) ? "Grade, Strand & Section" : "Grade / Level"}</th>
                         <th>Offense Classification</th>
                         <th>Incident Date</th>
                         <th>Status</th>
                         <th>Sanction</th>
+                        <th style={{ textAlign: "right" }}>Action</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {activeLedgerRows.slice(0, 25).map((r, idx) => (
-                        <tr key={r.id ?? idx}>
+                      {paginatedLedgerRows.map((r, idx) => (
+                        <tr
+                          key={r.id ?? idx}
+                          style={{ cursor: "pointer" }}
+                          onClick={(e) => {
+                            if ((e.target as HTMLElement | null)?.closest("a, button")) return;
+                            handleOpenDrillDown({
+                              scope: "department",
+                              department: apiDepartment,
+                              title: `${deptTitle} — Case Details (${r.full_name || "Student"})`,
+                              subtitle: `${r.violation_type || "Violation"} • ${r.year_level || "N/A"}`,
+                            });
+                          }}
+                        >
                           <td>{renderRowCasePill(r)}</td>
                           <td style={{ fontWeight: 600, color: "#0f172a" }}>
                             {r.full_name || "Unknown Student"}
                             <span style={{ display: "block", fontSize: 11, fontWeight: 500, color: "#64748b" }}>
                               {r.student_number || "N/A"}
                             </span>
+                            <div className="svms-mobile-meta">
+                              <span>{formatYearSectionWithStrand(r.year_level, r.strand, r.section, apiDepartment)}</span>
+                              <span>{r.date_of_incident || "N/A"}</span>
+                            </div>
                           </td>
                           <td>
-                            {r.year_level || "N/A"} {r.section ? `• ${r.section}` : ""}
+                            {formatYearSectionWithStrand(r.year_level, r.strand, r.section, apiDepartment)}
                           </td>
                           <td>{renderOffenseBadge(r.violation_type)}</td>
                           <td>{r.date_of_incident || "N/A"}</td>
@@ -1385,19 +1749,62 @@ export default function DepartmentDashboardShell({
                             <span className="rpt-badge rpt-badge--pending">{r.status || "Pending"}</span>
                           </td>
                           <td>{r.sanction || "None assigned"}</td>
+                          <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                            {r.student_id ? (
+                              <Link
+                                to={`/profile/${r.student_id}`}
+                                className="rpt-btn rpt-btn-ghost rpt-btn-sm"
+                                style={{ minHeight: 32, padding: "5px 12px", textDecoration: "none" }}
+                              >
+                                <span>Profile</span>
+                              </Link>
+                            ) : (
+                              <button
+                                type="button"
+                                className="rpt-btn rpt-btn-ghost rpt-btn-sm"
+                                style={{ minHeight: 32, padding: "5px 12px" }}
+                                onClick={() =>
+                                  handleOpenDrillDown({
+                                    scope: "department",
+                                    department: apiDepartment,
+                                    title: `${deptTitle} — Case Details`,
+                                    subtitle: r.full_name || "Student Record",
+                                  })
+                                }
+                              >
+                                <span>View</span>
+                              </button>
+                            )}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 )}
               </div>
+
+              {activeLedgerRows.length > 0 && (
+                <TablePagination
+                  currentPage={safeLedgerPage}
+                  totalItems={activeLedgerRows.length}
+                  pageSize={ledgerPageSize}
+                  pageSizeOptions={[7, 10, 25, 50]}
+                  itemLabel="entries"
+                  onPageChange={(nextPage) => {
+                    setLedgerPage(Math.min(Math.max(1, nextPage), ledgerTotalPages));
+                    ledgerScrollRef.current?.scrollTo({ top: 0 });
+                  }}
+                  onPageSizeChange={(nextSize) => {
+                    setLedgerPageSize(nextSize);
+                    setLedgerPage(1);
+                    ledgerScrollRef.current?.scrollTo({ top: 0 });
+                  }}
+                />
+              )}
             </div>
 
-            {/* Bottom Case Color Key Card */}
-            <div
-              className="dept-shell-picker-bar"
-              style={{ marginTop: 20, marginBottom: 0 }}
-            >
+            {/* Bottom Case Color Key Strip */}
+            <div className="dept-legend-inline">
               <div className="dept-shell-legend" aria-label="Offense classification color key">
                 <span className="dept-shell-legend-title">Case Key:</span>
                 {CASE_OFFENSE_ORDER.map((tier) => (
@@ -1407,13 +1814,13 @@ export default function DepartmentDashboardShell({
                   >
                     <span className="rpt-case-dot" />
                     <span>
-                      CASE-{tier.code} • {tier.shortLabel}
+                      CASE-{tier.code} · {tier.shortLabel}
                     </span>
                   </span>
                 ))}
               </div>
               <span style={{ fontSize: 12, color: "#64748b", fontWeight: 500 }}>
-                Color scheme applies across case pills, severity charts, drill-downs, and PDF reports.
+                Consistent across case pills, severity charts, drill-downs, and PDF reports.
               </span>
             </div>
           </main>

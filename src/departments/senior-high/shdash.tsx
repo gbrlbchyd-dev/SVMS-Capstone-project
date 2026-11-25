@@ -9,7 +9,7 @@ export default function ShDashboard() {
       headerModuleName="Senior High School Department"
       headerAccent="#bef264"
       grades={["Grade 11", "Grade 12"]}
-      periods={["1st Semester", "2nd Semester"]}
+      periods={["1st Term", "2nd Term", "3rd Term"]}
       badgeLabel="SH"
       badgeStyle={{ bg: "hsl(38, 90%, 92%)", color: "hsl(38, 70%, 35%)" }}
       sidebarWidth={SIDEBAR_COLLAPSED_WIDTH}

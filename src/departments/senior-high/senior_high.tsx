@@ -12,7 +12,7 @@ export default function SeniorHighDepartment() {
       roleScope="sub-admin"
       scopeLabel="Senior High School · Department Oversight"
       profilePathPrefix="/profile"
-      sourceMode="violations"
+      sourceMode="students"
       relatedLinks={[
         { label: "Student Violations", to: "/sh_sv", icon: "violations" },
         { label: "Investigations", to: "/sh_investigation", icon: "investigations" },

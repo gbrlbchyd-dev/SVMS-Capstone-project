@@ -23,6 +23,7 @@ const {
   dialog,
   shell,
   nativeTheme,
+  safeStorage,
   session,
   net,
 } = electronModule;
@@ -31,11 +32,18 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const crypto = require("node:crypto");
-const { spawn } = require("node:child_process");
+const { spawn, execFileSync } = require("node:child_process");
 
 let BACKEND_PORT = Number(process.env.PORT || 5175);
 let BACKEND_URL = `http://127.0.0.1:${BACKEND_PORT}`;
 const IS_SMOKE_TEST = process.argv.includes("--smoke-test");
+
+if (IS_SMOKE_TEST) {
+  try {
+    const smokeUserData = fs.mkdtempSync(path.join(os.tmpdir(), "svms-smoke-profile-"));
+    app.setPath("userData", smokeUserData);
+  } catch (_) {}
+}
 
 let mainWindow = null;
 let serverProcess = null;
@@ -123,6 +131,163 @@ function resolveAppPaths() {
   };
 }
 
+function computeFileSignature(filePath) {
+  try {
+    if (fs.existsSync(filePath)) {
+      const stat = fs.statSync(filePath);
+      const hash = crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex").slice(0, 16);
+      return `${stat.size}:${hash}`;
+    }
+  } catch (_) {}
+  return "missing";
+}
+
+function getSeedDatabaseSignature(seedDbPath) {
+  if (!fs.existsSync(seedDbPath)) return "";
+  try {
+    const stat = fs.statSync(seedDbPath);
+    const hash = crypto.createHash("sha256").update(fs.readFileSync(seedDbPath)).digest("hex").slice(0, 16);
+    return JSON.stringify({ size: stat.size, hash });
+  } catch (_) {
+    return "";
+  }
+}
+
+function hardenDirectoryAcl(dirPath) {
+  if (process.platform !== "win32" || IS_SMOKE_TEST) return;
+  if (!app.isPackaged && process.env.SVMS_ENFORCE_ACL !== "1") return;
+  try {
+    const markerPath = path.join(dirPath, ".acl-hardened");
+    if (fs.existsSync(markerPath)) return;
+    const currentUser = os.userInfo().username;
+    if (!currentUser) return;
+    execFileSync(
+      "icacls",
+      [
+        dirPath,
+        "/inheritance:r",
+        "/grant:r",
+        `${currentUser}:(OI)(CI)F`,
+        "/grant:r",
+        "SYSTEM:(OI)(CI)F",
+      ],
+      { windowsHide: true, stdio: "ignore", timeout: 5000 },
+    );
+    fs.writeFileSync(markerPath, `hardened:${new Date().toISOString()}\n`, "utf8");
+    pushBackendLog("INFO", `[Security] Applied Windows NTFS user-only ACLs on ${dirPath}`);
+  } catch (err) {
+    pushBackendLog("WARN", `[Security] NTFS ACL hardening skipped for ${dirPath}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+async function resolveOrCreateVaultMasterKey(dbDir) {
+  if (process.env.SVMS_MASTER_VAULT_KEY) {
+    return process.env.SVMS_MASTER_VAULT_KEY;
+  }
+  if (!safeStorage) {
+    return "";
+  }
+  try {
+    const canEncrypt =
+      typeof safeStorage.isAsyncEncryptionAvailable === "function"
+        ? await safeStorage.isAsyncEncryptionAvailable()
+        : typeof safeStorage.isEncryptionAvailable === "function"
+          ? safeStorage.isEncryptionAvailable()
+          : false;
+    if (!canEncrypt) return "";
+
+    const keyDir = IS_SMOKE_TEST ? app.getPath("userData") : dbDir;
+    fs.mkdirSync(keyDir, { recursive: true });
+    const keyFilePath = path.join(keyDir, ".svms-vault.key.dpapi");
+    if (fs.existsSync(keyFilePath)) {
+      const sealed = fs.readFileSync(keyFilePath);
+      const unsealed =
+        typeof safeStorage.decryptStringAsync === "function"
+          ? (await safeStorage.decryptStringAsync(sealed)).trim()
+          : safeStorage.decryptString(sealed).trim();
+      if (unsealed.length >= 32) return unsealed;
+    }
+    const freshKey = crypto.randomBytes(32).toString("hex");
+    const sealed =
+      typeof safeStorage.encryptStringAsync === "function"
+        ? await safeStorage.encryptStringAsync(freshKey)
+        : safeStorage.encryptString(freshKey);
+    fs.writeFileSync(keyFilePath, sealed, { mode: 0o600 });
+    pushBackendLog("INFO", `[Security] Sealed new 256-bit DPAPI master vault key at ${keyFilePath}`);
+    return freshKey;
+  } catch (err) {
+    pushBackendLog("WARN", `[Security] DPAPI vault key fallback: ${err instanceof Error ? err.message : String(err)}`);
+    return "";
+  }
+}
+
+let pendingDatabaseRecoveryNotice = null;
+const MAX_ROLLING_SNAPSHOTS = 7;
+
+function resolveRecoverySnapshotDir() {
+  if (process.env.SVMS_SNAPSHOT_DIR) {
+    return path.resolve(process.env.SVMS_SNAPSHOT_DIR);
+  }
+  const localAppData = process.env.LOCALAPPDATA || app.getPath("userData");
+  return path.join(localAppData, "SVMS Desktop", "recovery-snapshots");
+}
+
+function listRecoverySnapshots(snapshotDir) {
+  if (!fs.existsSync(snapshotDir)) return [];
+  try {
+    return fs
+      .readdirSync(snapshotDir)
+      .filter((name) => /^svms-snapshot-.*\.sqlite\.enc\.db$/i.test(name))
+      .map((name) => {
+        const fullPath = path.join(snapshotDir, name);
+        const stat = fs.statSync(fullPath);
+        return { name, fullPath, size: stat.size, mtimeMs: stat.mtimeMs };
+      })
+      .filter((item) => item.size >= 4096)
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+  } catch (_) {
+    return [];
+  }
+}
+
+function createRollingRecoverySnapshot(activeDbPath, { minIntervalMs = 0 } = {}) {
+  if (IS_SMOKE_TEST) return null;
+  if (!app.isPackaged && process.env.SVMS_ENABLE_SNAPSHOTS !== "1") return null;
+  if (!activeDbPath || !fs.existsSync(activeDbPath)) return null;
+  try {
+    const stat = fs.statSync(activeDbPath);
+    if (stat.size < 4096) return null;
+
+    const snapshotDir = resolveRecoverySnapshotDir();
+    fs.mkdirSync(snapshotDir, { recursive: true });
+    hardenDirectoryAcl(snapshotDir);
+
+    const existing = listRecoverySnapshots(snapshotDir);
+    if (minIntervalMs > 0 && existing.length > 0 && Date.now() - existing[0].mtimeMs < minIntervalMs) {
+      return existing[0].fullPath;
+    }
+
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-").replace("T", "_").slice(0, 19);
+    const snapshotPath = path.join(snapshotDir, `svms-snapshot-${stamp}.sqlite.enc.db`);
+    fs.copyFileSync(activeDbPath, snapshotPath);
+
+    const updatedList = listRecoverySnapshots(snapshotDir);
+    for (const stale of updatedList.slice(MAX_ROLLING_SNAPSHOTS)) {
+      try {
+        fs.rmSync(stale.fullPath, { force: true });
+      } catch (_) {}
+    }
+    pushBackendLog("INFO", `[Security] Saved encrypted rolling recovery snapshot -> ${snapshotPath}`);
+    return snapshotPath;
+  } catch (err) {
+    pushBackendLog(
+      "WARN",
+      `[Security] Rolling snapshot skipped: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return null;
+  }
+}
+
 function ensureWritableDatabase(paths, forceOverwrite = false) {
   const dbDir = path.dirname(paths.activeDbPath);
   if (!fs.existsSync(dbDir)) {
@@ -131,24 +296,87 @@ function ensureWritableDatabase(paths, forceOverwrite = false) {
   if (!fs.existsSync(paths.activeEvidenceDir)) {
     fs.mkdirSync(paths.activeEvidenceDir, { recursive: true });
   }
+  hardenDirectoryAcl(dbDir);
+  hardenDirectoryAcl(paths.activeEvidenceDir);
+
+  const stampPath = path.join(dbDir, ".seed-db-stamp.json");
+  const currentSeedSignature = getSeedDatabaseSignature(paths.seedDbPath);
+  let previousSeedSignature = "";
+  try {
+    if (fs.existsSync(stampPath)) {
+      previousSeedSignature = fs.readFileSync(stampPath, "utf8");
+    }
+  } catch (_) {}
+
+  const dbMissingOrEmpty =
+    !fs.existsSync(paths.activeDbPath) || fs.statSync(paths.activeDbPath).size === 0;
+
+  // Detect unexpected database deletion after initial setup and auto-recover from latest encrypted snapshot.
+  if (!forceOverwrite && dbMissingOrEmpty && Boolean(previousSeedSignature) && paths.seedDbPath !== paths.activeDbPath) {
+    const snapshotDir = resolveRecoverySnapshotDir();
+    const snapshots = listRecoverySnapshots(snapshotDir);
+    if (snapshots.length > 0) {
+      const latest = snapshots[0];
+      for (const suffix of ["-wal", "-shm"]) {
+        try {
+          fs.rmSync(`${paths.activeDbPath}${suffix}`, { force: true });
+        } catch (_) {}
+      }
+      fs.copyFileSync(latest.fullPath, paths.activeDbPath);
+      pushBackendLog(
+        "WARN",
+        `[Security] Active database went missing and was automatically recovered from rolling snapshot: ${latest.name}`,
+      );
+      pendingDatabaseRecoveryNotice = {
+        recovered: true,
+        snapshotName: latest.name,
+        snapshotDate: new Date(latest.mtimeMs).toLocaleString(),
+      };
+      return;
+    } else {
+      pendingDatabaseRecoveryNotice = {
+        recovered: false,
+        snapshotName: "",
+        snapshotDate: "",
+      };
+    }
+  }
+
+  const seedChanged =
+    Boolean(currentSeedSignature) &&
+    paths.seedDbPath !== paths.activeDbPath &&
+    previousSeedSignature !== currentSeedSignature;
 
   const needsSeed =
     forceOverwrite ||
-    !fs.existsSync(paths.activeDbPath) ||
-    fs.statSync(paths.activeDbPath).size === 0;
+    dbMissingOrEmpty ||
+    seedChanged;
 
   if (needsSeed && fs.existsSync(paths.seedDbPath) && paths.seedDbPath !== paths.activeDbPath) {
+    for (const suffix of ["-wal", "-shm"]) {
+      try {
+        fs.rmSync(`${paths.activeDbPath}${suffix}`, { force: true });
+      } catch (_) {}
+    }
     fs.copyFileSync(paths.seedDbPath, paths.activeDbPath);
+    if (currentSeedSignature) {
+      try {
+        fs.writeFileSync(stampPath, currentSeedSignature, "utf8");
+      } catch (_) {}
+    }
     pushBackendLog(
       "INFO",
       `[Desktop] Seeded writable SQLite database at ${paths.activeDbPath}`,
     );
   }
+
+  // Ensure an up-to-date encrypted rolling snapshot exists (refreshed at most every 12 hours on launch).
+  createRollingRecoverySnapshot(paths.activeDbPath, { minIntervalMs: 12 * 60 * 60 * 1000 });
 }
 
 function checkBackendHealth(timeoutMs = 1000) {
   return new Promise((resolve) => {
-    const req = http.get(`${BACKEND_URL}/api/diagnostics/self-test`, (res) => {
+    const req = http.get(`${BACKEND_URL}/api/health`, (res) => {
       res.resume();
       resolve(res.statusCode === 200);
     });
@@ -208,18 +436,14 @@ let offlineFileBridgeRegistered = false;
 
 function getBundleBuildSignature(distDir) {
   const indexHtmlPath = path.join(distDir, "index.html");
-  let indexStamp = "missing";
-  try {
-    if (fs.existsSync(indexHtmlPath)) {
-      const stat = fs.statSync(indexHtmlPath);
-      const hash = crypto.createHash("sha256").update(fs.readFileSync(indexHtmlPath)).digest("hex").slice(0, 16);
-      indexStamp = `${stat.mtimeMs}:${stat.size}:${hash}`;
-    }
-  } catch (_) {}
+  const serverJsPath = path.join(__dirname, "..", "server.js");
+  const mainCjsPath = path.join(__dirname, "main.cjs");
   return JSON.stringify({
     version: app.getVersion(),
     isPackaged: app.isPackaged,
-    indexStamp,
+    indexStamp: computeFileSignature(indexHtmlPath),
+    serverStamp: computeFileSignature(serverJsPath),
+    mainStamp: computeFileSignature(mainCjsPath),
   });
 }
 
@@ -356,7 +580,7 @@ async function startBackendServer() {
   const paths = resolveAppPaths();
   ensureWritableDatabase(paths, false);
 
-  if (!app.isPackaged) {
+  if (!app.isPackaged && !IS_SMOKE_TEST) {
     const alreadyUp = await checkBackendHealth(800);
     if (alreadyUp) {
       pushBackendLog("INFO", `[Desktop] Connected to existing SVMS backend at ${BACKEND_URL}`);
@@ -375,16 +599,30 @@ async function startBackendServer() {
 
   pushBackendLog("INFO", `[Desktop] Starting embedded Express + SQLite backend (${paths.serverScript})...`);
 
+  const vaultMasterKey = app.isPackaged
+    ? await resolveOrCreateVaultMasterKey(path.dirname(paths.activeDbPath))
+    : "";
+  const backendEnv = {
+    ...process.env,
+    ELECTRON_RUN_AS_NODE: "1",
+    PORT: String(BACKEND_PORT),
+    SVMS_DB_PATH: paths.activeDbPath,
+    SVMS_EVIDENCE_DIR: paths.activeEvidenceDir,
+    SVMS_DIST_DIR: paths.distDir,
+  };
+  if (vaultMasterKey) {
+    backendEnv.SVMS_MASTER_VAULT_KEY = vaultMasterKey;
+    if (!backendEnv.SVMS_TOTP_MASTER_KEY) {
+      backendEnv.SVMS_TOTP_MASTER_KEY = vaultMasterKey;
+    }
+    if (app.isPackaged) {
+      backendEnv.SVMS_ALLOW_DPAPI_DB_REKEY = "1";
+    }
+  }
+
   serverProcess = spawn(process.execPath, [paths.serverScript], {
     cwd: paths.appRoot,
-    env: {
-      ...process.env,
-      ELECTRON_RUN_AS_NODE: "1",
-      PORT: String(BACKEND_PORT),
-      SVMS_DB_PATH: paths.activeDbPath,
-      SVMS_EVIDENCE_DIR: paths.activeEvidenceDir,
-      SVMS_DIST_DIR: paths.distDir,
-    },
+    env: backendEnv,
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   });
@@ -769,6 +1007,7 @@ async function createMainWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      plugins: true,
       devTools: true,
     },
   });
@@ -802,6 +1041,7 @@ async function createMainWindow() {
         webPreferences: {
           contextIsolation: true,
           nodeIntegration: false,
+          plugins: true,
         },
       });
       popup.loadURL(`${BACKEND_URL}${fileApiRoute}`);
@@ -825,6 +1065,25 @@ async function createMainWindow() {
       await mainWindow.loadFile(packagedBundlePath);
     } else {
       await mainWindow.loadURL(BACKEND_URL);
+    }
+    if (pendingDatabaseRecoveryNotice && !IS_SMOKE_TEST) {
+      const notice = pendingDatabaseRecoveryNotice;
+      pendingDatabaseRecoveryNotice = null;
+      dialog
+        .showMessageBox(mainWindow, {
+          type: notice.recovered ? "warning" : "error",
+          title: notice.recovered
+            ? "SVMS Database Auto-Recovered"
+            : "SVMS Database Missing Alert",
+          message: notice.recovered
+            ? "The active SVMS database file was missing on startup and has been automatically restored."
+            : "The active SVMS database file was missing on startup and no local recovery snapshot was found.",
+          detail: notice.recovered
+            ? `Restored encrypted rolling snapshot "${notice.snapshotName}" (saved ${notice.snapshotDate}). Please verify your recent records and export an off-device .svms-enc backup.`
+            : "SVMS re-initialized from the baseline seed database. If you have a recent .svms-enc backup file, restore it from Settings -> Encrypted Database Backup.",
+          buttons: ["OK"],
+        })
+        .catch(() => {});
     }
   } else {
     const errorHtml = `<!DOCTYPE html>
@@ -931,11 +1190,19 @@ if (!gotLock && !IS_SMOKE_TEST) {
   app.on("before-quit", () => {
     isQuitting = true;
     stopBackendServer();
+    try {
+      const paths = resolveAppPaths();
+      createRollingRecoverySnapshot(paths.activeDbPath, { minIntervalMs: 0 });
+    } catch (_) {}
   });
 
   app.on("window-all-closed", () => {
     isQuitting = true;
     stopBackendServer();
+    try {
+      const paths = resolveAppPaths();
+      createRollingRecoverySnapshot(paths.activeDbPath, { minIntervalMs: 0 });
+    } catch (_) {}
     if (process.platform !== "darwin") {
       app.quit();
     }

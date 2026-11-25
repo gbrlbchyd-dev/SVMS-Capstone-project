@@ -44,12 +44,12 @@ export interface FrequentOffenseSummary<T extends FrequentOffenseInput = Frequen
 
 const PANEL_CSS = `
 .freq-panel {
-  background: linear-gradient(165deg, rgba(255, 255, 255, 0.98) 0%, rgba(245, 251, 247, 0.94) 100%);
-  border: 1px solid rgba(167, 215, 186, 0.72);
-  border-radius: 18px;
-  padding: 22px;
-  margin-bottom: 22px;
-  box-shadow: 0 10px 26px -10px rgba(7, 34, 20, 0.09), 0 2px 6px rgba(15, 23, 42, 0.03), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 20px;
+  margin-bottom: 20px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 .freq-panel-head {
   display: flex;
@@ -57,28 +57,20 @@ const PANEL_CSS = `
   justify-content: space-between;
   gap: 14px;
   flex-wrap: wrap;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
 }
 .freq-panel-title {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   color: #0f172a;
 }
-.freq-panel-title-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #047857;
-  box-shadow: 0 0 0 3px rgba(4, 120, 87, 0.14);
-}
 .freq-panel-subtitle {
-  margin: 4px 0 0;
+  margin: 3px 0 0;
   font-size: 12.5px;
   color: #64748b;
 }
@@ -96,36 +88,37 @@ const PANEL_CSS = `
 .freq-kpi-box {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 15px 17px;
-  border-radius: 14px;
-  border: 1px solid rgba(187, 224, 202, 0.75);
-  background: linear-gradient(160deg, rgba(244, 251, 247, 0.95) 0%, rgba(255, 255, 255, 0.98) 100%);
+  gap: 5px;
+  padding: 14px 16px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
   text-align: left;
-  transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
 }
 .freq-kpi-box.clickable {
   cursor: pointer;
 }
 .freq-kpi-box.clickable:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.07);
+  background: #ffffff;
   border-color: #94a3b8;
+}
+.freq-kpi-box.clickable:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(18, 71, 45, 0.2);
 }
 .freq-kpi-eyebrow {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  font-size: 11.5px;
+  font-weight: 600;
   color: #64748b;
 }
 .freq-kpi-main {
   font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
-  font-size: 1.05rem;
+  font-size: 1rem;
   font-weight: 700;
   color: #0f172a;
   line-height: 1.25;
@@ -141,7 +134,7 @@ const PANEL_CSS = `
   overflow-x: auto;
   overscroll-behavior: contain;
   border: 1px solid #e2e8f0;
-  border-radius: 10px;
+  border-radius: 8px;
 }
 .freq-table {
   width: 100%;
@@ -159,21 +152,21 @@ const PANEL_CSS = `
   font-weight: 700;
   letter-spacing: 0.05em;
   text-transform: uppercase;
-  padding: 10px 14px;
+  padding: 11px 16px;
   border-bottom: 1px solid #cbd5e1;
   box-shadow: inset 0 -1px 0 #cbd5e1;
   text-align: left;
   white-space: nowrap;
 }
 .freq-table tbody td {
-  padding: 10px 14px;
+  padding: 13px 16px;
   border-bottom: 1px solid #f1f5f9;
-  color: #334155;
+  color: #1e293b;
   vertical-align: middle;
 }
 .freq-table tbody tr {
   cursor: pointer;
-  transition: background-color 0.12s ease;
+  transition: background-color 140ms ease;
 }
 .freq-table tbody tr:hover {
   background: #f8fafc;
@@ -182,29 +175,23 @@ const PANEL_CSS = `
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 28px;
-  height: 24px;
-  padding: 0 7px;
-  border-radius: 999px;
-  font-size: 11.5px;
+  min-width: 26px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
   font-weight: 700;
-  background: #f1f5f9;
-  color: #334155;
+  background: #f8fafc;
+  color: #475569;
+  border: 1px solid #e2e8f0;
 }
-.freq-rank-badge.top1 {
-  background: #fef2f2;
-  color: #b91c1c;
-  border: 1px solid #fecaca;
-}
-.freq-rank-badge.top2 {
-  background: #fff7ed;
-  color: #c2410c;
-  border: 1px solid #fdba74;
-}
+.freq-rank-badge.top1,
+.freq-rank-badge.top2,
 .freq-rank-badge.top3 {
-  background: #ecfdf5;
-  color: #047857;
-  border: 1px solid #a7f3d0;
+  background: #f2f7f4;
+  color: #12472d;
+  border-color: #c7d9ce;
 }
 .freq-bar-wrap {
   display: flex;
@@ -222,6 +209,7 @@ const PANEL_CSS = `
 .freq-bar-fill {
   height: 100%;
   border-radius: 999px;
+  transition: width 380ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 `;
 
@@ -354,25 +342,11 @@ export default function FrequentOffensesPanel<T extends FrequentOffenseInput & P
       <section className="freq-panel" aria-label={title}>
         <div className="freq-panel-head">
           <div>
-            <span className="freq-panel-title">
-              <span className="freq-panel-title-dot" />
-              {title}
-            </span>
+            <span className="freq-panel-title">{title}</span>
             <p className="freq-panel-subtitle">{subtitle}</p>
           </div>
-          <span
-            style={{
-              padding: "4px 10px",
-              borderRadius: "999px",
-              background: "#ecfdf5",
-              border: "1px solid #a7f3d0",
-              color: "#047857",
-              fontSize: "11px",
-              fontWeight: 700,
-              whiteSpace: "nowrap",
-            }}
-          >
-            Click any row to inspect cases
+          <span style={{ fontSize: "12px", fontWeight: 500, color: "#64748b", whiteSpace: "nowrap" }}>
+            Select a row to inspect records
           </span>
         </div>
 
@@ -381,14 +355,6 @@ export default function FrequentOffensesPanel<T extends FrequentOffenseInput & P
           <button
             type="button"
             className={`freq-kpi-box ${topOffense && onSelectOffense ? "clickable" : ""}`}
-            style={
-              topOffense
-                ? {
-                    background: `linear-gradient(135deg, #ffffff 0%, ${CASE_OFFENSE_THEMES[topOffense.tierCode].ui.bg} 100%)`,
-                    borderColor: CASE_OFFENSE_THEMES[topOffense.tierCode].ui.border,
-                  }
-                : undefined
-            }
             onClick={() => topOffense && onSelectOffense?.(topOffense)}
             disabled={!topOffense || !onSelectOffense}
           >

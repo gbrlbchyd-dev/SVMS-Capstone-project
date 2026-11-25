@@ -1,16 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   AlertCircle,
+  ArrowRight,
   CheckCircle2,
   ClipboardList,
   Clock,
+  Download,
+  Eye,
   FileText,
   FileWarning,
+  MoreHorizontal,
+  Phone,
   Plus,
+  RotateCcw,
   Search,
   ShieldAlert,
   UserPlus,
-  X,
+  Users,
 } from "lucide-react";
 import AppHeader from "../components/AppHeader";
 import ReportShellHeader from "../components/ReportShellHeader";
@@ -24,7 +31,18 @@ import StudentDatabaseImportModal, {
 } from "../components/StudentDatabaseImportModal";
 import StudentNameInput from "../components/StudentNameInput";
 import StudentRecordsEmptyState from "../components/StudentRecordsEmptyState";
+import TablePagination from "../components/TablePagination";
 import UnifiedSelect from "../components/UnifiedSelect";
+import {
+  ActiveFilterChips,
+  DepartmentPill,
+  SortableTh,
+  TableLoadingRows,
+  TablePanelControls,
+  useTableLayoutPrefs,
+  useWorkspaceSearchShortcut,
+  type FilterChipItem,
+} from "../components/TableEnhancements";
 import { UnifiedDatePicker } from "../components/UnifiedDateTimePicker";
 import {
   CASE_OFFENSE_ORDER,
@@ -33,7 +51,8 @@ import {
   classifyCaseOffenseBreakdown,
   formatCaseReference,
 } from "../lib/caseSeverity";
-import { FloatingPopupToast } from "../components/PopupSystem";
+import { FloatingPopupToast, PopupAlertBanner, UnifiedModal } from "../components/PopupSystem";
+import { CONTACT_NUMBER_MAX_DIGITS, sanitizeContactNumber } from "../lib/contactNumber";
 import {
   REPORT_ROLE_CONFIG,
   type ReportRole,
@@ -49,11 +68,17 @@ import {
 } from "../lib/violationStudentLookup";
 import {
   getStudentIdFieldLabel,
+  getStudentIdMaxLength,
   getStudentIdPlaceholder,
   isDepEdDepartment,
   sanitizeStudentNumber,
   validateStudentNumberForDepartment,
 } from "../lib/studentNumber";
+import {
+  SHS_STRAND_OPTIONS,
+  inferStrandFromSection,
+  isSeniorHighDepartment,
+} from "../lib/shsStrands";
 
 export interface StudentViolationsWorkspaceProps {
   role: ReportRole;
@@ -69,6 +94,7 @@ interface ViolationRecord {
   name: string;
   sex: string;
   yearLevel: string;
+  strand?: string;
   section: string;
   department: string;
   contactNo: string;
@@ -77,6 +103,7 @@ interface ViolationRecord {
   status: string;
   investigationStatus?: string;
   dateResolved?: string | null;
+  schoolYear?: string;
 }
 
 const DEFAULT_VIOLATION_TYPES = [
@@ -158,8 +185,8 @@ const mapViolationToRecord = (
   studentsByNumber: Map<string, ViolationStudentOption>,
   fallbackDept: string,
 ): ViolationRecord => {
-  const studentNumber = String(item.studentNumber || item.student_number || "");
-  const student = studentsByNumber.get(studentNumber);
+  const studentNumber = String(item.studentNumber || item.student_number || "").trim();
+  const student = studentNumber ? studentsByNumber.get(studentNumber.toLowerCase()) : undefined;
   const violationStr =
     String(item.violation || "") ||
     [item.violation_type, item.specific_violation].filter(Boolean).map(String).join(" - ");
@@ -180,6 +207,10 @@ const mapViolationToRecord = (
     name: String(item.studentName || item.full_name || ""),
     sex: String(item.gender || student?.gender || ""),
     yearLevel: String(item.yearLevel || item.year_level || student?.year_level || ""),
+    strand: inferStrandFromSection(
+      String(item.section || student?.section || ""),
+      String(item.strand || student?.strand || ""),
+    ),
     section: String(item.section || student?.section || ""),
     department: normalizeDepartment(
       String(student?.department || item.department || fallbackDept || "College"),
@@ -190,6 +221,7 @@ const mapViolationToRecord = (
     status: effectiveStatus,
     investigationStatus: String(item.investigation_status || ""),
     dateResolved: resolvedAt,
+    schoolYear: String(item.school_year || ""),
   };
 };
 
@@ -203,6 +235,26 @@ const formatDateShort = (raw: string) => {
     day: "2-digit",
   });
 };
+
+const formatAgeShort = (raw: string): string => {
+  if (!raw) return "";
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) return "";
+  const days = Math.max(0, Math.floor((Date.now() - parsed.getTime()) / (1000 * 60 * 60 * 24)));
+  if (days === 0) return "Today";
+  if (days === 1) return "1d ago";
+  return `${days}d ago`;
+};
+
+type OffenseTierFilter = "all" | "LO" | "MO" | "GO";
+
+interface GroupedStudentLedgerRow {
+  key: string;
+  leadRecord: ViolationRecord;
+  records: ViolationRecord[];
+  highestTier: "LO" | "MO" | "GO";
+  latestDate: string;
+}
 
 const getStatusBadgeClass = (status: string) => {
   const normalized = status.trim().toLowerCase();
@@ -223,6 +275,7 @@ export default function StudentViolationsWorkspace({
   submitMode = "students",
   requireExistingStudent = false,
 }: StudentViolationsWorkspaceProps) {
+  const navigate = useNavigate();
   const config = REPORT_ROLE_CONFIG[role];
   const fixedDepartment = config.fixedDepartment || "";
   const isSuperAdmin = !fixedDepartment;
@@ -234,11 +287,43 @@ export default function StudentViolationsWorkspace({
   const [loadError, setLoadError] = useState("");
 
   const [recordSearch, setRecordSearch] = useState("");
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  useWorkspaceSearchShortcut(searchInputRef, () => setRecordSearch(""));
   const [statusFilter, setStatusFilter] = useState<StatusTabKey>("all");
   const [prevStatusIndex, setPrevStatusIndex] = useState(0);
   const [switchDir, setSwitchDir] = useState<"" | "right" | "left">("");
   const [departmentFilter, setDepartmentFilter] = useState<string>("All");
+  const [yearLevelFilter, setYearLevelFilter] = useState<string>("all");
+  const [tierFilter, setTierFilter] = useState<OffenseTierFilter>("all");
+  const [flaggedOnly, setFlaggedOnly] = useState(false);
+  const [categoryFilter, setCategoryFilter] = useState<string>("all");
+  const [viewGrouping, setViewGrouping] = useState<"cases" | "students">("cases");
   const [sortBy, setSortBy] = useState<"newest" | "name" | "status">("newest");
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const tableScrollRef = useRef<HTMLDivElement>(null);
+  const { railCollapsed, toggleRail, dense, toggleDense } = useTableLayoutPrefs("student-violations");
+  const [inspectRecord, setInspectRecord] = useState<ViolationRecord | null>(null);
+  const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
+  const actionsMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!actionsMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (actionsMenuRef.current && !actionsMenuRef.current.contains(e.target as Node)) {
+        setActionsMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setActionsMenuOpen(false);
+    };
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleEsc);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleEsc);
+    };
+  }, [actionsMenuOpen]);
 
   const [showEntryForm, setShowEntryForm] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
@@ -247,6 +332,7 @@ export default function StudentViolationsWorkspace({
   const [studentSearchFilter, setStudentSearchFilter] = useState("");
   const [selectedDepartment, setSelectedDepartment] = useState(fixedDepartment);
   const [selectedYear, setSelectedYear] = useState("");
+  const [selectedStrand, setSelectedStrand] = useState("");
   const [form, setForm] = useState({
     studentNumber: "",
     name: "",
@@ -290,8 +376,8 @@ export default function StudentViolationsWorkspace({
           ? `/api/students?department=${encodeURIComponent(fixedDepartment)}`
           : "/api/students";
         const violationUrl = fixedDepartment
-          ? `/api/violations?department=${encodeURIComponent(fixedDepartment)}`
-          : "/api/violations";
+          ? `/api/violations?department=${encodeURIComponent(fixedDepartment)}&include_complaints=true`
+          : "/api/violations?include_complaints=true";
 
         const [studentsResponse, violationsResponse, typesResponse] = await Promise.all([
           fetch(studentUrl),
@@ -311,8 +397,9 @@ export default function StudentViolationsWorkspace({
             : studentsData;
           setAvailableStudents(filtered);
           filtered.forEach((s: ViolationStudentOption) => {
-            if (s.student_number) {
-              studentsByNumber.set(s.student_number, s);
+            const key = String(s.student_number || "").trim().toLowerCase();
+            if (key) {
+              studentsByNumber.set(key, s);
             }
           });
         }
@@ -399,6 +486,15 @@ export default function StudentViolationsWorkspace({
       .slice(0, 5);
   }, [records]);
 
+  const yearLevelOptions = useMemo(() => {
+    const set = new Set<string>();
+    records.forEach((r) => {
+      const y = String(r.yearLevel || "").trim();
+      if (y) set.add(y);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
+  }, [records]);
+
   const filteredRecords = useMemo(() => {
     const query = recordSearch.trim().toLowerCase();
     const filtered = records.filter((record) => {
@@ -408,12 +504,27 @@ export default function StudentViolationsWorkspace({
       if (isSuperAdmin && departmentFilter !== "All" && !isDepartmentMatch(record.department, departmentFilter)) {
         return false;
       }
+      if (!isSuperAdmin && yearLevelFilter !== "all" && record.yearLevel.toLowerCase() !== yearLevelFilter.toLowerCase()) {
+        return false;
+      }
       const s = record.status.trim().toLowerCase();
       if (statusFilter === "pending" && (s.includes("review") || s.includes("investigat") || s.includes("hearing"))) {
         return false;
       }
       if (statusFilter === "review" && !(s.includes("review") || s.includes("investigat") || s.includes("ongoing") || s.includes("hearing"))) {
         return false;
+      }
+      if (tierFilter !== "all") {
+        const theme = classifyCaseOffense(record.violation);
+        if (theme.code !== tierFilter) return false;
+      }
+      if (flaggedOnly) {
+        const count = offenseCountsByKey[getStudentOffenseKey(record)] || 0;
+        if (count < 3) return false;
+      }
+      if (categoryFilter !== "all") {
+        const cat = (record.violation.split(" - ")[0] || record.violation || "Uncategorized").trim();
+        if (cat.toLowerCase() !== categoryFilter.toLowerCase()) return false;
       }
       if (!query) return true;
       return [
@@ -424,6 +535,7 @@ export default function StudentViolationsWorkspace({
         record.section,
         record.violation,
         record.status,
+        record.contactNo,
       ].some((val) => val.toLowerCase().includes(query));
     });
 
@@ -434,7 +546,239 @@ export default function StudentViolationsWorkspace({
       const tB = new Date(b.date).getTime() || 0;
       return tB - tA;
     });
-  }, [records, recordSearch, statusFilter, departmentFilter, sortBy, isSuperAdmin]);
+  }, [records, recordSearch, statusFilter, departmentFilter, yearLevelFilter, tierFilter, flaggedOnly, categoryFilter, offenseCountsByKey, sortBy, isSuperAdmin]);
+
+  const departmentBreakdown = useMemo(() => {
+    const flaggedKeys = new Set(
+      Object.entries(offenseCountsByKey)
+        .filter(([, count]) => count >= 3)
+        .map(([k]) => k),
+    );
+    return DEPARTMENT_OPTIONS.map((dept) => {
+      const deptRecs = records.filter((r) => isDepartmentMatch(r.department, dept));
+      const flaggedStudents = new Set(
+        deptRecs.map((r) => getStudentOffenseKey(r)).filter((k) => flaggedKeys.has(k)),
+      ).size;
+      return { dept, total: deptRecs.length, flaggedStudents };
+    });
+  }, [records, offenseCountsByKey]);
+
+  const groupedStudents = useMemo<GroupedStudentLedgerRow[]>(() => {
+    const tierRank: Record<"LO" | "MO" | "GO", number> = { LO: 1, MO: 2, GO: 3 };
+    const map = new Map<string, ViolationRecord[]>();
+    filteredRecords.forEach((rec) => {
+      const key = getStudentOffenseKey(rec);
+      const bucket = map.get(key);
+      if (bucket) bucket.push(rec);
+      else map.set(key, [rec]);
+    });
+
+    return Array.from(map.entries()).map(([key, recs]) => {
+      const sorted = [...recs].sort(
+        (a, b) => (new Date(b.date).getTime() || 0) - (new Date(a.date).getTime() || 0),
+      );
+      let highest: "LO" | "MO" | "GO" = "LO";
+      sorted.forEach((r) => {
+        const code = classifyCaseOffense(r.violation).code;
+        if (tierRank[code] > tierRank[highest]) highest = code;
+      });
+      return {
+        key,
+        leadRecord: sorted[0],
+        records: sorted,
+        highestTier: highest,
+        latestDate: sorted[0]?.date || "",
+      };
+    });
+  }, [filteredRecords]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [
+    recordSearch,
+    statusFilter,
+    departmentFilter,
+    yearLevelFilter,
+    tierFilter,
+    flaggedOnly,
+    categoryFilter,
+    sortBy,
+    viewGrouping,
+    pageSize,
+    role,
+  ]);
+
+  const totalTableItems = viewGrouping === "students" ? groupedStudents.length : filteredRecords.length;
+  const totalPages = Math.max(1, Math.ceil(totalTableItems / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+
+  const paginatedStudents = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return groupedStudents.slice(start, start + pageSize);
+  }, [groupedStudents, safePage, pageSize]);
+
+  const paginatedRecords = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return filteredRecords.slice(start, start + pageSize);
+  }, [filteredRecords, safePage, pageSize]);
+
+  const handlePageChange = (nextPage: number) => {
+    setCurrentPage(Math.min(Math.max(1, nextPage), totalPages));
+    tableScrollRef.current?.scrollTo({ top: 0 });
+  };
+
+  const handlePageSizeChange = (nextSize: number) => {
+    setPageSize(nextSize);
+    setCurrentPage(1);
+    tableScrollRef.current?.scrollTo({ top: 0 });
+  };
+
+  const hasActiveFilters =
+    Boolean(recordSearch.trim()) ||
+    statusFilter !== "all" ||
+    (isSuperAdmin && departmentFilter !== "All") ||
+    (!isSuperAdmin && yearLevelFilter !== "all") ||
+    tierFilter !== "all" ||
+    flaggedOnly ||
+    categoryFilter !== "all";
+
+  const resetAllFilters = () => {
+    setRecordSearch("");
+    setStatusFilter("all");
+    setDepartmentFilter("All");
+    setYearLevelFilter("all");
+    setTierFilter("all");
+    setFlaggedOnly(false);
+    setCategoryFilter("all");
+  };
+
+  const activeFilterChips: FilterChipItem[] = useMemo(() => {
+    const chips: FilterChipItem[] = [];
+    if (statusFilter !== "all") {
+      chips.push({ key: "st", label: `Status: ${statusFilter}`, onRemove: () => setStatusFilter("all") });
+    }
+    if (isSuperAdmin && departmentFilter !== "All") {
+      chips.push({ key: "dept", label: `Dept: ${departmentFilter}`, onRemove: () => setDepartmentFilter("All") });
+    }
+    if (!isSuperAdmin && yearLevelFilter !== "all") {
+      chips.push({ key: "yr", label: `Level: ${yearLevelFilter}`, onRemove: () => setYearLevelFilter("all") });
+    }
+    if (tierFilter !== "all") {
+      chips.push({ key: "tier", label: `Tier: ${tierFilter}`, onRemove: () => setTierFilter("all") });
+    }
+    if (flaggedOnly) {
+      chips.push({ key: "flag", label: "3+ Offenses Only", onRemove: () => setFlaggedOnly(false) });
+    }
+    if (categoryFilter !== "all") {
+      chips.push({ key: "cat", label: `Category: ${categoryFilter}`, onRemove: () => setCategoryFilter("all") });
+    }
+    if (recordSearch.trim()) {
+      chips.push({ key: "q", label: `Search: "${recordSearch.trim()}"`, onRemove: () => setRecordSearch("") });
+    }
+    return chips;
+  }, [statusFilter, isSuperAdmin, departmentFilter, yearLevelFilter, tierFilter, flaggedOnly, categoryFilter, recordSearch]);
+
+  const buildViolationsTabularPayload = async (ext: "csv" | "xlsx") => {
+    const { getExportActorDisplayName } = await import("../lib/pdfBranding");
+    const activeDept = isSuperAdmin
+      ? departmentFilter === "All" || departmentFilter === "all"
+        ? "All Departments"
+        : departmentFilter
+      : fixedDepartment || config.roleLabel;
+    const ongoingCount = filteredRecords.filter((r) => r.status === "Ongoing" || r.status === "Pending").length;
+    const perStudentCounts = new Map<string, number>();
+    filteredRecords.forEach((r) => {
+      const key = (r.studentNumber || r.name || "").trim();
+      if (key) perStudentCounts.set(key, (perStudentCounts.get(key) || 0) + 1);
+    });
+    const flaggedCount = filteredRecords.filter((r) => (perStudentCounts.get((r.studentNumber || r.name || "").trim()) || 0) >= 3).length;
+    const slug = activeDept.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+
+    return {
+      filename: `MFMC-student-violations-${slug}-${new Date().toISOString().slice(0, 10)}.${ext}`,
+      sheetName: "Student Violations",
+      eyebrow: "Student Violations Report",
+      title: `${activeDept} — Student Violations Report`,
+      department: activeDept,
+      statusBadge: `${filteredRecords.length} Records`,
+      metadata: [
+        { label: "Department Scope", value: activeDept },
+        { label: "Exported By", value: getExportActorDisplayName("Administrator") },
+        { label: "Status Filter", value: statusFilter === "all" ? "All Active & Ongoing" : statusFilter },
+        { label: "Total Records", value: String(filteredRecords.length) },
+      ],
+      kpis: [
+        { label: "Filtered Violations", value: String(filteredRecords.length) },
+        { label: "Active / Ongoing", value: String(ongoingCount) },
+        { label: "Flagged (3+ Offenses)", value: String(flaggedCount) },
+        { label: "Tier Filter", value: tierFilter === "all" ? "All Tiers (LO/MO/GO)" : `CASE-${tierFilter}` },
+      ],
+      includeCaseLegend: true,
+      sectionTitle: "Itemized Student Violations List",
+      headers: [
+        "#",
+        getStudentIdFieldLabel(fixedDepartment || undefined, { short: true }),
+        "Student Name",
+        "Department",
+        "Year Level",
+        "Section",
+        "Contact",
+        "Violation",
+        "Offense Tier",
+        "Incident Date",
+        "Status",
+      ],
+      rows: filteredRecords.map((r, idx) => {
+        const tier = classifyCaseOffense(r.violation);
+        return [
+          idx + 1,
+          r.studentNumber || "N/A",
+          r.name || "Unknown Student",
+          r.department || activeDept,
+          r.strand ? `${r.yearLevel || ""} (${r.strand})`.trim() : r.yearLevel || "N/A",
+          r.section || "N/A",
+          r.contactNo || "N/A",
+          r.violation || "General Violation",
+          `CASE-${tier.code} • ${tier.label}`,
+          formatDateShort(r.date),
+          r.status || "Ongoing",
+        ];
+      }),
+      footerTitle: `${activeDept} — Official Student Violations Report`,
+    };
+  };
+
+  const handleExportFilteredCsv = async () => {
+    if (filteredRecords.length === 0) return;
+    const { exportOfficialCsv } = await import("../lib/officialTabularExport");
+    const payload = await buildViolationsTabularPayload("csv");
+    await exportOfficialCsv(payload);
+    setToast({
+      type: "success",
+      message: `Exported ${filteredRecords.length} active violation record(s) in official MFMC CSV format.`,
+    });
+  };
+
+  const handleExportFilteredExcel = async () => {
+    if (filteredRecords.length === 0) return;
+    const { exportOfficialExcel } = await import("../lib/officialTabularExport");
+    const payload = await buildViolationsTabularPayload("xlsx");
+    await exportOfficialExcel(payload);
+    setToast({
+      type: "success",
+      message: `Exported ${filteredRecords.length} active violation record(s) in official MFMC Excel format.`,
+    });
+  };
+
+  const openLinkedInvestigation = (complaintId?: number | null) => {
+    if (!complaintId) return;
+    const supportsParam =
+      role === "super-admin" || role === "senior-high" || role === "college";
+    const target = supportsParam
+      ? `${config.routes.investigationReport}/${complaintId}`
+      : config.routes.investigationReport;
+    navigate(target, { state: { complaintId } });
+  };
 
   const activeDepartmentForModal = fixedDepartment || selectedDepartment;
   const yearOptions = useMemo(() => {
@@ -483,6 +827,7 @@ export default function StudentViolationsWorkspace({
     setSelectedStudentId(null);
     setSelectedDepartment(fixedDepartment);
     setSelectedYear("");
+    setSelectedStrand("");
     setStudentSearchFilter("");
     setValidationError("");
   };
@@ -495,6 +840,7 @@ export default function StudentViolationsWorkspace({
     setSelectedStudentId(student.student_id);
     if (!fixedDepartment && dept) setSelectedDepartment(dept);
     if (normalizedYr) setSelectedYear(normalizedYr);
+    setSelectedStrand(inferStrandFromSection(student.section, student.strand));
     setStudentSearchFilter(student.full_name || "");
     setForm((prev) => ({
       ...prev,
@@ -502,15 +848,13 @@ export default function StudentViolationsWorkspace({
       name: student.full_name || prev.name,
       sex: normalizedSex || prev.sex,
       section: student.section || prev.section,
-      contactNo: student.contactNo || student.contact_no || prev.contactNo,
+      contactNo: sanitizeContactNumber(student.contactNo || student.contact_no || "") || prev.contactNo,
     }));
     setValidationError("");
   };
 
   const handleStudentNumberInput = (rawValue: string) => {
-    const cleaned = isDepEdDepartment(activeDepartmentForModal)
-      ? rawValue.replace(/\D/g, "").slice(0, 12)
-      : sanitizeStudentNumber(rawValue);
+    const cleaned = sanitizeStudentNumber(rawValue, activeDepartmentForModal);
     const matched = cleaned
       ? availableStudents.find(
         (s) => String(s.student_number || "").trim().toLowerCase() === cleaned.toLowerCase(),
@@ -528,18 +872,26 @@ export default function StudentViolationsWorkspace({
     if (submittingRef.current) return;
 
     const effectiveDept = fixedDepartment || normalizeDepartment(selectedDepartment);
+    const effectiveStrand = isSeniorHighDepartment(effectiveDept)
+      ? selectedStrand || inferStrandFromSection(form.section)
+      : "";
     if (
       !form.studentNumber ||
       !form.name ||
       !form.sex ||
       !effectiveDept ||
       !selectedYear ||
+      (isSeniorHighDepartment(effectiveDept) && !effectiveStrand) ||
       !form.section ||
       !form.date ||
       !form.violationType ||
       !form.specificViolation
     ) {
-      setValidationError("Please complete all required student and violation fields.");
+      setValidationError(
+        isSeniorHighDepartment(effectiveDept) && !effectiveStrand
+          ? "Please select the Senior High School strand (ABM, HE, ICT, or STEM)."
+          : "Please complete all required student and violation fields.",
+      );
       return;
     }
 
@@ -616,6 +968,7 @@ export default function StudentViolationsWorkspace({
             gender: form.sex,
             department: effectiveDept,
             year_level: selectedYear,
+            strand: effectiveStrand,
             section: form.section,
             contactNo: form.contactNo,
             created_at: form.date,
@@ -634,6 +987,7 @@ export default function StudentViolationsWorkspace({
           name: result.student?.full_name || form.name,
           sex: result.student?.gender || form.sex,
           yearLevel: result.student?.year_level || selectedYear,
+          strand: inferStrandFromSection(result.student?.section || form.section, result.student?.strand || effectiveStrand),
           section: result.student?.section || form.section,
           department: normalizeDepartment(result.student?.department || effectiveDept),
           contactNo: result.student?.contactNo || form.contactNo,
@@ -672,7 +1026,7 @@ export default function StudentViolationsWorkspace({
               role={role}
               activeSection="sv"
               switchState={subSwitch}
-              title="Student Violations Ledger"
+              title="Student Violations"
               subtitle={
                 isSuperAdmin
                   ? "Log student disciplinary entries and track recorded violations across all school departments."
@@ -688,84 +1042,179 @@ export default function StudentViolationsWorkspace({
               </div>
             )}
 
-            <div key={`${role}-sv`} className={`rpt-grid rpt-switch-stage ${subSwitch.switchDirClass}`}>
+            <div key={`${role}-sv`} className={`rpt-grid rpt-switch-stage ${subSwitch.switchDirClass}${railCollapsed ? " is-rail-collapsed" : ""}`}>
               {/* Primary 70% Ledger */}
               <section className="rpt-panel" aria-label="Student violation records ledger">
                 <div className="rpt-panel-head">
                   <div className="rpt-panel-title-group">
                     <ClipboardList size={16} strokeWidth={1.75} color="#047857" aria-hidden="true" />
                     <h2 className="rpt-panel-title">Recorded Violation Cases</h2>
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                     <span className="rpt-panel-meta">
-                      Showing {filteredRecords.length} of {records.length} • {availableStudents.length} students in DB
+                      {viewGrouping === "students"
+                        ? `${groupedStudents.length} student${groupedStudents.length === 1 ? "" : "s"}`
+                        : `${filteredRecords.length} of ${records.length}`}
                     </span>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <TablePanelControls
+                      dense={dense}
+                      onToggleDense={toggleDense}
+                      railCollapsed={railCollapsed}
+                      onToggleRail={toggleRail}
+                    />
                     <button
                       type="button"
                       className="rpt-btn rpt-btn-primary rpt-btn-sm"
                       style={{ height: 30 }}
                       onClick={() => {
+                        setActionsMenuOpen(false);
                         resetModalForm();
                         setShowEntryForm(true);
                       }}
                     >
                       <Plus size={14} strokeWidth={2.2} aria-hidden="true" />
-                      <span>Add Violation Entry</span>
+                      <span>Add Violation</span>
                     </button>
-                    {isSuperAdmin && (
+
+                    <div className="rpt-actions-wrap" ref={actionsMenuRef}>
                       <button
                         type="button"
-                        className="rpt-btn rpt-btn-outline rpt-btn-sm"
-                        style={{ height: 30 }}
-                        onClick={() => {
-                          setResolutionTarget(null);
-                          setShowResolutionModal(true);
-                        }}
+                        className="rpt-btn rpt-btn-secondary rpt-btn-sm"
+                        style={{ height: 30, paddingInline: 9 }}
+                        aria-haspopup="menu"
+                        aria-expanded={actionsMenuOpen}
+                        aria-label="More ledger actions"
+                        title="More record actions"
+                        onClick={() => setActionsMenuOpen((open) => !open)}
                       >
-                        <FileText size={14} strokeWidth={2.1} aria-hidden="true" />
-                        <span>
-                          3+ Offenses Resolutions
-                          {Object.values(offenseCountsByKey).filter((c) => c >= 3).length > 0
-                            ? ` (${Object.values(offenseCountsByKey).filter((c) => c >= 3).length})`
-                            : ""}
-                        </span>
+                        <MoreHorizontal size={15} aria-hidden="true" />
                       </button>
-                    )}
+                      {actionsMenuOpen && (
+                        <div className="rpt-actions-menu" role="menu" aria-label="Record actions">
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="rpt-actions-item"
+                            disabled={filteredRecords.length === 0}
+                            onClick={() => {
+                              setActionsMenuOpen(false);
+                              void handleExportFilteredCsv();
+                            }}
+                          >
+                            <span className="rpt-actions-item__left">
+                              <Download size={14} aria-hidden="true" />
+                              <span>Export CSV</span>
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="rpt-actions-item"
+                            disabled={filteredRecords.length === 0}
+                            onClick={() => {
+                              setActionsMenuOpen(false);
+                              void handleExportFilteredExcel();
+                            }}
+                          >
+                            <span className="rpt-actions-item__left">
+                              <Download size={14} aria-hidden="true" />
+                              <span>Export Excel (.xlsx)</span>
+                            </span>
+                          </button>
+                          {isSuperAdmin && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="rpt-actions-item"
+                              onClick={() => {
+                                setActionsMenuOpen(false);
+                                setResolutionTarget(null);
+                                setShowResolutionModal(true);
+                              }}
+                            >
+                              <span className="rpt-actions-item__left">
+                                <FileText size={14} aria-hidden="true" />
+                                <span>3+ Offenses Resolutions</span>
+                              </span>
+                              {Object.values(offenseCountsByKey).filter((c) => c >= 3).length > 0 && (
+                                <span className="rpt-actions-item__badge">
+                                  {Object.values(offenseCountsByKey).filter((c) => c >= 3).length}
+                                </span>
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
 
-                <div className="rpt-toolbar">
-                  <div className="rpt-seg-tabs" role="tablist" aria-label="Filter violations by status">
-                    <span className="rpt-seg-thumb" style={statusThumbStyle} aria-hidden="true" />
-                    {STATUS_TABS.map((tab, idx) => (
+                <div className="rpt-toolbar rpt-toolbar--sv">
+                  <div className="rpt-toolbar-row">
+                    <div className="rpt-seg-tabs" role="tablist" aria-label="Filter violations by status">
+                      <span className="rpt-seg-thumb" style={statusThumbStyle} aria-hidden="true" />
+                      {STATUS_TABS.map((tab, idx) => (
+                        <button
+                          key={tab.key}
+                          ref={setStatusRef(idx)}
+                          type="button"
+                          role="tab"
+                          aria-selected={statusFilter === tab.key}
+                          className={`rpt-seg-btn ${statusFilter === tab.key ? "is-active" : ""}`}
+                          onClick={() => handleStatusSwitch(tab.key, idx)}
+                        >
+                          <span>{tab.label}</span>
+                          <span className="rpt-seg-count">{statusCounts[tab.key]}</span>
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="rpt-seg-tabs" role="tablist" aria-label="Record row grouping">
                       <button
-                        key={tab.key}
-                        ref={setStatusRef(idx)}
                         type="button"
                         role="tab"
-                        aria-selected={statusFilter === tab.key}
-                        className={`rpt-seg-btn ${statusFilter === tab.key ? "is-active" : ""}`}
-                        onClick={() => handleStatusSwitch(tab.key, idx)}
+                        aria-selected={viewGrouping === "cases"}
+                        className={`rpt-seg-btn ${viewGrouping === "cases" ? "is-active" : ""}`}
+                        style={{
+                          background: viewGrouping === "cases" ? "#ffffff" : "transparent",
+                          boxShadow: viewGrouping === "cases" ? "0 1px 2px rgba(15, 23, 42, 0.08)" : "none",
+                        }}
+                        onClick={() => setViewGrouping("cases")}
                       >
-                        <span>{tab.label}</span>
-                        <span className="rpt-seg-count">{statusCounts[tab.key]}</span>
+                        <span>By Case</span>
                       </button>
-                    ))}
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={viewGrouping === "students"}
+                        className={`rpt-seg-btn ${viewGrouping === "students" ? "is-active" : ""}`}
+                        style={{
+                          background: viewGrouping === "students" ? "#ffffff" : "transparent",
+                          boxShadow: viewGrouping === "students" ? "0 1px 2px rgba(15, 23, 42, 0.08)" : "none",
+                        }}
+                        onClick={() => setViewGrouping("students")}
+                      >
+                        <Users size={13} aria-hidden="true" />
+                        <span>By Student</span>
+                      </button>
+                    </div>
                   </div>
 
                   <div className="rpt-toolbar-controls">
                     <div className="rpt-search-wrap">
                       <Search size={15} className="rpt-search-icon" aria-hidden="true" />
                       <input
+                        ref={searchInputRef}
                         type="search"
                         className="rpt-search-input"
                         placeholder="Search student, ID, offense..."
+                        title="Press / or Ctrl+K to focus search"
                         value={recordSearch}
                         onChange={(e) => setRecordSearch(e.target.value)}
                       />
                     </div>
 
-                    {isSuperAdmin && (
+                    {isSuperAdmin ? (
                       <UnifiedSelect
                         className="rpt-filter-select"
                         aria-label="Filter by department"
@@ -773,13 +1222,41 @@ export default function StudentViolationsWorkspace({
                         onChange={(e) => setDepartmentFilter(e.target.value)}
                       >
                         <option value="All">All Departments</option>
-                        {DEPARTMENT_OPTIONS.map((dept) => (
-                          <option key={dept} value={dept}>
-                            {dept}
+                        {departmentBreakdown.map((item) => (
+                          <option key={item.dept} value={item.dept}>
+                            {item.dept} ({item.total})
                           </option>
                         ))}
                       </UnifiedSelect>
+                    ) : (
+                      yearLevelOptions.length > 0 && (
+                        <UnifiedSelect
+                          className="rpt-filter-select"
+                          aria-label="Filter by grade or year level"
+                          value={yearLevelFilter}
+                          onChange={(e) => setYearLevelFilter(e.target.value)}
+                        >
+                          <option value="all">All Levels</option>
+                          {yearLevelOptions.map((lvl) => (
+                            <option key={lvl} value={lvl}>
+                              {lvl}
+                            </option>
+                          ))}
+                        </UnifiedSelect>
+                      )
                     )}
+
+                    <UnifiedSelect
+                      className="rpt-filter-select"
+                      aria-label="Filter by offense tier"
+                      value={tierFilter}
+                      onChange={(e) => setTierFilter(e.target.value as OffenseTierFilter)}
+                    >
+                      <option value="all">All Tiers</option>
+                      <option value="GO">Grave (GO)</option>
+                      <option value="MO">Major (MO)</option>
+                      <option value="LO">Light (LO)</option>
+                    </UnifiedSelect>
 
                     <UnifiedSelect
                       className="rpt-filter-select"
@@ -791,31 +1268,63 @@ export default function StudentViolationsWorkspace({
                       <option value="name">Student A–Z</option>
                       <option value="status">Status</option>
                     </UnifiedSelect>
+
+                    {hasActiveFilters && (
+                      <button
+                        type="button"
+                        className="rpt-btn rpt-btn-ghost rpt-btn-sm"
+                        style={{ height: 34 }}
+                        onClick={resetAllFilters}
+                        title="Clear all active filters"
+                      >
+                        <RotateCcw size={13} aria-hidden="true" />
+                        <span>Reset</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
-                <div className="rpt-table-scroll">
-                  <table className="rpt-table">
+                <ActiveFilterChips chips={activeFilterChips} onClearAll={resetAllFilters} />
+
+                <div ref={tableScrollRef} className="rpt-table-scroll rpt-table-scroll--paged">
+                  <table className={`rpt-table rpt-table--wide${dense ? " is-dense" : ""}`}>
                     <colgroup>
-                      <col style={{ width: "14%" }} />
-                      <col style={{ width: "19%" }} />
-                      <col style={{ width: "15%" }} />
-                      <col style={{ width: "22%" }} />
-                      <col style={{ width: "14%" }} />
-                      <col style={{ width: "16%" }} />
+                      <col style={{ width: "13%" }} />
+                      <col style={{ width: "20%" }} />
+                      <col style={{ width: "13%" }} />
+                      <col style={{ width: "23%" }} />
+                      <col style={{ width: "11%" }} />
+                      <col style={{ width: "11%" }} />
+                      <col style={{ width: "9%" }} />
                     </colgroup>
                     <thead>
                       <tr>
                         <th>{getStudentIdFieldLabel(fixedDepartment || undefined, { short: true })}</th>
-                        <th>Student</th>
+                        <SortableTh
+                          label="Student"
+                          active={sortBy === "name"}
+                          direction="asc"
+                          onClick={() => setSortBy("name")}
+                        />
                         <th>Year / Section</th>
-                        <th>Violation</th>
-                        <th>Incident Date</th>
-                        <th>Status</th>
+                        <th>{viewGrouping === "students" ? "Latest Violation & History" : "Violation"}</th>
+                        <SortableTh
+                          label={viewGrouping === "students" ? "Latest Date" : "Incident Date"}
+                          active={sortBy === "newest"}
+                          direction="desc"
+                          onClick={() => setSortBy("newest")}
+                        />
+                        <SortableTh
+                          label={viewGrouping === "students" ? "Highest Tier" : "Status"}
+                          active={sortBy === "status"}
+                          direction="asc"
+                          onClick={() => setSortBy("status")}
+                        />
+                        <th style={{ textAlign: "right" }}>Action</th>
                       </tr>
                     </thead>
                     <tbody
-                      key={statusFilter}
+                      key={`${statusFilter}-${viewGrouping}`}
                       className={
                         switchDir === "right"
                           ? "rpt-anim-right"
@@ -825,146 +1334,271 @@ export default function StudentViolationsWorkspace({
                       }
                     >
                       {loading ? (
-                        <tr>
-                          <td colSpan={6}>
-                            <div className="rpt-empty-state">Loading violation records...</div>
-                          </td>
-                        </tr>
+                        <TableLoadingRows colSpan={7} rows={6} />
                       ) : filteredRecords.length === 0 ? (
-                        <StudentRecordsEmptyState colSpan={6} hasRecords={records.length > 0} />
-                      ) : (
-                        filteredRecords.map((rec, idx) => (
-                          <tr key={`${rec.violationId}-${idx}`}>
-                            <td className="rpt-cell-mono">{rec.studentNumber || "—"}</td>
-                            <td>
-                              {(() => {
-                                const totalStudentOffenses =
-                                  offenseCountsByKey[getStudentOffenseKey(rec)] || 0;
-                                return (
-                                  <>
-                                    <span className="rpt-cell-primary" title={rec.name}>
-                                      {rec.name}
-                                    </span>
-                                    <span className="rpt-cell-sub">
-                                      {rec.department}
-                                      {rec.sex ? ` • ${rec.sex}` : ""}
-                                    </span>
-                                    {totalStudentOffenses >= 3 && (
-                                      <div className="rpt-repeat-badge-row">
-                                        <span className="rpt-repeat-pill">
-                                          3+ Offenses ({totalStudentOffenses})
-                                        </span>
-                                        {isSuperAdmin && (
-                                          <button
-                                            type="button"
-                                            className="rpt-repeat-action-btn"
-                                            onClick={() => {
-                                              setResolutionTarget({
-                                                student_id: rec.studentId ?? null,
-                                                student_number: rec.studentNumber,
-                                                student_name: rec.name,
-                                              });
-                                              setShowResolutionModal(true);
-                                            }}
-                                          >
-                                            Resolution PDF
-                                          </button>
-                                        )}
-                                      </div>
-                                    )}
-                                  </>
-                                );
-                              })()}
-                            </td>
-                            <td>
-                              <span className="rpt-cell-primary">{rec.yearLevel || "—"}</span>
-                              <span className="rpt-cell-sub">{rec.section ? `Sec. ${rec.section}` : "—"}</span>
-                            </td>
-                            <td title={rec.violation}>
-                              {(() => {
-                                const breakdown = classifyCaseOffenseBreakdown(rec.violation);
-                                const theme = breakdown.primary;
-                                const caseTag = rec.complaintId
-                                  ? formatCaseReference(rec.complaintId, rec.violation)
-                                  : null;
-                                const extraTiers = breakdown.tierCodes.filter((code) => code !== theme.code);
-                                const hoverText = breakdown.isMixed
-                                  ? `${caseTag ? `${caseTag} (${theme.label} governs) • ` : ""}${breakdown.items.map((i) => `${i.label} (${i.theme.shortLabel})`).join(", ")}`
-                                  : `${caseTag ? `${caseTag} • ` : ""}${rec.violation || "—"} (${theme.label})`;
-                                return (
-                                  <div
-                                    style={{
-                                      display: "inline-flex",
-                                      alignItems: "center",
-                                      gap: 6,
-                                      maxWidth: "100%",
-                                      minWidth: 0,
-                                      flexWrap: "wrap",
-                                    }}
-                                  >
-                                    {caseTag && (
-                                      <span
-                                        className={`rpt-case-pill rpt-case-pill--${theme.code.toLowerCase()}`}
-                                        title={hoverText}
-                                        style={{ flexShrink: 0 }}
-                                      >
-                                        <span className="rpt-case-dot" />
-                                        {caseTag}
-                                      </span>
-                                    )}
-                                    {extraTiers.map((code) => {
-                                      const extraTheme = CASE_OFFENSE_THEMES[code];
-                                      return (
-                                        <span
-                                          key={code}
-                                          className={`rpt-case-pill rpt-case-pill--${code.toLowerCase()}`}
-                                          title={`Also includes ${extraTheme.label}`}
-                                          style={{ flexShrink: 0, fontSize: 10, padding: "1px 6px", fontWeight: 700 }}
-                                        >
-                                          <span className="rpt-case-dot" />
-                                          +{extraTheme.shortLabel}
-                                        </span>
-                                      );
-                                    })}
-                                    <span
-                                      className={`rpt-offense-label rpt-offense-label--${theme.code.toLowerCase()}`}
-                                      title={hoverText}
-                                    >
-                                      {!caseTag && <span className="rpt-case-dot" />}
-                                      <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-                                        {rec.violation || "—"}
-                                      </span>
-                                    </span>
-                                  </div>
-                                );
-                              })()}
-                            </td>
-                            <td className="rpt-cell-mono">{formatDateShort(rec.date)}</td>
-                            <td>
-                              <span className={getStatusBadgeClass(rec.status)}>{rec.status}</span>
+                        hasActiveFilters ? (
+                          <tr>
+                            <td colSpan={7}>
+                              <div className="rpt-empty-state">
+                                <CheckCircle2 size={24} color="#047857" strokeWidth={1.75} />
+                                <strong style={{ color: "#334155", fontSize: 14 }}>
+                                  No violations match current filters
+                                </strong>
+                                <span style={{ fontSize: 12.5 }}>
+                                  Try clearing one or more active filters to view remaining violation records.
+                                </span>
+                                <button
+                                  type="button"
+                                  className="rpt-btn rpt-btn-secondary rpt-btn-sm"
+                                  onClick={resetAllFilters}
+                                >
+                                  <RotateCcw size={13} />
+                                  <span>Reset Filters</span>
+                                </button>
+                              </div>
                             </td>
                           </tr>
-                        ))
+                        ) : (
+                          <StudentRecordsEmptyState colSpan={7} hasRecords={records.length > 0} />
+                        )
+                      ) : viewGrouping === "students" ? (
+                        paginatedStudents.map((grp) => {
+                          const lead = grp.leadRecord;
+                          const totalCount = offenseCountsByKey[grp.key] || grp.records.length;
+                          const tierTheme = CASE_OFFENSE_THEMES[grp.highestTier];
+                          const ageLabel = formatAgeShort(grp.latestDate);
+                          return (
+                            <tr
+                              key={grp.key}
+                              className="is-clickable"
+                              onClick={() => setInspectRecord(lead)}
+                            >
+                              <td className="rpt-cell-mono">{lead.studentNumber || "—"}</td>
+                              <td>
+                                <span className="rpt-cell-primary" title={lead.name}>
+                                  {lead.name}
+                                </span>
+                                <span className="rpt-cell-sub" style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap", marginTop: 2 }}>
+                                  {isSuperAdmin ? (
+                                    <>
+                                      <DepartmentPill department={lead.department} />
+                                      {lead.sex && <span>{lead.sex}</span>}
+                                    </>
+                                  ) : (
+                                    `${lead.contactNo || "No contact listed"}${lead.sex ? ` • ${lead.sex}` : ""}`
+                                  )}
+                                </span>
+                                <div className="svms-mobile-meta">
+                                  <span>{lead.yearLevel || "—"} {lead.section ? `· ${lead.section}` : ""}</span>
+                                  <span>{formatDateShort(grp.latestDate)}</span>
+                                </div>
+                              </td>
+                              <td>
+                                <span className="rpt-cell-primary">
+                                  {lead.yearLevel || "—"}
+                                  {lead.strand ? ` · ${lead.strand}` : ""}
+                                </span>
+                                <span className="rpt-cell-sub">{lead.section ? `Sec. ${lead.section}` : "—"}</span>
+                              </td>
+                              <td>
+                                <div className="rpt-cell-primary" title={lead.violation}>
+                                  {lead.violation || "—"}
+                                </div>
+                                <div className="rpt-repeat-badge-row" style={{ marginTop: 4 }}>
+                                  <span
+                                    className="rpt-repeat-pill"
+                                    style={
+                                      totalCount < 3
+                                        ? { background: "#ecfdf5", color: "#065f46", borderColor: "#a7f3d0" }
+                                        : undefined
+                                    }
+                                  >
+                                    {totalCount} Active Violation{totalCount === 1 ? "" : "s"}
+                                  </span>
+                                </div>
+                              </td>
+                              <td>
+                                <div className="rpt-cell-mono">{formatDateShort(grp.latestDate)}</div>
+                                {ageLabel && <span className="rpt-age-pill">{ageLabel}</span>}
+                              </td>
+                              <td>
+                                <span className={`rpt-case-pill rpt-case-pill--${grp.highestTier.toLowerCase()}`}>
+                                  <span className="rpt-case-dot" />
+                                  {tierTheme.shortLabel}
+                                </span>
+                              </td>
+                              <td style={{ textAlign: "right" }} onClick={(e) => e.stopPropagation()}>
+                                <button
+                                  type="button"
+                                  className="rpt-btn rpt-btn-ghost rpt-btn-sm"
+                                  style={{ padding: "4px 8px" }}
+                                  onClick={() => setInspectRecord(lead)}
+                                  title="Inspect student violations"
+                                >
+                                  <Eye size={13} color="#047857" />
+                                  <span>Inspect</span>
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      ) : (
+                        paginatedRecords.map((rec, idx) => {
+                          const ageLabel = formatAgeShort(rec.date);
+                          const totalStudentOffenses =
+                            offenseCountsByKey[getStudentOffenseKey(rec)] || 0;
+                          return (
+                            <tr
+                              key={`${rec.violationId}-${idx}`}
+                              className="is-clickable"
+                              onClick={() => setInspectRecord(rec)}
+                            >
+                              <td className="rpt-cell-mono">{rec.studentNumber || "—"}</td>
+                              <td>
+                                <span className="rpt-cell-primary" title={rec.name}>
+                                  {rec.name}
+                                </span>
+                                <span className="rpt-cell-sub" style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap", marginTop: 2 }}>
+                                  {isSuperAdmin ? (
+                                    <>
+                                      <DepartmentPill department={rec.department} />
+                                      {rec.sex && <span>{rec.sex}</span>}
+                                    </>
+                                  ) : (
+                                    `${rec.contactNo || "No contact listed"}${rec.sex ? ` • ${rec.sex}` : ""}`
+                                  )}
+                                </span>
+                                <div className="svms-mobile-meta">
+                                  <span>{rec.yearLevel || "—"} {rec.section ? `· ${rec.section}` : ""}</span>
+                                  <span>{formatDateShort(rec.date)}</span>
+                                </div>
+                                {totalStudentOffenses >= 3 && (
+                                  <div className="rpt-repeat-badge-row">
+                                    <span className="rpt-repeat-pill">
+                                      3+ Offenses ({totalStudentOffenses})
+                                    </span>
+                                  </div>
+                                )}
+                              </td>
+                              <td>
+                                <span className="rpt-cell-primary">
+                                  {rec.yearLevel || "—"}
+                                  {rec.strand ? ` · ${rec.strand}` : ""}
+                                </span>
+                                <span className="rpt-cell-sub">{rec.section ? `Sec. ${rec.section}` : "—"}</span>
+                              </td>
+                              <td title={rec.violation}>
+                                {(() => {
+                                  const breakdown = classifyCaseOffenseBreakdown(rec.violation);
+                                  const theme = breakdown.primary;
+                                  const caseTag = rec.complaintId
+                                    ? formatCaseReference(rec.complaintId, rec.violation)
+                                    : null;
+                                  const extraTiers = breakdown.tierCodes.filter((code) => code !== theme.code);
+                                  const hoverText = breakdown.isMixed
+                                    ? `${caseTag ? `${caseTag} (${theme.label} governs) • ` : ""}${breakdown.items.map((i) => `${i.label} (${i.theme.shortLabel})`).join(", ")}`
+                                    : `${caseTag ? `${caseTag} • ` : ""}${rec.violation || "—"} (${theme.label})`;
+                                  return (
+                                    <div
+                                      style={{
+                                        display: "inline-flex",
+                                        alignItems: "center",
+                                        gap: 6,
+                                        maxWidth: "100%",
+                                        minWidth: 0,
+                                        flexWrap: "wrap",
+                                      }}
+                                    >
+                                      {caseTag && (
+                                        <span
+                                          className={`rpt-case-pill rpt-case-pill--${theme.code.toLowerCase()}`}
+                                          title={hoverText}
+                                          style={{ flexShrink: 0 }}
+                                        >
+                                          <span className="rpt-case-dot" />
+                                          {caseTag}
+                                        </span>
+                                      )}
+                                      {extraTiers.map((code) => {
+                                        const extraTheme = CASE_OFFENSE_THEMES[code];
+                                        return (
+                                          <span
+                                            key={code}
+                                            className={`rpt-case-pill rpt-case-pill--${code.toLowerCase()}`}
+                                            title={`Also includes ${extraTheme.label}`}
+                                            style={{ flexShrink: 0, fontSize: 10, padding: "1px 6px", fontWeight: 700 }}
+                                          >
+                                            <span className="rpt-case-dot" />
+                                            +{extraTheme.shortLabel}
+                                          </span>
+                                        );
+                                      })}
+                                      <span
+                                        className={`rpt-offense-label rpt-offense-label--${theme.code.toLowerCase()}`}
+                                        title={hoverText}
+                                      >
+                                        {!caseTag && <span className="rpt-case-dot" />}
+                                        <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                                          {rec.violation || "—"}
+                                        </span>
+                                      </span>
+                                    </div>
+                                  );
+                                })()}
+                              </td>
+                              <td>
+                                <div className="rpt-cell-mono">{formatDateShort(rec.date)}</div>
+                                {ageLabel && <span className="rpt-age-pill">{ageLabel}</span>}
+                              </td>
+                              <td>
+                                <span className={getStatusBadgeClass(rec.status)}>{rec.status}</span>
+                              </td>
+                              <td style={{ textAlign: "right" }} onClick={(e) => e.stopPropagation()}>
+                                <button
+                                  type="button"
+                                  className="rpt-btn rpt-btn-ghost rpt-btn-sm"
+                                  style={{ padding: "4px 8px" }}
+                                  onClick={() => setInspectRecord(rec)}
+                                  title="Inspect violation details"
+                                >
+                                  <Eye size={13} color="#047857" />
+                                  <span>Inspect</span>
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })
                       )}
                     </tbody>
                   </table>
                 </div>
+
+                {!loading && totalTableItems > 0 && (
+                  <TablePagination
+                    currentPage={safePage}
+                    totalItems={totalTableItems}
+                    pageSize={pageSize}
+                    itemLabel={viewGrouping === "students" ? "students" : "entries"}
+                    onPageChange={handlePageChange}
+                    onPageSizeChange={handlePageSizeChange}
+                  />
+                )}
               </section>
 
-              {/* Secondary 30% Telemetry Rail */}
-              <aside className="rpt-rail" aria-label="Violations telemetry">
+              {/* Secondary 30% Interactive Summary Rail */}
+              <aside className="rpt-rail" aria-label="Violations summary">
                 <div className="rpt-panel">
                   <div className="rpt-panel-head">
                     <div className="rpt-panel-title-group">
                       <ShieldAlert size={16} strokeWidth={1.75} color="#047857" aria-hidden="true" />
-                      <h2 className="rpt-panel-title">Case Telemetry</h2>
+                      <h2 className="rpt-panel-title">Case Summary</h2>
                     </div>
                   </div>
                   <div className="rpt-stat-list">
                     <div className="rpt-stat-row">
                       <span className="rpt-stat-label">
                         <FileWarning size={14} color="#64748b" aria-hidden="true" />
-                        Active Ledger Entries
+                        Active Violation Records
                       </span>
                       <span className="rpt-stat-val">{records.length}</span>
                     </div>
@@ -986,7 +1620,7 @@ export default function StudentViolationsWorkspace({
                         {statusCounts.review}
                       </span>
                     </div>
-                    <div className="rpt-stat-row" title="Resolved cases are removed from the active violation ledger and archived under Investigations.">
+                    <div className="rpt-stat-row" title="Resolved cases are removed from active violations and moved to Resolved Cases.">
                       <span className="rpt-stat-label">
                         <CheckCircle2 size={14} color="#047857" aria-hidden="true" />
                         Resolved (Archived)
@@ -1000,31 +1634,34 @@ export default function StudentViolationsWorkspace({
                         (c) => c >= 3,
                       ).length;
                       return (
-                        <div className={flaggedRepeatCount > 0 ? "rpt-rail-alert-row" : undefined}>
-                          <div className="rpt-stat-row" style={{ padding: 0 }}>
-                            <span className="rpt-stat-key">Flagged (3+ Offenses)</span>
-                            <span
-                              className="rpt-stat-val"
-                              style={{ color: flaggedRepeatCount > 0 ? "#991b1b" : "#475569" }}
-                            >
+                        <div style={{ padding: "8px 16px 10px" }}>
+                          <button
+                            type="button"
+                            className={`rpt-funnel-btn ${flaggedOnly ? "is-active" : ""}`}
+                            style={
+                              !flaggedOnly && flaggedRepeatCount > 0
+                                ? { background: "#fef2f2", borderColor: "#fecaca", color: "#991b1b" }
+                                : undefined
+                            }
+                            onClick={() => setFlaggedOnly((cur) => !cur)}
+                            title="Click to filter list to students with 3 or more violations"
+                          >
+                            <span>Flagged (3+ Offenses)</span>
+                            <span style={{ fontVariantNumeric: "tabular-nums" }}>
                               {flaggedRepeatCount}
                             </span>
-                          </div>
-                          {isSuperAdmin && (
-                            <button
-                              type="button"
-                              className="rpt-rail-alert-btn"
-                              onClick={() => {
-                                setResolutionTarget(null);
-                                setShowResolutionModal(true);
-                              }}
-                            >
-                              Open 3+ Offense Resolutions
-                            </button>
-                          )}
+                          </button>
                         </div>
                       );
                     })()}
+                  </div>
+                  <div className="rpt-sv-tier-foot" aria-label="Offense tier legend">
+                    {CASE_OFFENSE_ORDER.map((tier) => (
+                      <span key={tier.code} className="rpt-sv-tier-chip">
+                        <span className="rpt-legend-dot" style={{ background: tier.ui.dot }} />
+                        <span>{tier.code} · {tier.shortLabel}</span>
+                      </span>
+                    ))}
                   </div>
                 </div>
 
@@ -1034,15 +1671,36 @@ export default function StudentViolationsWorkspace({
                       <UserPlus size={16} strokeWidth={1.75} color="#047857" aria-hidden="true" />
                       <h2 className="rpt-panel-title">Top Violation Categories</h2>
                     </div>
+                    {categoryFilter !== "all" && (
+                      <button
+                        type="button"
+                        className="rpt-btn rpt-btn-ghost rpt-btn-sm"
+                        onClick={() => setCategoryFilter("all")}
+                      >
+                        Clear
+                      </button>
+                    )}
                   </div>
-                  <div className="rpt-legend-list">
+                  <div className="rpt-legend-list" style={{ gap: 5, padding: "10px 14px 12px" }}>
                     {topCategories.length === 0 ? (
                       <span className="rpt-field-hint">No categorized violations recorded yet.</span>
                     ) : (
-                      topCategories.map(([category, count]) => {
+                      topCategories.slice(0, 4).map(([category, count]) => {
                         const catTheme = classifyCaseOffense(category);
+                        const isCatActive = categoryFilter.toLowerCase() === category.toLowerCase();
                         return (
-                          <div key={category} className="rpt-legend-item">
+                          <button
+                            key={category}
+                            type="button"
+                            className={`rpt-funnel-btn ${isCatActive ? "is-active" : ""}`}
+                            style={{ padding: "7px 10px" }}
+                            onClick={() =>
+                              setCategoryFilter((cur) =>
+                                cur.toLowerCase() === category.toLowerCase() ? "all" : category,
+                              )
+                            }
+                            title={`Click to filter by ${category} (${catTheme.label})`}
+                          >
                             <span
                               style={{
                                 display: "inline-flex",
@@ -1053,7 +1711,6 @@ export default function StudentViolationsWorkspace({
                                 textOverflow: "ellipsis",
                                 whiteSpace: "nowrap",
                               }}
-                              title={`${category} (${catTheme.label})`}
                             >
                               <span className="rpt-legend-dot" style={{ background: catTheme.ui.dot }} />
                               <span
@@ -1070,30 +1727,10 @@ export default function StudentViolationsWorkspace({
                             <span className="rpt-stat-val" style={{ fontSize: 12.5 }}>
                               {count}
                             </span>
-                          </div>
+                          </button>
                         );
                       })
                     )}
-                  </div>
-                </div>
-
-                <div className="rpt-panel">
-                  <div className="rpt-panel-head">
-                    <div className="rpt-panel-title-group">
-                      <ShieldAlert size={16} strokeWidth={1.75} color="#047857" aria-hidden="true" />
-                      <h2 className="rpt-panel-title">Offense Color Key</h2>
-                    </div>
-                  </div>
-                  <div className="rpt-legend-list">
-                    {CASE_OFFENSE_ORDER.map((tier) => (
-                      <div key={tier.code} className="rpt-legend-item">
-                        <span className={`rpt-case-pill rpt-case-pill--${tier.code.toLowerCase()}`}>
-                          <span className="rpt-case-dot" />
-                          CASE-{tier.code}-#
-                        </span>
-                        <span style={{ color: "#475569", fontWeight: 600 }}>{tier.label}</span>
-                      </div>
-                    ))}
                   </div>
                 </div>
               </aside>
@@ -1102,252 +1739,381 @@ export default function StudentViolationsWorkspace({
         </main>
       </div>
 
-      {showEntryForm && (
-        <div
-          className="rpt-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="rpt-sv-modal-title"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setShowEntryForm(false);
-          }}
-        >
-          <div className="rpt-modal rpt-modal--lg">
-            <div className="rpt-modal-head">
-              <h2 id="rpt-sv-modal-title" className="rpt-modal-title">
-                New Student Violation Entry ({config.roleLabel})
-              </h2>
-              <button
-                type="button"
-                className="rpt-btn rpt-btn-ghost rpt-btn-sm"
-                aria-label="Close entry dialog"
-                onClick={() => setShowEntryForm(false)}
+      <UnifiedModal
+        open={showEntryForm}
+        onClose={() => !isSubmitting && setShowEntryForm(false)}
+        size="lg"
+        tone="emerald"
+        busy={isSubmitting}
+        eyebrow="Add Violation Record"
+        title={`New Student Violation Entry (${config.roleLabel})`}
+        subtitle="Record a student violation directly into the department's active records."
+        icon={<ShieldAlert size={18} strokeWidth={2} />}
+        closeLabel="Close entry dialog"
+        footer={
+          <>
+            <button
+              type="button"
+              className="svms-popup-btn svms-popup-btn--secondary"
+              onClick={() => setShowEntryForm(false)}
+              disabled={isSubmitting}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="svms-popup-btn svms-popup-btn--primary"
+              onClick={() => void handleSubmit()}
+              disabled={isSubmitting}
+            >
+              {isSubmitting ? "Saving..." : "Submit Violation Entry"}
+            </button>
+          </>
+        }
+      >
+        {validationError && (
+          <PopupAlertBanner
+            kind="error"
+            compact
+            message={validationError}
+            onDismiss={() => setValidationError("")}
+          />
+        )}
+
+        <div className="svms-popup-grid">
+          <div className="svms-popup-field svms-popup-span-full">
+            <label className="svms-popup-label">
+              Student Name <span className="svms-popup-req">*</span>
+            </label>
+            <StudentNameInput
+              placeholder="Search or enter student full name"
+              maxLength={50}
+              isValidValue={isValidTextInput}
+              value={form.name}
+              students={modalStudentSuggestions}
+              onChange={(value) => {
+                setStudentSearchFilter(value);
+                setForm((prev) => ({
+                  ...prev,
+                  name: value,
+                  studentNumber: value === prev.name ? prev.studentNumber : "",
+                  sex: value === prev.name ? prev.sex : "",
+                  section: value === prev.name ? prev.section : "",
+                  contactNo: value === prev.name ? prev.contactNo : "",
+                }));
+                if (value !== form.name) {
+                  setSelectedStudentId(null);
+                  setSelectedYear("");
+                }
+              }}
+              onSelect={handleStudentSelect}
+            />
+          </div>
+
+          <div className="svms-popup-field">
+            <label className="svms-popup-label">
+              {getStudentIdFieldLabel(activeDepartmentForModal)} <span className="svms-popup-req">*</span>
+            </label>
+            <input
+              className="svms-popup-input"
+              type="text"
+              inputMode={isDepEdDepartment(activeDepartmentForModal) ? "numeric" : "text"}
+              maxLength={getStudentIdMaxLength(activeDepartmentForModal)}
+              placeholder={`Type ${getStudentIdFieldLabel(activeDepartmentForModal, { short: true })} (${getStudentIdPlaceholder(activeDepartmentForModal)})`}
+              value={form.studentNumber}
+              onChange={(e) => handleStudentNumberInput(e.target.value)}
+            />
+          </div>
+
+          <div className="svms-popup-field">
+            <label className="svms-popup-label">
+              Sex <span className="svms-popup-req">*</span>
+            </label>
+            <UnifiedSelect
+              className="rpt-select"
+              value={form.sex}
+              onChange={(e) => setForm((prev) => ({ ...prev, sex: e.target.value }))}
+            >
+              <option value="">Select sex</option>
+              <option value="Male">Male</option>
+              <option value="Female">Female</option>
+            </UnifiedSelect>
+          </div>
+
+          <div className="svms-popup-field">
+            <label className="svms-popup-label">
+              Department <span className="svms-popup-req">*</span>
+            </label>
+            <UnifiedSelect
+              className="rpt-select"
+              value={activeDepartmentForModal}
+              disabled={!isSuperAdmin}
+              onChange={(e) => {
+                setSelectedDepartment(e.target.value);
+                setSelectedYear("");
+                setSelectedStrand("");
+              }}
+            >
+              {isSuperAdmin && <option value="">Select department</option>}
+              {DEPARTMENT_OPTIONS.map((dept) => (
+                <option key={dept} value={dept}>
+                  {dept}
+                </option>
+              ))}
+            </UnifiedSelect>
+          </div>
+
+          <div className="svms-popup-field">
+            <label className="svms-popup-label">
+              Year / Grade Level <span className="svms-popup-req">*</span>
+            </label>
+            <UnifiedSelect
+              className="rpt-select"
+              value={selectedYear}
+              disabled={!activeDepartmentForModal}
+              onChange={(e) => setSelectedYear(e.target.value)}
+            >
+              <option value="">Select level</option>
+              {yearOptions.map((yr) => (
+                <option key={yr} value={yr}>
+                  {yr}
+                </option>
+              ))}
+            </UnifiedSelect>
+          </div>
+
+          {isSeniorHighDepartment(activeDepartmentForModal) && (
+            <div className="svms-popup-field">
+              <label className="svms-popup-label">
+                SHS Strand <span className="svms-popup-req">*</span>
+              </label>
+              <UnifiedSelect
+                className="rpt-select"
+                value={selectedStrand}
+                onChange={(e) => setSelectedStrand(e.target.value)}
               >
-                <X size={16} aria-hidden="true" />
-              </button>
+                <option value="">Select strand (ABM, HE, ICT, STEM)</option>
+                {SHS_STRAND_OPTIONS.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.label}
+                  </option>
+                ))}
+              </UnifiedSelect>
             </div>
+          )}
 
-            <div className="rpt-modal-body">
-              {validationError && (
-                <div
-                  role="alert"
-                  style={{
-                    padding: "10px 12px",
-                    borderRadius: 6,
-                    border: "1px solid #fecaca",
-                    background: "#fef2f2",
-                    color: "#b91c1c",
-                    fontSize: 12.5,
-                    fontWeight: 600,
-                  }}
+          <div className="svms-popup-field">
+            <label className="svms-popup-label">
+              Section <span className="svms-popup-req">*</span>
+            </label>
+            <input
+              className="svms-popup-input"
+              type="text"
+              maxLength={50}
+              placeholder={
+                isSeniorHighDepartment(activeDepartmentForModal)
+                  ? "e.g. STEM-A or ABM-B"
+                  : isDepEdDepartment(activeDepartmentForModal)
+                    ? "e.g. Rizal"
+                    : "e.g. BSIT-3A"
+              }
+              value={form.section}
+              onChange={(e) => {
+                if (isValidTextInput(e.target.value)) {
+                  setForm((prev) => ({ ...prev, section: e.target.value }));
+                }
+              }}
+            />
+          </div>
+
+          <div className="svms-popup-field">
+            <label className="svms-popup-label">Guardian / Student Contact</label>
+            <input
+              className="svms-popup-input"
+              type="text"
+              inputMode="numeric"
+              maxLength={CONTACT_NUMBER_MAX_DIGITS}
+              placeholder="09XXXXXXXXX"
+              value={form.contactNo}
+              onChange={(e) =>
+                setForm((prev) => ({
+                  ...prev,
+                  contactNo: sanitizeContactNumber(e.target.value),
+                }))
+              }
+            />
+          </div>
+
+          <div className="svms-popup-field">
+            <label className="svms-popup-label">
+              Incident Date <span className="svms-popup-req">*</span>
+            </label>
+            <UnifiedDatePicker
+              value={form.date}
+              onChange={(e) => setForm((prev) => ({ ...prev, date: e.target.value }))}
+            />
+          </div>
+
+          <div className="svms-popup-field">
+            <label className="svms-popup-label">
+              Violation Category <span className="svms-popup-req">*</span>
+            </label>
+            <UnifiedSelect
+              className="rpt-select"
+              value={form.violationType}
+              onChange={(e) => setForm((prev) => ({ ...prev, violationType: e.target.value }))}
+            >
+              <option value="">Select violation type</option>
+              {availableViolationTypes.map((vType) => (
+                <option key={vType} value={vType}>
+                  {vType}
+                </option>
+              ))}
+            </UnifiedSelect>
+          </div>
+
+          <div className="svms-popup-field svms-popup-span-full">
+            <label className="svms-popup-label">
+              Specific Offense Details <span className="svms-popup-req">*</span>
+            </label>
+            <input
+              className="svms-popup-input"
+              type="text"
+              maxLength={120}
+              placeholder="Describe the specific violation"
+              value={form.specificViolation}
+              onChange={(e) =>
+                setForm((prev) => ({ ...prev, specificViolation: e.target.value }))
+              }
+            />
+          </div>
+        </div>
+      </UnifiedModal>
+
+      {(() => {
+        if (!inspectRecord) return null;
+        const studentKey = getStudentOffenseKey(inspectRecord);
+        const studentTimeline = records
+          .filter((r) => !isResolvedViolationRecord(r) && getStudentOffenseKey(r) === studentKey)
+          .sort((a, b) => (new Date(b.date).getTime() || 0) - (new Date(a.date).getTime() || 0));
+        const totalActive = studentTimeline.length;
+        return (
+          <UnifiedModal
+            open={Boolean(inspectRecord)}
+            onClose={() => setInspectRecord(null)}
+            size="lg"
+            tone={totalActive >= 3 ? "danger" : "emerald"}
+            eyebrow="Active Violation Timeline"
+            title={`${inspectRecord.name} — Active Violation Timeline`}
+            subtitle={`${inspectRecord.department} · ${inspectRecord.yearLevel || "—"}${inspectRecord.section ? ` (${inspectRecord.section})` : ""}`}
+            icon={<FileText size={18} strokeWidth={2} />}
+            closeLabel="Close inspection dialog"
+            footer={
+              <>
+                {isSuperAdmin && totalActive >= 3 && (
+                  <button
+                    type="button"
+                    className="svms-popup-btn svms-popup-btn--secondary"
+                    onClick={() => {
+                      const target = inspectRecord;
+                      setInspectRecord(null);
+                      setResolutionTarget({
+                        student_id: target.studentId ?? null,
+                        student_number: target.studentNumber,
+                        student_name: target.name,
+                      });
+                      setShowResolutionModal(true);
+                    }}
+                  >
+                    <FileText size={14} aria-hidden="true" />
+                    <span>Issue 3+ Offense Resolution PDF</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="svms-popup-btn svms-popup-btn--primary"
+                  onClick={() => setInspectRecord(null)}
                 >
-                  {validationError}
+                  Done
+                </button>
+              </>
+            }
+          >
+            <div className="rpt-sv-meta-grid">
+              <div className="rpt-sv-meta-card">
+                <div className="rpt-sv-meta-label">
+                  {getStudentIdFieldLabel(inspectRecord.department)}
                 </div>
-              )}
-
-              <div className="rpt-form-grid">
-                <div className="rpt-field rpt-field--full">
-                  <label className="rpt-label">
-                    Student Name <span className="rpt-req">*</span>
-                  </label>
-                  <StudentNameInput
-                    placeholder="Search or enter student full name"
-                    maxLength={50}
-                    isValidValue={isValidTextInput}
-                    value={form.name}
-                    students={modalStudentSuggestions}
-                    onChange={(value) => {
-                      setStudentSearchFilter(value);
-                      setForm((prev) => ({
-                        ...prev,
-                        name: value,
-                        studentNumber: value === prev.name ? prev.studentNumber : "",
-                        sex: value === prev.name ? prev.sex : "",
-                        section: value === prev.name ? prev.section : "",
-                        contactNo: value === prev.name ? prev.contactNo : "",
-                      }));
-                      if (value !== form.name) {
-                        setSelectedStudentId(null);
-                        setSelectedYear("");
-                      }
-                    }}
-                    onSelect={handleStudentSelect}
-                  />
+                <div className="rpt-sv-meta-val" style={{ fontVariantNumeric: "tabular-nums" }}>
+                  {inspectRecord.studentNumber || "—"}
                 </div>
-
-                <div className="rpt-field">
-                  <label className="rpt-label">
-                    {getStudentIdFieldLabel(activeDepartmentForModal)} <span className="rpt-req">*</span>
-                  </label>
-                  <input
-                    className="rpt-input"
-                    type="text"
-                    inputMode={isDepEdDepartment(activeDepartmentForModal) ? "numeric" : "text"}
-                    maxLength={12}
-                    placeholder={`Type ${getStudentIdFieldLabel(activeDepartmentForModal, { short: true })} or ${getStudentIdPlaceholder(activeDepartmentForModal)}`}
-                    value={form.studentNumber}
-                    onChange={(e) => handleStudentNumberInput(e.target.value)}
-                  />
+              </div>
+              <div className="rpt-sv-meta-card">
+                <div className="rpt-sv-meta-label">Department · Level &amp; Section</div>
+                <div className="rpt-sv-meta-val">
+                  {inspectRecord.department} · {inspectRecord.yearLevel || "—"} {inspectRecord.section ? `(${inspectRecord.section})` : ""}
                 </div>
-
-                <div className="rpt-field">
-                  <label className="rpt-label">
-                    Sex <span className="rpt-req">*</span>
-                  </label>
-                  <UnifiedSelect
-                    className="rpt-select"
-                    value={form.sex}
-                    onChange={(e) => setForm((prev) => ({ ...prev, sex: e.target.value }))}
-                  >
-                    <option value="">Select sex</option>
-                    <option value="Male">Male</option>
-                    <option value="Female">Female</option>
-                  </UnifiedSelect>
+              </div>
+              <div className="rpt-sv-meta-card">
+                <div className="rpt-sv-meta-label">Guardian / Contact</div>
+                <div className="rpt-sv-meta-val" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  <Phone size={13} color="#047857" aria-hidden="true" />
+                  <span>{inspectRecord.contactNo || "No contact listed"}</span>
                 </div>
-
-                <div className="rpt-field">
-                  <label className="rpt-label">
-                    Department <span className="rpt-req">*</span>
-                  </label>
-                  <UnifiedSelect
-                    className="rpt-select"
-                    value={activeDepartmentForModal}
-                    disabled={!isSuperAdmin}
-                    onChange={(e) => {
-                      setSelectedDepartment(e.target.value);
-                      setSelectedYear("");
-                    }}
-                  >
-                    {isSuperAdmin && <option value="">Select department</option>}
-                    {DEPARTMENT_OPTIONS.map((dept) => (
-                      <option key={dept} value={dept}>
-                        {dept}
-                      </option>
-                    ))}
-                  </UnifiedSelect>
-                </div>
-
-                <div className="rpt-field">
-                  <label className="rpt-label">
-                    Year / Grade Level <span className="rpt-req">*</span>
-                  </label>
-                  <UnifiedSelect
-                    className="rpt-select"
-                    value={selectedYear}
-                    disabled={!activeDepartmentForModal}
-                    onChange={(e) => setSelectedYear(e.target.value)}
-                  >
-                    <option value="">Select level</option>
-                    {yearOptions.map((yr) => (
-                      <option key={yr} value={yr}>
-                        {yr}
-                      </option>
-                    ))}
-                  </UnifiedSelect>
-                </div>
-
-                <div className="rpt-field">
-                  <label className="rpt-label">
-                    Section <span className="rpt-req">*</span>
-                  </label>
-                  <input
-                    className="rpt-input"
-                    type="text"
-                    maxLength={50}
-                    placeholder="e.g. Rizal / BSIT-3A"
-                    value={form.section}
-                    onChange={(e) => {
-                      if (isValidTextInput(e.target.value)) {
-                        setForm((prev) => ({ ...prev, section: e.target.value }));
-                      }
-                    }}
-                  />
-                </div>
-
-                <div className="rpt-field">
-                  <label className="rpt-label">Guardian / Student Contact</label>
-                  <input
-                    className="rpt-input"
-                    type="text"
-                    maxLength={15}
-                    placeholder="09XXXXXXXXX"
-                    value={form.contactNo}
-                    onChange={(e) =>
-                      setForm((prev) => ({
-                        ...prev,
-                        contactNo: e.target.value.replace(/[^\d+\- ]/g, "").slice(0, 15),
-                      }))
-                    }
-                  />
-                </div>
-
-                <div className="rpt-field">
-                  <label className="rpt-label">
-                    Incident Date <span className="rpt-req">*</span>
-                  </label>
-                  <UnifiedDatePicker
-                    value={form.date}
-                    onChange={(e) => setForm((prev) => ({ ...prev, date: e.target.value }))}
-                  />
-                </div>
-
-                <div className="rpt-field">
-                  <label className="rpt-label">
-                    Violation Category <span className="rpt-req">*</span>
-                  </label>
-                  <UnifiedSelect
-                    className="rpt-select"
-                    value={form.violationType}
-                    onChange={(e) => setForm((prev) => ({ ...prev, violationType: e.target.value }))}
-                  >
-                    <option value="">Select violation type</option>
-                    {availableViolationTypes.map((vType) => (
-                      <option key={vType} value={vType}>
-                        {vType}
-                      </option>
-                    ))}
-                  </UnifiedSelect>
-                </div>
-
-                <div className="rpt-field rpt-field--full">
-                  <label className="rpt-label">
-                    Specific Offense Details <span className="rpt-req">*</span>
-                  </label>
-                  <input
-                    className="rpt-input"
-                    type="text"
-                    maxLength={120}
-                    placeholder="Describe the specific violation"
-                    value={form.specificViolation}
-                    onChange={(e) =>
-                      setForm((prev) => ({ ...prev, specificViolation: e.target.value }))
-                    }
-                  />
+              </div>
+              <div className="rpt-sv-meta-card">
+                <div className="rpt-sv-meta-label">Active Violation Count</div>
+                <div className="rpt-sv-meta-val" style={{ color: totalActive >= 3 ? "#b91c1c" : "#065f46" }}>
+                  {totalActive} Active Case{totalActive === 1 ? "" : "s"} {totalActive >= 3 ? "(Flagged 3+)" : ""}
                 </div>
               </div>
             </div>
 
-            <div className="rpt-modal-foot">
-              <button
-                type="button"
-                className="rpt-btn rpt-btn-secondary"
-                onClick={() => setShowEntryForm(false)}
-                disabled={isSubmitting}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="rpt-btn rpt-btn-primary"
-                onClick={() => void handleSubmit()}
-                disabled={isSubmitting}
-              >
-                {isSubmitting ? "Saving..." : "Submit Violation Entry"}
-              </button>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {studentTimeline.map((item, idx) => {
+                const theme = classifyCaseOffense(item.violation);
+                const isSelected = String(item.violationId) === String(inspectRecord.violationId);
+                const caseRef = item.complaintId
+                  ? formatCaseReference(item.complaintId, item.violation)
+                  : null;
+                return (
+                  <div
+                    key={`${item.violationId}-${idx}`}
+                    className={`rpt-sv-history-item${isSelected ? " is-selected" : ""}`}
+                  >
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 4 }}>
+                        {caseRef && (
+                          <span className={`rpt-case-pill rpt-case-pill--${theme.code.toLowerCase()}`}>
+                            <span className="rpt-case-dot" />
+                            {caseRef}
+                          </span>
+                        )}
+                        <span style={{ fontWeight: 700, fontSize: 13, color: theme.ui.text }}>
+                          {item.violation || "—"}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 12, color: "#64748b", fontVariantNumeric: "tabular-nums" }}>
+                        Filed {formatDateShort(item.date)} ({formatAgeShort(item.date) || "recorded"}) · Status: <strong>{item.status}</strong>
+                      </div>
+                    </div>
+                    {item.complaintId && (
+                      <button
+                        type="button"
+                        className="svms-popup-btn svms-popup-btn--secondary svms-popup-btn--sm"
+                        onClick={() => openLinkedInvestigation(item.complaintId)}
+                      >
+                        <span>View Case Report</span>
+                        <ArrowRight size={13} color="#047857" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
             </div>
-          </div>
-        </div>
-      )}
+          </UnifiedModal>
+        );
+      })()}
 
       <StudentDatabaseImportModal
         isOpen={showImportModal}
@@ -1381,7 +2147,7 @@ export default function StudentViolationsWorkspace({
       {toast && (
         <FloatingPopupToast
           kind={toast.type}
-          title={toast.type === "success" ? "Violation Ledger Updated" : "Entry Blocked"}
+          title={toast.type === "success" ? "Violation Records Updated" : "Entry Blocked"}
           message={toast.message}
           onDismiss={() => setToast(null)}
         />

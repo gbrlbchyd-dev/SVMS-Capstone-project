@@ -7,7 +7,7 @@ export type ReportRole =
   | "senior-high"
   | "college";
 
-export type ReportSectionKey = "sv" | "complain" | "investigation";
+export type ReportSectionKey = "sv" | "complain" | "investigation" | "resolved" | "good-moral";
 
 export interface ReportRoleConfig {
   role: ReportRole;
@@ -19,6 +19,8 @@ export interface ReportRoleConfig {
     complain: string;
     investigation: string;
     investigationReport: string;
+    resolved: string;
+    goodMoral: string;
   };
 }
 
@@ -32,6 +34,8 @@ export const REPORT_ROLE_CONFIG: Record<ReportRole, ReportRoleConfig> = {
       complain: "/complain",
       investigation: "/investigation",
       investigationReport: "/investigation-report",
+      resolved: "/resolved-cases",
+      goodMoral: "/good-moral",
     },
   },
   elementary: {
@@ -44,6 +48,8 @@ export const REPORT_ROLE_CONFIG: Record<ReportRole, ReportRoleConfig> = {
       complain: "/complain_elem",
       investigation: "/investigation_elem",
       investigationReport: "/reportinvestigation_elem",
+      resolved: "/resolved_elem",
+      goodMoral: "/good_moral_elem",
     },
   },
   "junior-high": {
@@ -56,6 +62,8 @@ export const REPORT_ROLE_CONFIG: Record<ReportRole, ReportRoleConfig> = {
       complain: "/jh_complain",
       investigation: "/jh_investigation",
       investigationReport: "/jh_investigation-report",
+      resolved: "/jh_resolved",
+      goodMoral: "/jh_good_moral",
     },
   },
   "senior-high": {
@@ -68,6 +76,8 @@ export const REPORT_ROLE_CONFIG: Record<ReportRole, ReportRoleConfig> = {
       complain: "/sh_complain",
       investigation: "/sh_investigation",
       investigationReport: "/sh_investigationReport",
+      resolved: "/sh_resolved",
+      goodMoral: "/sh_good_moral",
     },
   },
   college: {
@@ -80,11 +90,19 @@ export const REPORT_ROLE_CONFIG: Record<ReportRole, ReportRoleConfig> = {
       complain: "/c_complain",
       investigation: "/c_investigation",
       investigationReport: "/c_investigationReport",
+      resolved: "/c_resolved",
+      goodMoral: "/c_good_moral",
     },
   },
 };
 
-export const REPORT_SUBMODULE_ORDER: ReportSectionKey[] = ["sv", "complain", "investigation"];
+export const REPORT_SUBMODULE_ORDER: ReportSectionKey[] = [
+  "sv",
+  "complain",
+  "investigation",
+  "resolved",
+  "good-moral",
+];
 
 export interface ReportSubmoduleSwitchState {
   thumbStyle: CSSProperties;

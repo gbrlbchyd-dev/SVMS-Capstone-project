@@ -7,6 +7,7 @@ import {
   drawOffenseColorLegendBar,
   getExportActorDisplayName,
 } from "./pdfBranding";
+import { formatYearSectionWithStrand } from "./shsStrands";
 
 export interface ResolutionOffenseEntry {
   offense_number: number;
@@ -27,6 +28,7 @@ export interface DisciplinaryResolutionRecord {
   student_number?: string | null;
   student_name: string;
   department?: string | null;
+  strand?: string | null;
   year_level?: string | null;
   section?: string | null;
   offense_count: number;
@@ -49,6 +51,7 @@ export interface RepeatOffenderStudent {
   student_number: string;
   student_name: string;
   department: string;
+  strand?: string;
   year_level: string;
   section: string;
   offense_count: number;
@@ -206,6 +209,7 @@ function collectImportantBoldTerms(resolution: DisciplinaryResolutionRecord): st
   addIfMeaningful(resolution.student_number);
   addIfMeaningful(resolution.department);
   addIfMeaningful(resolution.year_level);
+  addIfMeaningful(resolution.strand);
   addIfMeaningful(resolution.section, 2);
   addIfMeaningful(resolution.disciplinary_action);
   addIfMeaningful(resolution.issued_by_name);
@@ -666,9 +670,12 @@ export async function downloadDisciplinaryResolutionPdf(
   );
 
   const doc = await createOfficialPdfDocument({
+    layoutMode: "formal",
     eyebrow: "OFFICE OF STUDENT AFFAIRS • OFFICIAL BOARD RESOLUTION",
     title: resolution.resolution_title || "Formal Disciplinary Resolution (3+ Offenses)",
+    department: resolution.department || undefined,
     statusBadge: resolution.resolution_number,
+    offenseTheme: highestTheme,
     metadata: [
       { label: "Resolution No.", value: resolution.resolution_number },
       { label: "Effective Date", value: formatDisplayDate(resolution.effective_date) },
@@ -677,7 +684,7 @@ export async function downloadDisciplinaryResolutionPdf(
       { label: "Department", value: resolution.department || "College" },
       {
         label: "Year & Section",
-        value: `${resolution.year_level || "N/A"} - ${resolution.section || "N/A"}`,
+        value: formatYearSectionWithStrand(resolution.year_level, resolution.strand, resolution.section, resolution.department),
       },
       {
         label: "Recorded Offenses",
@@ -686,20 +693,6 @@ export async function downloadDisciplinaryResolutionPdf(
       {
         label: "Issued By",
         value: resolution.issued_by_name || getExportActorDisplayName("Super Admin"),
-      },
-    ],
-    kpis: [
-      {
-        label: "Total Offenses",
-        value: `${resolution.offense_count} Recorded`,
-      },
-      {
-        label: "Highest Offense Tier",
-        value: highestTheme ? `${highestTheme.code} • ${highestTheme.label}` : "Escalated Review",
-      },
-      {
-        label: "Case Disposition",
-        value: resolution.violations_marked_resolved ? "Marked Resolved" : "Active Monitoring",
       },
     ],
     footerTitle: `SVMS Official Disciplinary Resolution • ${resolution.resolution_number}`,
@@ -793,12 +786,12 @@ export async function downloadDisciplinaryResolutionPdf(
 
   pdf.setFillColor(...OFFICIAL_PDF_COLORS.tintSurface);
   pdf.setDrawColor(...OFFICIAL_PDF_COLORS.border);
-  pdf.setLineWidth(0.35);
-  pdf.roundedRect(margin, curY, contentWidth, bannerHeight, 2, 2, "FD");
+  pdf.setLineWidth(0.28);
+  pdf.rect(margin, curY, contentWidth, bannerHeight, "FD");
 
-  // Left emerald accent bar inside banner
+  // Crisp left accent bar inside banner
   pdf.setFillColor(...OFFICIAL_PDF_COLORS.forest);
-  pdf.rect(margin, curY, 2.6, bannerHeight, "F");
+  pdf.rect(margin, curY, 1.4, bannerHeight, "F");
 
   pdf.setFont("helvetica", "bold");
   pdf.setFontSize(7.6);
@@ -842,11 +835,8 @@ export async function downloadDisciplinaryResolutionPdf(
   const letterTextWidth = contentWidth - 11;
   const summaryBlocks = prepareRichPdfBlocks(pdf, summarySpecs, letterTextWidth);
 
-  const subjectText = `RE: Formal Disciplinary Resolution — ${resolution.student_name} (${
-    resolution.student_number || "N/A"
-  }) | ${resolution.department || "College"} • ${resolution.year_level || "N/A"} - ${
-    resolution.section || "N/A"
-  }`;
+  const subjectText = `RE: Formal Disciplinary Resolution — ${resolution.student_name} (${resolution.student_number || "N/A"
+    }) | ${resolution.department || "College"} • ${formatYearSectionWithStrand(resolution.year_level, resolution.strand, resolution.section, resolution.department)}`;
   pdf.setFont("helvetica", "bold");
   pdf.setFontSize(8.8);
   const subjectLines = pdf.splitTextToSize(subjectText, letterTextWidth) as string[];
@@ -855,16 +845,16 @@ export async function downloadDisciplinaryResolutionPdf(
   const drawLetterCardChrome = (boxStartY: number, boxEndY: number) => {
     const h = Math.max(10, boxEndY - boxStartY);
     pdf.setDrawColor(...OFFICIAL_PDF_COLORS.border);
-    pdf.setLineWidth(0.32);
-    pdf.roundedRect(margin, boxStartY, contentWidth, h, 2, 2, "S");
+    pdf.setLineWidth(0.28);
+    pdf.rect(margin, boxStartY, contentWidth, h, "S");
   };
 
   curY = ensureSpace(curY, subjectBlockHeight + 16);
   let letterCardTopY = curY;
 
-  // Subtle tinted header strip inside Formal Letter Card for the "RE:" subject line
-  pdf.setFillColor(248, 251, 249);
-  pdf.roundedRect(margin, letterCardTopY, contentWidth, subjectBlockHeight, 2, 2, "F");
+  // Crisp neutral header strip inside Formal Letter Box for the "RE:" subject line
+  pdf.setFillColor(...OFFICIAL_PDF_COLORS.tintSurface);
+  pdf.rect(margin, letterCardTopY, contentWidth, subjectBlockHeight, "F");
   pdf.setFont("helvetica", "bold");
   pdf.setFontSize(8.8);
   pdf.setTextColor(...OFFICIAL_PDF_COLORS.forestDeep);
@@ -927,8 +917,8 @@ export async function downloadDisciplinaryResolutionPdf(
 
     pdf.setFillColor(...OFFICIAL_PDF_COLORS.white);
     pdf.setDrawColor(...OFFICIAL_PDF_COLORS.border);
-    pdf.setLineWidth(0.35);
-    pdf.roundedRect(margin, curY, contentWidth, termsBoxHeight, 2, 2, "FD");
+    pdf.setLineWidth(0.28);
+    pdf.rect(margin, curY, contentWidth, termsBoxHeight, "FD");
 
     pdf.setTextColor(...OFFICIAL_PDF_COLORS.ink);
     let termY = curY + 6.2;
@@ -966,8 +956,8 @@ export async function downloadDisciplinaryResolutionPdf(
     const boxX = margin + i * (sigBoxWidth + colGap);
     pdf.setFillColor(...OFFICIAL_PDF_COLORS.white);
     pdf.setDrawColor(...OFFICIAL_PDF_COLORS.border);
-    pdf.setLineWidth(0.3);
-    pdf.roundedRect(boxX, curY, sigBoxWidth, sigBoxHeight, 1.5, 1.5, "FD");
+    pdf.setLineWidth(0.25);
+    pdf.rect(boxX, curY, sigBoxWidth, sigBoxHeight, "FD");
 
     pdf.setDrawColor(...OFFICIAL_PDF_COLORS.slate);
     pdf.setLineWidth(0.35);

@@ -1,12 +1,14 @@
 import autoTable from "jspdf-autotable";
 import { createOfficialPdfDocument, downloadPdf, getExportActorDisplayName } from "./pdfBranding";
 import { getStudentIdFieldLabel } from "./studentNumber";
+import { formatYearSectionWithStrand } from "./shsStrands";
 
 export interface DepartmentReportStudent {
   student_number: string;
   full_name: string;
   gender?: string;
   year_level?: string;
+  strand?: string;
   section?: string;
   department?: string;
   created_at?: string;
@@ -32,8 +34,10 @@ export async function downloadDepartmentPdf(
   const totalViolationEntries = students.reduce((sum, s) => sum + (s.violations_count ?? 0), 0);
 
   const doc = await createOfficialPdfDocument({
+    layoutMode: "analytics",
     eyebrow: "Department Student Roster",
     title: `${department} Department Student Report`,
+    department,
     statusBadge: `${students.length} Students`,
     metadata: [
       { label: "Department", value: department },
@@ -61,7 +65,7 @@ export async function downloadDepartmentPdf(
         student.student_number || "—",
         student.full_name,
         student.gender ?? "N/A",
-        `${student.year_level ?? "N/A"} / ${student.section ?? "N/A"}`,
+        formatYearSectionWithStrand(student.year_level, student.strand, student.section, student.department ?? department),
         student.department ?? department,
         formatShortDate(student.created_at),
         String(student.violations_count ?? 0),

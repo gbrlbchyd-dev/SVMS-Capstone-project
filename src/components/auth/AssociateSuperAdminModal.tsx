@@ -1,20 +1,32 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
+  ArrowLeft,
   ArrowRight,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   KeyRound,
-  LockKeyhole,
+  Mail,
+  QrCode,
   ScanLine,
   ShieldCheck,
   Smartphone,
   UserRound,
-  X,
 } from "lucide-react";
 import QRCode from "qrcode";
 import { handleFormalNameInput } from "../../lib/nameFormat";
+import { recordServerTimeOffset, useTotpCountdown } from "../../lib/totpTimer";
+import {
+  DEFAULT_RECOVERY_KEY_LENGTH,
+  RECOVERY_KEY_LENGTH_OPTIONS,
+  formatRecoveryKeyPreview,
+} from "../../lib/recoveryKeyOptions";
+import { PopupAlertBanner, UnifiedModal } from "../PopupSystem";
+import UnifiedSelect from "../UnifiedSelect";
 
 type SetupResponse = {
   secret: string;
@@ -43,23 +55,88 @@ const EMPTY_FORM: AccountForm = {
 };
 
 async function getErrorMessage(response: Response) {
-  const data = await response.json().catch(() => ({})) as { error?: string };
+  const data = (await response.json().catch(() => ({}))) as { error?: string };
   return data.error || "The request could not be completed.";
+}
+
+function getPasswordAssessment(password: string) {
+  const hasMinLen = password.length >= 8;
+  const hasMixedCase = /[a-z]/.test(password) && /[A-Z]/.test(password);
+  const hasDigit = /\d/.test(password);
+  const hasSymbol = /[^A-Za-z0-9]/.test(password);
+  const score = [hasMinLen, hasMixedCase, hasDigit, hasSymbol].filter(Boolean).length;
+  const label = !password
+    ? "Minimum 8 characters"
+    : !hasMinLen
+      ? "Too short (min. 8 characters)"
+      : score >= 4
+        ? "Strong"
+        : score === 3
+          ? "Good"
+          : score === 2
+            ? "Fair"
+            : "Weak";
+  const tone = !password
+    ? "idle"
+    : !hasMinLen || score <= 1
+      ? "weak"
+      : score === 2
+        ? "fair"
+        : score === 3
+          ? "good"
+          : "strong";
+
+  return { hasMinLen, hasMixedCase, hasDigit, hasSymbol, score, label, tone };
+}
+
+function getInitials(name: string) {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "SA";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] || ""}${parts[parts.length - 1][0] || ""}`.toUpperCase();
 }
 
 export default function AssociateSuperAdminModal({ onClose, onCreated }: Props) {
   const [form, setForm] = useState<AccountForm>(EMPTY_FORM);
   const [setup, setSetup] = useState<SetupResponse | null>(null);
+  const [setupIdentityKey, setSetupIdentityKey] = useState("");
   const [qrCode, setQrCode] = useState("");
   const [verificationCode, setVerificationCode] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copiedSecret, setCopiedSecret] = useState(false);
+  const [copiedKeys, setCopiedKeys] = useState(false);
+  const [keysSaved, setKeysSaved] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [currentStage, setCurrentStage] = useState<1 | 2 | 3 | 4>(1);
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
+  const [recoveryKeyLength, setRecoveryKeyLength] = useState<number>(DEFAULT_RECOVERY_KEY_LENGTH);
 
   useEffect(() => {
-    if (!setup) return;
+    let cancelled = false;
+    fetch("/api/auth/recovery/settings", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((policy: { superAdminKeyLength?: number; recoveryKeyLength?: number } | null) => {
+        if (cancelled || !policy) return;
+        const len = Number(policy.superAdminKeyLength ?? policy.recoveryKeyLength);
+        if (Number.isInteger(len) && len >= 8 && len <= 32) {
+          setRecoveryKeyLength(len);
+        }
+      })
+      .catch(() => {
+        // Keep default 20-char recovery key length
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!setup) {
+      setQrCode("");
+      return;
+    }
 
     let cancelled = false;
     QRCode.toDataURL(setup.otpauthUrl, { width: 220, margin: 2 })
@@ -68,7 +145,9 @@ export default function AssociateSuperAdminModal({ onClose, onCreated }: Props) 
       })
       .catch((qrError: unknown) => {
         console.error("Failed to generate authenticator QR code", qrError);
-        if (!cancelled) setError("Could not generate the authenticator QR code. You can still use the setup key.");
+        if (!cancelled) {
+          setError("Could not generate the authenticator QR code. You can still use the setup key.");
+        }
       });
 
     return () => {
@@ -76,20 +155,50 @@ export default function AssociateSuperAdminModal({ onClose, onCreated }: Props) 
     };
   }, [setup]);
 
+  const trimmedUsername = form.username.trim();
+  const trimmedEmail = form.email.trim().toLowerCase();
+  const currentIdentityKey = `${trimmedUsername.toLowerCase()}|${trimmedEmail}`;
+  const totpSecondsLeft = useTotpCountdown(currentStage === 3);
+  const passwordInfo = useMemo(() => getPasswordAssessment(form.password), [form.password]);
+  const passwordsMatch = Boolean(form.confirmPassword) && form.password === form.confirmPassword;
+  const passwordsMismatch = Boolean(form.confirmPassword) && form.password !== form.confirmPassword;
+  const formattedSecret = useMemo(
+    () => (setup?.secret ? setup.secret.replace(/(.{4})/g, "$1 ").trim() : ""),
+    [setup?.secret],
+  );
+
   const updateForm = (field: keyof AccountForm, value: string) => {
     setForm((current) => ({ ...current, [field]: value }));
+    if (error) setError("");
   };
 
-  const startEnrollment = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const startEnrollment = async () => {
     setError("");
 
+    const fullName = form.fullName.trim();
+    if (fullName.length < 2) {
+      setError("Enter the associate's full name.");
+      return;
+    }
+    if (trimmedUsername.length < 3 || /\s/.test(trimmedUsername)) {
+      setError("Username must be at least 3 characters and cannot contain spaces.");
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setError("Enter a valid institutional email address.");
+      return;
+    }
     if (form.password.length < 8) {
-      setError("Use a password with at least 8 characters.");
+      setError("Use an initial password with at least 8 characters.");
       return;
     }
     if (form.password !== form.confirmPassword) {
       setError("The account passwords do not match.");
+      return;
+    }
+
+    if (setup && setupIdentityKey === currentIdentityKey) {
+      setCurrentStage(2);
       return;
     }
 
@@ -99,12 +208,16 @@ export default function AssociateSuperAdminModal({ onClose, onCreated }: Props) 
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          username: form.username.trim(),
-          email: form.email.trim(),
+          username: trimmedUsername,
+          email: trimmedEmail,
         }),
       });
       if (!response.ok) throw new Error(await getErrorMessage(response));
-      setSetup(await response.json() as SetupResponse);
+      const payload = (await response.json()) as SetupResponse & { serverTimeMs?: number };
+      if (payload.serverTimeMs) recordServerTimeOffset(payload.serverTimeMs);
+      setSetup(payload);
+      setSetupIdentityKey(currentIdentityKey);
+      setVerificationCode("");
       setCurrentStage(2);
     } catch (setupError) {
       setError(setupError instanceof Error ? setupError.message : "Could not start authenticator setup.");
@@ -113,8 +226,7 @@ export default function AssociateSuperAdminModal({ onClose, onCreated }: Props) 
     }
   };
 
-  const createAccount = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const createAccount = async () => {
     setError("");
     if (!setup || verificationCode.length !== 6) {
       setError("Enter the current 6-digit code from the authenticator app.");
@@ -128,17 +240,23 @@ export default function AssociateSuperAdminModal({ onClose, onCreated }: Props) 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           fullName: form.fullName.trim(),
-          username: form.username.trim(),
-          email: form.email.trim(),
+          username: trimmedUsername,
+          email: trimmedEmail,
           password: form.password,
           totpSecret: setup.secret,
           verificationCode,
+          recoveryKeyLength,
         }),
       });
       if (!response.ok) throw new Error(await getErrorMessage(response));
-      const data = await response.json() as { recoveryCodes?: string[] };
-      if (!data.recoveryCodes?.length) throw new Error("The account was created, but recovery keys were not returned. Contact an administrator before closing this window.");
+      const data = (await response.json()) as { recoveryCodes?: string[] };
+      if (!data.recoveryCodes?.length) {
+        throw new Error(
+          "The account was created, but recovery keys were not returned. Contact an administrator before closing this window.",
+        );
+      }
       setRecoveryCodes(data.recoveryCodes);
+      setKeysSaved(false);
       setCurrentStage(4);
     } catch (creationError) {
       setError(creationError instanceof Error ? creationError.message : "Could not create the associate Super Admin.");
@@ -147,24 +265,38 @@ export default function AssociateSuperAdminModal({ onClose, onCreated }: Props) 
     }
   };
 
+  const handleFormSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (currentStage === 1) {
+      void startEnrollment();
+    } else if (currentStage === 3) {
+      void createAccount();
+    }
+  };
+
   const copySecret = async () => {
     try {
       await navigator.clipboard.writeText(setup?.secret || "");
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      setCopiedSecret(true);
+      window.setTimeout(() => setCopiedSecret(false), 1800);
     } catch (clipboardError) {
       console.error("Could not copy authenticator setup key", clipboardError);
       setError("Could not copy the setup key. Select and copy it manually.");
     }
   };
 
-  const copyAllRecoveryCodes = () => {
+  const copyAllRecoveryCodes = async () => {
     if (!recoveryCodes || recoveryCodes.length === 0) return;
-    const header = `MFMC SVMS - Associate Super Admin Emergency Recovery Keys\nName: ${form.fullName}\nUsername: ${form.username}\nRole: Associate Super Admin\nGenerated: ${new Date().toLocaleDateString()}\n\n`;
-    const body = recoveryCodes.map((c, i) => `${i + 1}. ${c}`).join("\n");
-    navigator.clipboard.writeText(header + body);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    const header = `MFMC SVMS - Associate Super Admin Emergency Recovery Keys\nName: ${form.fullName}\nUsername: ${trimmedUsername}\nEmail: ${trimmedEmail}\nRole: Associate Super Admin\nGenerated: ${new Date().toLocaleDateString()}\n\n`;
+    const body = recoveryCodes.map((codeItem, i) => `${i + 1}. ${codeItem}`).join("\n");
+    try {
+      await navigator.clipboard.writeText(header + body);
+      setCopiedKeys(true);
+      setKeysSaved(true);
+      window.setTimeout(() => setCopiedKeys(false), 2000);
+    } catch {
+      setError("Could not copy keys to clipboard. Try downloading the .txt file instead.");
+    }
   };
 
   const downloadRecoveryCodes = () => {
@@ -174,7 +306,8 @@ export default function AssociateSuperAdminModal({ onClose, onCreated }: Props) 
       "MARCELINO FULE MEMORIAL COLLEGE - SVMS RECOVERY KEYS",
       "============================================================",
       `Name: ${form.fullName}`,
-      `Username: ${form.username}`,
+      `Username: ${trimmedUsername}`,
+      `Email: ${trimmedEmail}`,
       "Role: Associate Super Admin",
       `Generated on: ${new Date().toLocaleString()}`,
       "",
@@ -192,209 +325,589 @@ export default function AssociateSuperAdminModal({ onClose, onCreated }: Props) 
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `mfmc-svms-associate-keys-${form.username.replace(/[^a-zA-Z0-9_-]/g, "_")}.txt`;
+    link.download = `mfmc-svms-associate-keys-${trimmedUsername.replace(/[^a-zA-Z0-9_-]/g, "_")}.txt`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+    setKeysSaved(true);
   };
 
-  return (
-    <div className="associate-overlay" onMouseDown={(event) => {
-      if (event.target === event.currentTarget && !busy && currentStage !== 4) onClose();
-    }}>
-      <section className="associate-modal" role="dialog" aria-modal="true" aria-labelledby="associate-title">
-        <header className="associate-modal-header">
-          <div className="associate-modal-mark"><ShieldCheck size={21} /></div>
-          <div>
-            <span className="associate-kicker">Privileged account setup</span>
-            <h2 id="associate-title">Add an associate Super Admin</h2>
-          </div>
-          <button type="button" className="associate-close" onClick={onClose} disabled={busy || currentStage === 4} aria-label="Close">
-            <X size={19} />
-          </button>
-        </header>
+  const stepBadgeLabel =
+    currentStage === 4 ? "Complete · Keys Issued" : `Step ${currentStage} of 3`;
 
-        <div className="associate-modal-body">
-          <p className="associate-intro">
-            Create a separate full-access account for an authorized Super Admin. The account is activated only after its authenticator code is verified.
-          </p>
-          <nav className="associate-progress" aria-label="Associate Super Admin setup progress">
-            <div className="associate-progress-heading">
-              <span>Setup progress</span>
-              <strong>Step {currentStage} of 3</strong>
+  const subtitleByStage =
+    currentStage === 1
+      ? "Enter identity details and initial credentials for the new associate Super Admin."
+      : currentStage === 2
+        ? "Pair an authenticator app using the QR code or manual setup key."
+        : currentStage === 3
+          ? "Verify a live 6-digit authenticator code before activating the account."
+          : "Store these five single-use recovery keys securely before closing.";
+
+  const stepperNode = (
+    <nav className="assoc-wiz-stepper" aria-label="Associate Super Admin setup progress">
+      <ol className="assoc-wiz-steps">
+        {[
+          { step: 1 as const, label: "Account details", Icon: UserRound },
+          { step: 2 as const, label: "Connect app", Icon: ScanLine },
+          { step: 3 as const, label: "Verify & create", Icon: ShieldCheck },
+        ].map(({ step, label, Icon }) => {
+          const isDone = currentStage > step || currentStage === 4;
+          const isCurrent = currentStage === step;
+          return (
+            <li
+              key={step}
+              className={`assoc-wiz-step${isDone ? " is-done" : isCurrent ? " is-current" : ""}`}
+              aria-current={isCurrent ? "step" : undefined}
+            >
+              <span className="assoc-wiz-step-dot" aria-hidden="true">
+                {isDone ? <Check size={13} strokeWidth={2.6} /> : <Icon size={13} />}
+              </span>
+              <span className="assoc-wiz-step-label">{label}</span>
+            </li>
+          );
+        })}
+      </ol>
+      <span className={`assoc-wiz-counter${currentStage === 4 ? " is-complete" : ""}`}>
+        {stepBadgeLabel}
+      </span>
+    </nav>
+  );
+
+  const footerNode = (() => {
+    if (currentStage === 1) {
+      return (
+        <>
+          <span className="svms-popup-hint" style={{ margin: 0 }}>
+            Account activates only after 2FA pairing & verification.
+          </span>
+          <div className="svms-popup-actions">
+            <button
+              type="button"
+              className="svms-popup-btn svms-popup-btn--secondary"
+              onClick={onClose}
+              disabled={busy}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="svms-popup-btn svms-popup-btn--primary"
+              disabled={busy}
+            >
+              {busy ? "Checking availability..." : (
+                <>
+                  Continue to 2FA Setup
+                  <ArrowRight size={15} />
+                </>
+              )}
+            </button>
+          </div>
+        </>
+      );
+    }
+
+    if (currentStage === 2) {
+      return (
+        <>
+          <button
+            type="button"
+            className="svms-popup-btn svms-popup-btn--secondary"
+            onClick={() => {
+              setCurrentStage(1);
+              setError("");
+            }}
+            disabled={busy}
+          >
+            <ArrowLeft size={15} />
+            Back to Details
+          </button>
+          <div className="svms-popup-actions">
+            <button
+              type="button"
+              className="svms-popup-btn svms-popup-btn--secondary"
+              onClick={onClose}
+              disabled={busy}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="svms-popup-btn svms-popup-btn--primary"
+              onClick={() => {
+                setCurrentStage(3);
+                setError("");
+              }}
+            >
+              Continue to Verification
+              <ArrowRight size={15} />
+            </button>
+          </div>
+        </>
+      );
+    }
+
+    if (currentStage === 3) {
+      return (
+        <>
+          <button
+            type="button"
+            className="svms-popup-btn svms-popup-btn--secondary"
+            onClick={() => {
+              setCurrentStage(2);
+              setError("");
+            }}
+            disabled={busy}
+          >
+            <ArrowLeft size={15} />
+            Back to QR Code
+          </button>
+          <div className="svms-popup-actions">
+            <button
+              type="button"
+              className="svms-popup-btn svms-popup-btn--secondary"
+              onClick={onClose}
+              disabled={busy}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="svms-popup-btn svms-popup-btn--primary"
+              disabled={busy || verificationCode.length !== 6}
+            >
+              {busy ? "Creating Account..." : (
+                <>
+                  Verify & Create Super Admin
+                  <CheckCircle2 size={15} />
+                </>
+              )}
+            </button>
+          </div>
+        </>
+      );
+    }
+
+    return (
+      <>
+        <label className="assoc-keys-confirm">
+          <input
+            type="checkbox"
+            checked={keysSaved}
+            onChange={(event) => setKeysSaved(event.target.checked)}
+          />
+          <span>I have copied or downloaded these 5 recovery keys</span>
+        </label>
+        <button
+          type="button"
+          className="svms-popup-btn svms-popup-btn--primary"
+          disabled={!keysSaved}
+          onClick={onCreated}
+        >
+          <Check size={15} />
+          Finish & Close
+        </button>
+      </>
+    );
+  })();
+
+  return (
+    <UnifiedModal
+      open
+      onClose={onClose}
+      dismissible={currentStage !== 4}
+      closeOnBackdrop={!busy && currentStage !== 4}
+      closeOnEscape={!busy && currentStage !== 4}
+      hideCloseButton={currentStage === 4}
+      busy={busy}
+      size="lg"
+      tone="emerald"
+      eyebrow="Super Admin Account Setup"
+      title="Add Associate Super Admin"
+      subtitle={subtitleByStage}
+      icon={<ShieldCheck size={19} />}
+      subHeader={stepperNode}
+      onSubmit={currentStage === 1 || currentStage === 3 ? handleFormSubmit : undefined}
+      footer={footerNode}
+      footerAlign="between"
+      zIndex={9500}
+    >
+      {currentStage === 1 && (
+        <>
+          <div className="svms-popup-section">
+            <div className="svms-popup-section-head">
+              <h3 className="svms-popup-section-title">
+                <UserRound size={14} />
+                Administrator Identity & Credentials
+              </h3>
+              <span className="assoc-role-tag">Role: Associate Super Admin</span>
             </div>
-            <ol>
-              {[
-                { step: 1, title: "Account details", hint: "Set up credentials", Icon: UserRound },
-                { step: 2, title: "Connect app", hint: "Scan the QR code", Icon: ScanLine },
-                { step: 3, title: "Verify & create", hint: "Confirm 2FA", Icon: ShieldCheck },
-              ].map(({ step, title, hint, Icon }) => (
-                <li
-                  key={step}
-                  className={step < currentStage ? "associate-progress-done" : step === currentStage ? "associate-progress-current" : ""}
-                  aria-current={step === currentStage ? "step" : undefined}
-                >
-                  <span className="associate-progress-icon">
-                    {step < currentStage ? <Check size={16} /> : <Icon size={16} />}
-                  </span>
-                  <span className="associate-progress-copy">
-                    <strong>{title}</strong>
-                    <small>{hint}</small>
-                  </span>
-                  {step < 3 && <span className="associate-progress-connector" aria-hidden="true" />}
-                </li>
-              ))}
-            </ol>
-            <p className="associate-stage-guidance" aria-live="polite">
-              {currentStage === 1 && "First, enter the associate's account details."}
-              {currentStage === 2 && "Next, connect the associate's authenticator app using the QR code or setup key."}
-              {currentStage === 3 && "Finally, enter a current authenticator code to verify setup and create the account."}
-            </p>
-          </nav>
-          {currentStage === 1 ? (
-            <form onSubmit={startEnrollment}>
-              <div className="associate-form-grid">
-                <label>Full name
-                  <input required autoComplete="name" value={form.fullName} onChange={(event) => handleFormalNameInput(event.target, (val) => updateForm("fullName", val))} />
-                </label>
-                <label>Username
-                  <input required autoComplete="username" value={form.username} onChange={(event) => updateForm("username", event.target.value)} />
-                </label>
-                <label>Email
-                  <input required type="email" autoComplete="email" value={form.email} onChange={(event) => updateForm("email", event.target.value)} />
-                </label>
-                <label>Initial password
-                  <input required type="password" minLength={8} autoComplete="new-password" value={form.password} onChange={(event) => updateForm("password", event.target.value)} />
-                  <small>At least 8 characters.</small>
-                </label>
-                <label>Confirm password
-                  <input required type="password" minLength={8} autoComplete="new-password" value={form.confirmPassword} onChange={(event) => updateForm("confirmPassword", event.target.value)} />
-                </label>
-              </div>
-              {error && <div className="associate-error" role="alert">{error}</div>}
-              <div className="associate-actions">
-                <button type="button" className="associate-secondary" onClick={onClose} disabled={busy}>Cancel</button>
-                <button type="submit" className="associate-primary" disabled={busy}>
-                  {busy ? "Preparing..." : <>Continue to authenticator setup <ArrowRight size={16} /></>}
-                </button>
-              </div>
-            </form>
-          ) : currentStage === 2 && setup ? (
-            <div>
-              <section className="associate-qr-panel associate-qr-stage">
-                <div className="associate-qr-stage-copy">
-                  <span className="associate-panel-label"><Smartphone size={15} /> Connect authenticator</span>
-                  <h3>Scan this account&apos;s QR code</h3>
-                  <p>On the associate&apos;s phone, open Google Authenticator, tap <strong>+</strong>, and scan this QR code. The code is unique to this account.</p>
-                  <div className="associate-secret-box">
-                    <span>Can&apos;t scan? Enter this key manually</span>
-                    <code>{setup.secret}</code>
-                    <button type="button" onClick={copySecret} className="associate-copy">
-                      <Copy size={14} /> {copied ? "Copied" : "Copy key"}
+            <div className="svms-popup-section-body">
+              <div className="svms-popup-grid">
+                <div className="svms-popup-field svms-popup-span-full">
+                  <label className="svms-popup-label" htmlFor="assoc-fullname">
+                    Full Name <span className="svms-popup-req">*</span>
+                  </label>
+                  <input
+                    id="assoc-fullname"
+                    className="svms-popup-input"
+                    required
+                    autoFocus
+                    autoComplete="name"
+                    placeholder="e.g., Dr. Elena Santos"
+                    value={form.fullName}
+                    onChange={(event) =>
+                      handleFormalNameInput(event.target, (val) => updateForm("fullName", val))
+                    }
+                  />
+                </div>
+
+                <div className="svms-popup-field">
+                  <label className="svms-popup-label" htmlFor="assoc-username">
+                    Username <span className="svms-popup-req">*</span>
+                  </label>
+                  <input
+                    id="assoc-username"
+                    className="svms-popup-input"
+                    required
+                    autoComplete="username"
+                    placeholder="e.g., esantos.admin"
+                    value={form.username}
+                    onChange={(event) => updateForm("username", event.target.value)}
+                  />
+                  {trimmedUsername && /\s/.test(trimmedUsername) ? (
+                    <span className="svms-popup-error">Username cannot contain spaces.</span>
+                  ) : (
+                    <span className="svms-popup-hint">Minimum 3 characters, no spaces.</span>
+                  )}
+                </div>
+
+                <div className="svms-popup-field">
+                  <label className="svms-popup-label" htmlFor="assoc-email">
+                    School Email <span className="svms-popup-req">*</span>
+                  </label>
+                  <input
+                    id="assoc-email"
+                    className="svms-popup-input"
+                    required
+                    type="email"
+                    autoComplete="email"
+                    placeholder="name@mfmc.edu.ph"
+                    value={form.email}
+                    onChange={(event) => updateForm("email", event.target.value)}
+                  />
+                  <span className="svms-popup-hint">Used for account notifications & recovery records.</span>
+                </div>
+
+                <div className="svms-popup-field">
+                  <label className="svms-popup-label" htmlFor="assoc-password">
+                    Initial Password <span className="svms-popup-req">*</span>
+                  </label>
+                  <div className="assoc-pw-wrap">
+                    <input
+                      id="assoc-password"
+                      className="svms-popup-input assoc-pw-input"
+                      required
+                      type={showPassword ? "text" : "password"}
+                      minLength={8}
+                      autoComplete="new-password"
+                      placeholder="At least 8 characters"
+                      value={form.password}
+                      onChange={(event) => updateForm("password", event.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="assoc-pw-toggle"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? "Hide password" : "Show password"}
+                    >
+                      {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
                     </button>
                   </div>
+                  <div className="assoc-strength-row" aria-live="polite">
+                    <div className={`assoc-strength-bars is-${passwordInfo.tone}`}>
+                      {[1, 2, 3, 4].map((idx) => (
+                        <span
+                          key={idx}
+                          className={
+                            passwordInfo.hasMinLen && passwordInfo.score >= idx
+                              ? "is-lit"
+                              : form.password && idx === 1
+                                ? "is-lit"
+                                : ""
+                          }
+                        />
+                      ))}
+                    </div>
+                    <span className={`assoc-strength-label is-${passwordInfo.tone}`}>
+                      {passwordInfo.label}
+                    </span>
+                  </div>
                 </div>
-                <div className="associate-qr-frame">
-                  {qrCode ? <img src={qrCode} alt="Authenticator setup QR code" /> : <span>Preparing QR code...</span>}
+
+                <div className="svms-popup-field">
+                  <label className="svms-popup-label" htmlFor="assoc-confirm-password">
+                    Confirm Password <span className="svms-popup-req">*</span>
+                  </label>
+                  <div className="assoc-pw-wrap">
+                    <input
+                      id="assoc-confirm-password"
+                      className="svms-popup-input assoc-pw-input"
+                      required
+                      type={showConfirmPassword ? "text" : "password"}
+                      minLength={8}
+                      autoComplete="new-password"
+                      placeholder="Re-enter initial password"
+                      value={form.confirmPassword}
+                      onChange={(event) => updateForm("confirmPassword", event.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="assoc-pw-toggle"
+                      onClick={() => setShowConfirmPassword((prev) => !prev)}
+                      aria-label={showConfirmPassword ? "Hide confirm password" : "Show confirm password"}
+                    >
+                      {showConfirmPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                    </button>
+                  </div>
+                  {passwordsMatch && (
+                    <span className="assoc-match-hint is-match">
+                      <Check size={12} /> Passwords match
+                    </span>
+                  )}
+                  {passwordsMismatch && (
+                    <span className="assoc-match-hint is-mismatch">
+                      Passwords do not match
+                    </span>
+                  )}
+                  {!form.confirmPassword && (
+                    <span className="svms-popup-hint">Re-type password to confirm accuracy.</span>
+                  )}
                 </div>
-              </section>
-              {error && <div className="associate-error" role="alert">{error}</div>}
-              <div className="associate-actions">
-                <button type="button" className="associate-secondary" onClick={() => { setSetup(null); setCurrentStage(1); setVerificationCode(""); setError(""); }} disabled={busy}>Back to account details</button>
-                <button type="button" className="associate-primary" onClick={() => { setCurrentStage(3); setError(""); }}>
-                  Continue to verification <ArrowRight size={16} />
+
+                <div className="svms-popup-field assoc-field-span">
+                  <label className="svms-popup-label" htmlFor="assoc-recovery-length">
+                    Recovery Key Length
+                  </label>
+                  <UnifiedSelect
+                    id="assoc-recovery-length"
+                    value={String(recoveryKeyLength)}
+                    onChange={(event) => setRecoveryKeyLength(Number(event.target.value))}
+                  >
+                    {RECOVERY_KEY_LENGTH_OPTIONS.map((opt) => (
+                      <option key={opt.length} value={opt.length}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </UnifiedSelect>
+                  <span className="svms-popup-hint">
+                    Format preview: <code>{formatRecoveryKeyPreview(recoveryKeyLength)}</code>
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {error && <PopupAlertBanner kind="error" compact message={error} />}
+        </>
+      )}
+
+      {currentStage === 2 && setup && (
+        <>
+          <div className="assoc-qr-grid">
+            <div className="assoc-qr-instructions">
+              <div className="assoc-qr-eyebrow">
+                <Smartphone size={14} />
+                Link Authenticator App
+              </div>
+              <h3>Scan QR code on the associate&apos;s device</h3>
+              <ol className="assoc-qr-steps">
+                <li>
+                  Open <strong>Google Authenticator</strong>, <strong>Microsoft Authenticator</strong>, or{" "}
+                  <strong>Duo</strong> on the associate&apos;s phone.
+                </li>
+                <li>
+                  Tap <strong>+ Add account</strong> and choose <strong>Scan QR code</strong>.
+                </li>
+                <li>
+                  Confirm an entry labeled <code>{trimmedUsername}</code> begins generating 6-digit codes.
+                </li>
+              </ol>
+
+              <div className="assoc-secret-card">
+                <div className="assoc-secret-head">
+                  <span>Manual Setup Key (if camera is unavailable)</span>
+                  <button type="button" onClick={copySecret} className="assoc-copy-btn">
+                    {copiedSecret ? <Check size={13} /> : <Copy size={13} />}
+                    {copiedSecret ? "Copied" : "Copy key"}
+                  </button>
+                </div>
+                <code>{formattedSecret || setup.secret}</code>
+              </div>
+            </div>
+
+            <div className="assoc-qr-frame-card">
+              <div className="assoc-qr-box">
+                {qrCode ? (
+                  <img src={qrCode} alt="Authenticator setup QR code" />
+                ) : (
+                  <div className="assoc-qr-loading">
+                    <QrCode size={28} />
+                    <span>Generating QR...</span>
+                  </div>
+                )}
+              </div>
+              <span className="assoc-qr-caption">@{trimmedUsername}</span>
+            </div>
+          </div>
+
+          {error && <PopupAlertBanner kind="error" compact message={error} />}
+        </>
+      )}
+
+      {currentStage === 3 && setup && (
+        <>
+          <div className="assoc-verify-grid">
+            <div className="assoc-verify-card">
+              <div className="assoc-qr-eyebrow">
+                <ShieldCheck size={14} />
+                Two-Factor Confirmation
+              </div>
+              <h3>Enter live 6-digit code</h3>
+              <p>
+                Enter the current 6-digit code displayed on the paired authenticator app. Codes refresh
+                every 30 seconds.
+              </p>
+
+              <div className="svms-popup-field">
+                <div className="assoc-otp-label-row">
+                  <label className="svms-popup-label" htmlFor="associate-otp">
+                    Authenticator Code <span className="svms-popup-req">*</span>
+                  </label>
+                  <span className={`auth-totp-timer${totpSecondsLeft <= 5 ? " is-expiring" : ""}`}>
+                    <Clock size={12} />
+                    <span>Refreshes in {totpSecondsLeft}s</span>
+                  </span>
+                </div>
+                <input
+                  id="associate-otp"
+                  className="assoc-otp-input"
+                  required
+                  autoFocus
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  pattern="[0-9]{6}"
+                  placeholder="000000"
+                  value={verificationCode}
+                  onChange={(event) => {
+                    setVerificationCode(event.target.value.replace(/\D/g, "").slice(0, 6));
+                    if (error) setError("");
+                  }}
+                />
+              </div>
+
+              <PopupAlertBanner
+                kind="info"
+                compact
+                message="The account is created only after a valid authenticator code is verified."
+              />
+            </div>
+
+            <aside className="assoc-summary-card">
+              <div className="assoc-summary-avatar">{getInitials(form.fullName)}</div>
+              <span className="assoc-summary-status">
+                <CheckCircle2 size={13} /> Authenticator Connected
+              </span>
+              <strong>{form.fullName}</strong>
+              <span className="assoc-summary-handle">@{trimmedUsername}</span>
+              <span className="assoc-summary-email">
+                <Mail size={12} /> {trimmedEmail}
+              </span>
+              <div className="assoc-summary-links">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCurrentStage(2);
+                    setError("");
+                  }}
+                >
+                  View QR / key
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCurrentStage(1);
+                    setError("");
+                  }}
+                >
+                  Edit details
+                </button>
+              </div>
+            </aside>
+          </div>
+
+          {error && <PopupAlertBanner kind="error" compact message={error} />}
+        </>
+      )}
+
+      {currentStage === 4 && (
+        <>
+          <PopupAlertBanner
+            kind="success"
+            title="Associate Super Admin Activated"
+            message={`${form.fullName} (@${trimmedUsername}) is enrolled with 2FA. Save these ${recoveryCodes.length} single-use recovery keys (${recoveryKeyLength} chars each) now — each replaces itself after use and they will not be shown again.`}
+          />
+
+          <div className="svms-popup-section">
+            <div className="svms-popup-section-head">
+              <h3 className="svms-popup-section-title">
+                <KeyRound size={14} />
+                Backup Recovery Keys (Single-Use)
+              </h3>
+              <div className="svms-popup-actions">
+                <button
+                  type="button"
+                  className="svms-popup-btn svms-popup-btn--secondary svms-popup-btn--sm"
+                  onClick={() => void copyAllRecoveryCodes()}
+                >
+                  {copiedKeys ? <Check size={13} /> : <Copy size={13} />}
+                  {copiedKeys ? "Copied all" : "Copy all"}
+                </button>
+                <button
+                  type="button"
+                  className="svms-popup-btn svms-popup-btn--secondary svms-popup-btn--sm"
+                  onClick={downloadRecoveryCodes}
+                >
+                  <Download size={13} />
+                  Download .txt
                 </button>
               </div>
             </div>
-          ) : currentStage === 4 ? (
-            <section className="associate-verify-panel">
-              <span className="associate-panel-label"><KeyRound size={15} /> Emergency Security Keys</span>
-              <h3>Save these five recovery keys</h3>
-              <p>Each key works once. After use, only that key is replaced; the other four remain valid. These keys will not be shown again.</p>
-              
-              <div className="auth-recovery-grid">
+            <div className="svms-popup-section-body">
+              <div className="assoc-recovery-vault">
                 {recoveryCodes.map((codeItem, idx) => (
-                  <div className="auth-recovery-pill" key={codeItem}>
-                    <span style={{ color: "#94a3b8", marginRight: 8, fontSize: "0.75rem" }}>#{idx + 1}</span>
-                    {codeItem}
+                  <div className="assoc-recovery-item" key={codeItem}>
+                    <span className="assoc-recovery-idx">#{idx + 1}</span>
+                    <code>{codeItem}</code>
                   </div>
                 ))}
               </div>
+            </div>
+          </div>
 
-              <div className="auth-key-actions" style={{ justifyContent: "flex-start", marginBottom: 16 }}>
-                <button
-                  type="button"
-                  className={`auth-btn-ghost${copied ? " success" : ""}`}
-                  onClick={copyAllRecoveryCodes}
-                >
-                  {copied ? <Check size={14} /> : <Copy size={14} />}
-                  <span>{copied ? "Copied all keys!" : "Copy all keys"}</span>
-                </button>
-                <button
-                  type="button"
-                  className="auth-btn-ghost"
-                  onClick={downloadRecoveryCodes}
-                >
-                  <Download size={14} />
-                  <span>Download keys (.txt)</span>
-                </button>
-              </div>
-
-              <div className="auth-alert-box warning">
-                <div>
-                  <strong>Important:</strong> These recovery keys are generated only once and cannot be retrieved after closing this dialog.
-                </div>
-              </div>
-
-              {error && <div className="associate-error" role="alert">{error}</div>}
-              <div className="associate-actions">
-                <button type="button" className="associate-primary" onClick={onCreated}>I saved the recovery keys — finish</button>
-              </div>
-            </section>
-          ) : setup ? (
-            <form onSubmit={createAccount}>
-              <div className="associate-verify-layout">
-                <section className="associate-verify-panel">
-                  <span className="associate-panel-label"><ShieldCheck size={15} /> Verify authenticator</span>
-                  <h3>Enter the 6-digit code</h3>
-                  <p>Use the current code from the authenticator app you just connected. Codes refresh every 30 seconds.</p>
-                  <label htmlFor="associate-otp">Authenticator code</label>
-                  <input
-                    id="associate-otp"
-                    className="associate-code-input"
-                    required
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    maxLength={6}
-                    pattern="[0-9]{6}"
-                    placeholder="000000"
-                    value={verificationCode}
-                    onChange={(event) => setVerificationCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
-                  />
-                  <div className="associate-trust"><LockKeyhole size={16} /> The account is created only after a valid code is confirmed.</div>
-                </section>
-                <aside className="associate-verify-summary">
-                  <span className="associate-summary-icon"><CheckCircle2 size={19} /></span>
-                  <strong>Authenticator connected</strong>
-                  <span>{form.fullName}</span>
-                  <small>{form.email}</small>
-                  <button type="button" onClick={() => setCurrentStage(2)}>View QR / setup key</button>
-                </aside>
-              </div>
-              {error && <div className="associate-error" role="alert">{error}</div>}
-              <div className="associate-actions">
-                <button type="button" className="associate-secondary" onClick={() => { setCurrentStage(2); setError(""); }} disabled={busy}>Back to QR code</button>
-                <button type="submit" className="associate-primary" disabled={busy || verificationCode.length !== 6}>
-                  {busy ? "Creating account..." : <>Verify & create Super Admin <ArrowRight size={16} /></>}
-                </button>
-              </div>
-            </form>
-          ) : (
-            <div className="associate-error" role="alert">Authenticator setup is unavailable. Go back and restart account setup.</div>
+          {!keysSaved && (
+            <PopupAlertBanner
+              kind="warning"
+              compact
+              message="Copy or download these keys (or confirm the checkbox below) before closing this dialog."
+            />
           )}
-        </div>
-      </section>
-    </div>
+
+          {error && <PopupAlertBanner kind="error" compact message={error} />}
+        </>
+      )}
+    </UnifiedModal>
   );
 }

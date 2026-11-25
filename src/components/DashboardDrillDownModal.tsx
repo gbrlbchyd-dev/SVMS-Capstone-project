@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  AlertTriangle,
   ArrowRight,
   CheckCircle2,
   ChevronRight,
@@ -22,12 +21,16 @@ import {
   classifyCaseOffense,
   formatCaseReference,
 } from "../lib/caseSeverity";
-import { FloatingPopupToast } from "./PopupSystem";
+import { FloatingPopupToast, PopupAlertBanner } from "./PopupSystem";
+import TablePagination from "./TablePagination";
 import {
   StudentResolutionModal,
   type ResolutionModalTarget,
 } from "./StudentResolutionModal";
 import { logActivity } from "../lib/logActivity";
+import { getExportActorDisplayName } from "../lib/pdfBranding";
+import { exportOfficialCsv, exportOfficialExcel } from "../lib/officialTabularExport";
+import { formatYearSectionWithStrand } from "../lib/shsStrands";
 
 export interface DrillDownTarget {
   scope:
@@ -35,6 +38,7 @@ export interface DrillDownTarget {
   | "total_violations"
   | "gender"
   | "grade"
+  | "strand"
   | "severity"
   | "offense_tier"
   | "offense_category"
@@ -55,6 +59,7 @@ export interface DrillDownRecord {
   full_name?: string;
   gender?: string;
   department?: string;
+  strand?: string;
   year_level?: string;
   section?: string;
   contact_no?: string;
@@ -84,37 +89,40 @@ const DRILL_MODAL_CSS = `
   align-items: center;
   justify-content: center;
   padding: 16px;
-  background: rgba(15, 23, 42, 0.6);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
-  animation: drill-fade-in 0.18s ease-out;
+  background: var(--svms-popup-backdrop, rgba(15, 23, 42, 0.48));
+  animation: drill-fade-in var(--svms-dur-fast, 130ms) var(--svms-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .drill-modal {
   position: relative;
   width: min(100%, 1180px);
   max-height: 90vh;
-  background: linear-gradient(165deg, rgba(255, 255, 255, 0.99) 0%, rgba(246, 252, 248, 0.97) 100%);
-  border-radius: 18px;
-  border: 1px solid rgba(167, 215, 186, 0.8);
-  border-top: 4px solid #14532d;
-  box-shadow: 0 28px 64px -12px rgba(7, 34, 20, 0.36), 0 4px 12px rgba(15, 23, 42, 0.06);
+  background: var(--svms-popup-surface, #ffffff);
+  border-radius: 12px;
+  border: 1px solid #cbd5e1;
+  border-top: 3px solid var(--svms-popup-accent, #14532d);
+  box-shadow: 0 20px 44px -12px rgba(15, 23, 42, 0.24);
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  animation: drill-slide-up 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  animation: drill-slide-up var(--svms-dur-modal, 180ms) var(--svms-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  box-sizing: border-box;
+}
+.drill-modal,
+.drill-modal * {
+  box-sizing: border-box;
 }
 @keyframes drill-fade-in {
   from { opacity: 0; }
   to { opacity: 1; }
 }
 @keyframes drill-slide-up {
-  from { opacity: 0; transform: scale(0.96) translateY(14px); }
-  to { opacity: 1; transform: scale(1) translateY(0); }
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 .drill-header {
-  padding: 20px 24px;
-  background: linear-gradient(180deg, rgba(240, 250, 244, 0.94) 0%, rgba(255, 255, 255, 0.98) 100%);
-  border-bottom: 1px solid rgba(187, 224, 202, 0.78);
+  padding: 16px 24px;
+  background: #ffffff;
+  border-bottom: 1px solid #e2e8f0;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -124,7 +132,8 @@ const DRILL_MODAL_CSS = `
 .drill-header-left {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
+  min-width: 0;
 }
 .drill-eyebrow {
   display: inline-flex;
@@ -132,45 +141,54 @@ const DRILL_MODAL_CSS = `
   gap: 6px;
   font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
-  color: #047857;
-  background: #ecfdf5;
-  border: 1px solid #a7f3d0;
-  padding: 3px 10px;
-  border-radius: 999px;
+  color: #14532d;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  padding: 2px 8px;
+  border-radius: 6px;
   width: fit-content;
 }
 .drill-title {
   margin: 0;
-  font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
-  font-size: 1.25rem;
+  font-family: var(--font-heading, 'Plus Jakarta Sans', 'Inter', sans-serif);
+  font-size: 1.2rem;
   font-weight: 700;
-  color: #0f172a;
+  color: #072214;
   letter-spacing: -0.02em;
 }
 .drill-subtitle {
   margin: 0;
   font-size: 13px;
-  color: #64748b;
+  color: #475569;
   font-weight: 500;
 }
 .drill-close-btn {
-  background: #f1f5f9;
-  border: 1px solid #e2e8f0;
-  border-radius: 10px;
-  width: 36px;
-  height: 36px;
-  display: grid;
-  place-items: center;
-  color: #64748b;
+  background: #ffffff;
+  border: 1px solid #d5e3da;
+  border-radius: var(--svms-popup-radius-sm, 10px);
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #475569;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.13s ease;
   flex-shrink: 0;
 }
 .drill-close-btn:hover {
-  background: #e2e8f0;
-  color: #0f172a;
+  background: #f0fdf4;
+  border-color: #86efac;
+  color: #14532d;
+}
+.drill-close-btn:active {
+  transform: scale(0.95);
+}
+.drill-close-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--svms-primary-focus-ring, rgba(16, 185, 129, 0.24));
 }
 .drill-toolbar {
   padding: 12px 24px;
@@ -185,9 +203,10 @@ const DRILL_MODAL_CSS = `
 }
 .drill-search-box {
   position: relative;
-  flex: 1;
-  min-width: 240px;
-  max-width: 380px;
+  flex: 0 1 320px;
+  width: 320px;
+  min-width: 220px;
+  max-width: 340px;
 }
 .drill-search-icon {
   position: absolute;
@@ -198,8 +217,11 @@ const DRILL_MODAL_CSS = `
   pointer-events: none;
 }
 .drill-search-input {
+  box-sizing: border-box;
   width: 100%;
-  padding: 8px 12px 8px 36px;
+  height: 36px;
+  padding: 0 12px 0 36px;
+  line-height: 34px;
   border: 1px solid #cbd5e1;
   border-radius: 8px;
   font-size: 13px;
@@ -271,23 +293,18 @@ const DRILL_MODAL_CSS = `
   cursor: not-allowed;
 }
 .drill-action-btn.primary {
-  background: var(--svms-btn-green-bg, linear-gradient(180deg, hsl(158, 55%, 26%) 0%, hsl(158, 64%, 20%) 100%));
-  border-color: var(--svms-btn-green-border, hsl(158, 64%, 20%));
+  background: #12472d;
+  border-color: #12472d;
   color: #ffffff;
-  box-shadow: var(--svms-btn-green-shadow, 0 2px 4px rgba(15, 23, 42, 0.08));
-  transition: var(--svms-btn-green-transition, transform 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease, background 180ms ease);
+  transition: background-color 140ms ease, border-color 140ms ease;
 }
 .drill-action-btn.primary:hover:not(:disabled) {
-  background: var(--svms-btn-green-bg-hover, linear-gradient(180deg, hsl(158, 56%, 29%) 0%, hsl(158, 70%, 15%) 100%));
-  border-color: var(--svms-btn-green-border-hover, hsl(158, 70%, 15%));
+  background: #0f3d26;
+  border-color: #0f3d26;
   color: #ffffff;
-  transform: translateY(-1.5px);
-  box-shadow: var(--svms-btn-green-shadow-hover, 0 8px 18px -4px rgba(18, 84, 56, 0.34));
 }
 .drill-action-btn.primary:active:not(:disabled) {
-  background: var(--svms-btn-green-bg-active, linear-gradient(180deg, hsl(158, 64%, 20%) 0%, hsl(158, 74%, 13%) 100%));
-  transform: translateY(0) scale(0.985);
-  box-shadow: var(--svms-btn-green-shadow-active, 0 2px 5px rgba(18, 84, 56, 0.24));
+  background: #0b2f1d;
 }
 .drill-metrics-strip {
   padding: 10px 24px;
@@ -347,21 +364,22 @@ const DRILL_MODAL_CSS = `
   top: 0;
   z-index: 20;
   background: #f8fafc;
-  color: #334155;
+  color: #475569;
   font-weight: 700;
   font-size: 11px;
   text-transform: uppercase;
-  letter-spacing: 0.055em;
-  padding: 11px 14px;
+  letter-spacing: 0.05em;
+  padding: 12px 16px;
   border-bottom: 1px solid #cbd5e1;
-  box-shadow: inset 0 -1px 0 #cbd5e1, 0 2px 6px rgba(15, 23, 42, 0.05);
+  box-shadow: inset 0 -1px 0 #cbd5e1;
   white-space: nowrap;
   text-align: left;
 }
 .drill-table td {
-  padding: 11px 14px;
-  border-bottom: 1px solid #eef2f6;
-  color: #334155;
+  padding: 13px 16px;
+  border-bottom: 1px solid #f1f5f9;
+  color: #1e293b;
+  line-height: 1.42;
   vertical-align: middle;
   text-align: left;
   background: #ffffff;
@@ -514,6 +532,9 @@ export default function DashboardDrillDownModal({
 }) {
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "investigation" | "resolved">("all");
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const tableWrapRef = useRef<HTMLDivElement>(null);
   const [isMaximized, setIsMaximized] = useState(false);
   const [isClosingModal, setIsClosingModal] = useState(false);
   const modalCloseTimerRef = useRef<number | null>(null);
@@ -644,12 +665,21 @@ export default function DashboardDrillDownModal({
   }, [target.scope, target.value, target.department, target.title]);
 
   useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !showResolutionModalRef.current) handleRequestClose();
     };
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", handleKeyDown);
+    };
   }, []);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [target.scope, target.value, target.department, target.title, searchTerm, statusFilter, highRiskOnly, pageSize]);
 
   const activeRecords =
     !isVictimView && !isWitnessView && !isComplaintView
@@ -675,6 +705,7 @@ export default function DashboardDrillDownModal({
         r.student_number,
         r.full_name,
         r.department,
+        r.strand,
         r.year_level,
         r.section,
         r.violation_type,
@@ -696,9 +727,29 @@ export default function DashboardDrillDownModal({
     return true;
   });
 
-  const exportCsv = () => {
-    if (!filteredRecords.length) return;
+  const totalPages = Math.max(1, Math.ceil(filteredRecords.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+  const pageOffset = (safePage - 1) * pageSize;
+  const paginatedRecords = filteredRecords.slice(pageOffset, pageOffset + pageSize);
 
+  const handlePageChange = (nextPage: number) => {
+    setCurrentPage(Math.min(Math.max(1, nextPage), totalPages));
+    setExpandedId(null);
+    setRenderedDetailId(null);
+    setDetailOpenPhase(false);
+    tableWrapRef.current?.scrollTo({ top: 0 });
+  };
+
+  const handlePageSizeChange = (nextSize: number) => {
+    setPageSize(nextSize);
+    setCurrentPage(1);
+    setExpandedId(null);
+    setRenderedDetailId(null);
+    setDetailOpenPhase(false);
+    tableWrapRef.current?.scrollTo({ top: 0 });
+  };
+
+  const buildDrillDownTabularPayload = (ext: "csv" | "xlsx") => {
     let headers: string[] = [];
     let rows: (string | number)[][] = [];
 
@@ -710,20 +761,20 @@ export default function DashboardDrillDownModal({
         "Department",
         "Year & Section",
         "Gender",
-        "Total Infractions",
+        "Total Violations",
         "Offense Types",
         "Latest Date",
         "Status",
       ];
       rows = filteredRecords.map((r, i) => [
         i + 1,
-        `"${r.student_number || "N/A"}"`,
-        `"${(r.full_name || "").replace(/"/g, '""')}"`,
-        `"${r.department || "N/A"}"`,
-        `"${r.year_level || ""} ${r.section ? "- " + r.section : ""}".trim()`,
-        `"${r.gender || "N/A"}"`,
+        r.student_number || "N/A",
+        r.full_name || "Unknown Student",
+        r.department || "N/A",
+        `${r.year_level || ""} ${r.section ? "- " + r.section : ""}`.trim() || "N/A",
+        r.gender || "N/A",
         r.violation_count || 1,
-        `"${(r.violation_types || "").replace(/"/g, '""')}"`,
+        r.violation_types || "N/A",
         r.latest_incident_date || "N/A",
         r.status || "N/A",
       ]);
@@ -741,13 +792,13 @@ export default function DashboardDrillDownModal({
       ];
       rows = filteredRecords.map((r, i) => [
         i + 1,
-        `"${resolveCaseReferenceLabel(r, false)}"`,
-        `"${r.student_number || "N/A"}"`,
-        `"${(r.full_name || "").replace(/"/g, '""')}"`,
-        `"${r.department || "N/A"}"`,
-        `"${r.year_level || ""} ${r.section ? "- " + r.section : ""}".trim()`,
-        `"${r.gender || "N/A"}"`,
-        `"${(r.violation_type || "").replace(/"/g, '""')}"`,
+        resolveCaseReferenceLabel(r, false),
+        r.student_number || "N/A",
+        r.full_name || "Unknown Student",
+        r.department || "N/A",
+        `${r.year_level || ""} ${r.section ? "- " + r.section : ""}`.trim() || "N/A",
+        r.gender || "N/A",
+        r.violation_type || "N/A",
         r.date_of_incident || "N/A",
       ]);
     } else if (isWitnessView) {
@@ -763,12 +814,12 @@ export default function DashboardDrillDownModal({
       ];
       rows = filteredRecords.map((r, i) => [
         i + 1,
-        `"${resolveCaseReferenceLabel(r, false)}"`,
-        `"${(r.full_name || "").replace(/"/g, '""')}"`,
-        `"${r.role || "Witness"}"`,
-        `"${r.department || "N/A"}"`,
-        `"${r.contact_no || "N/A"}"`,
-        `"${(r.violation_type || "").replace(/"/g, '""')}"`,
+        resolveCaseReferenceLabel(r, false),
+        r.full_name || "Unknown Witness",
+        r.role || "Witness",
+        r.department || "N/A",
+        r.contact_no || "N/A",
+        r.violation_type || "N/A",
         r.date_of_incident || "N/A",
       ]);
     } else if (isComplaintView) {
@@ -785,12 +836,12 @@ export default function DashboardDrillDownModal({
       ];
       rows = filteredRecords.map((r, i) => [
         i + 1,
-        `"${resolveCaseReferenceLabel(r, true)}"`,
-        `"${(r.respondent_name || "Under Investigation").replace(/"/g, '""')}"`,
-        `"${(r.full_name || "").replace(/"/g, '""')}"`,
-        `"${r.role || "Complainant"}"`,
-        `"${r.department || "N/A"}"`,
-        `"${(r.violation_type || "").replace(/"/g, '""')}"`,
+        resolveCaseReferenceLabel(r, true),
+        r.respondent_name || "Under Investigation",
+        r.full_name || "Unknown Complainant",
+        r.role || "Complainant",
+        r.department || "N/A",
+        r.violation_type || "N/A",
         r.date_of_incident || "N/A",
         r.status || "Under Review",
       ]);
@@ -811,40 +862,74 @@ export default function DashboardDrillDownModal({
       ];
       rows = filteredRecords.map((r, i) => [
         i + 1,
-        `"${resolveCaseReferenceLabel(r, false)}"`,
-        `"${(r.full_name || "").replace(/"/g, '""')}"`,
-        `"${r.student_number || "N/A"}"`,
-        `"${r.department || "N/A"}"`,
-        `"${r.year_level || ""} ${r.section ? "- " + r.section : ""}".trim()`,
-        `"${r.gender || "N/A"}"`,
-        `"${(r.violation_type || "").replace(/"/g, '""')}"`,
-        `"${(r.specific_violation || r.details || "").replace(/"/g, '""')}"`,
-        `"${(r.sanction || "None").replace(/"/g, '""')}"`,
+        resolveCaseReferenceLabel(r, false),
+        r.full_name || "Unknown Student",
+        r.student_number || "N/A",
+        r.department || "N/A",
+        `${r.year_level || ""} ${r.section ? "- " + r.section : ""}`.trim() || "N/A",
+        r.gender || "N/A",
+        r.violation_type || "General Violation",
+        r.specific_violation || r.details || "—",
+        r.sanction || "None",
         r.date_of_incident || "N/A",
         r.status || "Pending",
       ]);
     }
 
-    const csvContent =
-      "data:text/csv;charset=utf-8," +
-      [headers.join(","), ...rows.map((e) => e.join(","))].join("\n");
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute(
-      "download",
-      `MFMC-drilldown-${(target.title || "records").toLowerCase().replace(/[^a-z0-9]+/g, "-")}.csv`,
-    );
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    const activeCountVal = activeRecords.filter((r) => !isResolvedStatus(r.status)).length;
+    const invCountVal = activeRecords.filter((r) => isInvestigationStatus(r.status)).length;
+    const resCountVal = activeRecords.filter((r) => isResolvedStatus(r.status)).length;
+    const slug = (target?.title || "records").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+
+    return {
+      filename: `MFMC-drilldown-${slug}.${ext}`,
+      sheetName: "Drill-Down Report",
+      eyebrow: "Dashboard Drill-Down Report",
+      title: target?.title || "Filtered Case Records Report",
+      department: target?.department || "All Departments",
+      statusBadge: `${filteredRecords.length} Records`,
+      metadata: [
+        { label: "Report Scope", value: target?.title || "Dashboard Drill-Down" },
+        { label: "Department", value: target?.department || "All Departments" },
+        { label: "Exported By", value: getExportActorDisplayName("Administrator") },
+        { label: "Total Records", value: String(filteredRecords.length) },
+      ],
+      kpis: [
+        { label: "Filtered Records", value: String(filteredRecords.length) },
+        { label: "Active Cases", value: String(activeCountVal) },
+        { label: "Under Investigation", value: String(invCountVal) },
+        { label: "Resolved Cases", value: String(resCountVal) },
+      ],
+      includeCaseLegend: true,
+      sectionTitle: target?.subtitle || "Itemized Case Records List",
+      headers,
+      rows,
+      footerTitle: `Official Dashboard Drill-Down Report (${target?.title || "Records"})`,
+    };
+  };
+
+  const exportCsv = async () => {
+    if (!filteredRecords.length) return;
+    await exportOfficialCsv(buildDrillDownTabularPayload("csv"));
     void logActivity({
       action: "download",
       performed_by: localStorage.getItem("username") || "Unknown",
       affected: target?.title || "Dashboard Drill-Down",
-      detail: `Exported ${filteredRecords.length} drill-down record(s) to CSV`,
+      detail: `Exported ${filteredRecords.length} drill-down record(s) to official CSV`,
     });
-    setExportToastMessage(`Exported ${filteredRecords.length} drill-down record(s) to CSV.`);
+    setExportToastMessage(`Exported ${filteredRecords.length} drill-down record(s) to official CSV.`);
+  };
+
+  const exportExcel = async () => {
+    if (!filteredRecords.length) return;
+    await exportOfficialExcel(buildDrillDownTabularPayload("xlsx"));
+    void logActivity({
+      action: "download",
+      performed_by: localStorage.getItem("username") || "Unknown",
+      affected: target?.title || "Dashboard Drill-Down",
+      detail: `Exported ${filteredRecords.length} drill-down record(s) to official Excel`,
+    });
+    setExportToastMessage(`Exported ${filteredRecords.length} drill-down record(s) to official Excel.`);
   };
 
   const activeCount = activeRecords.filter((r) => !isResolvedStatus(r.status)).length;
@@ -859,23 +944,28 @@ export default function DashboardDrillDownModal({
       <style>{DRILL_MODAL_CSS}</style>
       <div
         className={`drill-overlay ${isMaximized ? "drill-overlay--maximized" : ""} ${isClosingModal ? "drill-overlay--closing" : ""}`}
-        onClick={handleRequestClose}
-        role="dialog"
-        aria-modal="true"
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) handleRequestClose();
+        }}
+        role="presentation"
       >
         <div
           className={`drill-modal ${isMaximized ? "drill-modal--maximized" : ""} ${isClosingModal ? "drill-modal--closing" : ""}`}
-          onClick={(e) => e.stopPropagation()}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="drill-modal-title"
+          aria-describedby="drill-modal-subtitle"
+          onMouseDown={(e) => e.stopPropagation()}
         >
           {/* Header */}
           <div className="drill-header">
             <div className="drill-header-left">
               <span className="drill-eyebrow">
-                <Filter size={12} />
+                <Filter size={12} aria-hidden="true" />
                 Analytics Drill-Down
               </span>
-              <h3 className="drill-title">{target.title}</h3>
-              <p className="drill-subtitle">
+              <h3 id="drill-modal-title" className="drill-title">{target.title}</h3>
+              <p id="drill-modal-subtitle" className="drill-subtitle">
                 {target.subtitle || `Displaying granular records for ${target.title.toLowerCase()}`}
               </p>
             </div>
@@ -887,10 +977,16 @@ export default function DashboardDrillDownModal({
                 title={isMaximized ? "Restore modal size" : "Stretch modal to full screen"}
                 aria-label={isMaximized ? "Restore modal size" : "Stretch modal to full screen"}
               >
-                {isMaximized ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
+                {isMaximized ? <Minimize2 size={17} aria-hidden="true" /> : <Maximize2 size={17} aria-hidden="true" />}
               </button>
-              <button type="button" className="drill-close-btn" onClick={handleRequestClose} title="Close drill-down">
-                <X size={18} />
+              <button
+                type="button"
+                className="drill-close-btn"
+                onClick={handleRequestClose}
+                title="Close drill-down"
+                aria-label="Close drill-down"
+              >
+                <X size={18} aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -898,10 +994,11 @@ export default function DashboardDrillDownModal({
           {/* Toolbar */}
           <div className="drill-toolbar">
             <div className="drill-search-box">
-              <Search size={15} className="drill-search-icon" />
+              <Search size={15} className="drill-search-icon" aria-hidden="true" />
               <input
                 type="text"
                 className="drill-search-input"
+                aria-label="Search drill-down records"
                 placeholder="Search case ref, name, student number, offense..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
@@ -983,9 +1080,9 @@ export default function DashboardDrillDownModal({
               <button
                 type="button"
                 className="drill-action-btn"
-                onClick={exportCsv}
+                onClick={() => void exportCsv()}
                 disabled={filteredRecords.length === 0}
-                title="Export current drill-down records as CSV"
+                title="Export current drill-down records in official MFMC CSV format"
               >
                 <Download size={14} />
                 <span>Export CSV</span>
@@ -994,10 +1091,22 @@ export default function DashboardDrillDownModal({
               <button
                 type="button"
                 className="drill-action-btn"
+                onClick={() => void exportExcel()}
+                disabled={filteredRecords.length === 0}
+                title="Export current drill-down records in official MFMC Excel (.xlsx) format"
+              >
+                <Download size={14} />
+                <span>Export Excel</span>
+              </button>
+
+              <button
+                type="button"
+                className="drill-action-btn"
                 onClick={onRefresh}
                 title="Refresh drill-down data"
+                aria-label="Refresh drill-down data"
               >
-                <RefreshCw size={13} className={loading ? "spin" : ""} />
+                <RefreshCw size={13} className={loading ? "spin" : ""} aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -1049,7 +1158,7 @@ export default function DashboardDrillDownModal({
           </div>
 
           {/* Content Table (sticky header, records-only scroll) */}
-          <div className="drill-table-container">
+          <div ref={tableWrapRef} className="drill-table-container">
             {loading && (
               <div className="drill-empty">
                 <RefreshCw size={26} className="spin" style={{ color: "#047857" }} />
@@ -1058,10 +1167,11 @@ export default function DashboardDrillDownModal({
             )}
 
             {error && !loading && (
-              <div className="drill-empty" style={{ color: "#b91c1c" }}>
-                <AlertTriangle size={28} />
-                <p>{error}</p>
-                <button type="button" className="drill-action-btn" onClick={onRefresh}>
+              <div className="drill-empty">
+                <div style={{ maxWidth: 480, width: "100%", textAlign: "left" }}>
+                  <PopupAlertBanner kind="error" title="Unable to load records" message={error} />
+                </div>
+                <button type="button" className="svms-popup-btn svms-popup-btn--secondary svms-popup-btn--sm" onClick={onRefresh}>
                   Retry
                 </button>
               </div>
@@ -1094,7 +1204,7 @@ export default function DashboardDrillDownModal({
                         <>
                           <th>Student</th>
                           <th>Program &amp; Level</th>
-                          <th>Infractions</th>
+                          <th>Violations</th>
                           <th>Offense Types</th>
                           <th>Latest Incident</th>
                           <th>Status</th>
@@ -1139,8 +1249,9 @@ export default function DashboardDrillDownModal({
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredRecords.map((r, idx) => {
-                      const rowKey = `${r.id ?? "row"}-${idx}`;
+                    {paginatedRecords.map((r, idx) => {
+                      const rowNumber = pageOffset + idx + 1;
+                      const rowKey = `${r.id ?? "row"}-${rowNumber}`;
                       const isExpanded = expandedId === rowKey;
                       const isDetailMounted = renderedDetailId === rowKey;
                       const isDetailOpen = isDetailMounted && detailOpenPhase;
@@ -1161,9 +1272,7 @@ export default function DashboardDrillDownModal({
                       ]
                         .filter(Boolean)
                         .join(" ");
-                      const levelSection = [r.year_level || "N/A", r.section ? `Sec ${r.section}` : ""]
-                        .filter(Boolean)
-                        .join(" • ");
+                      const levelSection = formatYearSectionWithStrand(r.year_level, r.strand, r.section, r.department);
                       const narrative = r.specific_violation || r.details;
 
                       return [
@@ -1173,7 +1282,7 @@ export default function DashboardDrillDownModal({
                           onClick={() => toggleRowDetail(rowKey)}
                           title="Click row to view detailed report"
                         >
-                          <td className="drill-col-index">{idx + 1}</td>
+                          <td className="drill-col-index">{rowNumber}</td>
 
                           {isViolatorView ? (
                             <>
@@ -1479,10 +1588,21 @@ export default function DashboardDrillDownModal({
             })()}
           </div>
 
+          {!loading && !error && filteredRecords.length > 0 && (
+            <TablePagination
+              currentPage={safePage}
+              totalItems={filteredRecords.length}
+              pageSize={pageSize}
+              itemLabel="records"
+              onPageChange={handlePageChange}
+              onPageSizeChange={handlePageSizeChange}
+            />
+          )}
+
           {/* Footer */}
           <div className="drill-footer">
             <span>
-              Resolved cases remain archived in Investigation History and are excluded from Active Violation Ledger lists.
+              Resolved cases remain archived in Investigation History and are excluded from Active Violations lists.
             </span>
             <button type="button" className="drill-action-btn" onClick={handleRequestClose}>
               Close Preview

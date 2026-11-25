@@ -3,10 +3,8 @@ import { Download, LoaderCircle } from "lucide-react";
 
 const styles = `
   .department-dashboard-page .main-content {
-    padding: clamp(18px, 3vw, 36px) !important;
-    background:
-      radial-gradient(circle at 92% 2%, rgba(20, 83, 45, .08), transparent 28%),
-      linear-gradient(145deg, #f8fbf9 0%, #eef5f0 100%) !important;
+    padding: clamp(18px, 3vw, 32px) !important;
+    background: var(--svms-canvas, #f6f7f9) !important;
   }
   .department-dashboard-page .main-content-inner {
     width: min(100%, 1480px);
@@ -14,25 +12,25 @@ const styles = `
   }
   .department-dashboard-page .workspace-card,
   .department-dashboard-page .main-content-inner {
-    border: 1px solid #dce8df;
-    border-radius: 20px;
-    background: rgba(255, 255, 255, .96);
-    box-shadow: 0 16px 40px rgba(15, 47, 37, .07);
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    background: #ffffff;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
   }
   .department-dashboard-page .workspace-card {
     width: min(100%, 1480px);
     min-height: 0;
     margin: 0 auto;
-    padding: clamp(20px, 3vw, 36px);
+    padding: clamp(20px, 3vw, 32px);
   }
   .department-dashboard-page .department-dashboard-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 20px;
-    margin-bottom: 26px;
-    padding: 4px 0 20px;
-    border-bottom: 1px solid #e8efea;
+    margin-bottom: 22px;
+    padding: 4px 0 18px;
+    border-bottom: 1px solid #e2e8f0;
   }
   .department-dashboard-header__copy { min-width: 0; }
   .department-dashboard-header__eyebrow {

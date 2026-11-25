@@ -93,23 +93,24 @@ function drawChartCardFrame(
   const { pdf } = doc;
   pdf.setFillColor(...OFFICIAL_PDF_COLORS.white);
   pdf.setDrawColor(...OFFICIAL_PDF_COLORS.border);
-  pdf.setLineWidth(0.28);
-  pdf.roundedRect(x, y, w, h, 1.8, 1.8, "FD");
+  pdf.setLineWidth(0.24);
+  pdf.rect(x, y, w, h, "FD");
 
-  const headerH = subtitle ? 11.4 : 8.6;
+  const headerH = subtitle ? 10.6 : 8.2;
   pdf.setFillColor(...OFFICIAL_PDF_COLORS.tintSurface);
-  pdf.roundedRect(x + 0.15, y + 0.15, w - 0.3, headerH, 1.6, 1.6, "F");
+  pdf.rect(x, y, w, headerH, "F");
+  pdf.line(x, y + headerH, x + w, y + headerH);
 
   pdf.setFont("helvetica", "bold");
-  pdf.setFontSize(8);
-  pdf.setTextColor(...OFFICIAL_PDF_COLORS.forest);
-  pdf.text(title.toUpperCase(), x + 3.2, y + 5, { maxWidth: w - 6.4 });
+  pdf.setFontSize(7.8);
+  pdf.setTextColor(...OFFICIAL_PDF_COLORS.ink);
+  pdf.text(title.toUpperCase(), x + 3.0, y + 4.8, { maxWidth: w - 6.0 });
 
   if (subtitle) {
     pdf.setFont("helvetica", "normal");
-    pdf.setFontSize(6.7);
+    pdf.setFontSize(6.6);
     pdf.setTextColor(...OFFICIAL_PDF_COLORS.muted);
-    pdf.text(subtitle, x + 3.2, y + 9.2, { maxWidth: w - 6.4 });
+    pdf.text(subtitle, x + 3.0, y + 8.8, { maxWidth: w - 6.0 });
   }
 
   return {
@@ -956,9 +957,9 @@ export function renderDashboardAnalyticsIntoPdf(
 
   y = doc.getLastTableY(y) + 6;
 
-  // ── SECTION 5: INCIDENT CASE LEDGER (ACTIVE SCHOOL YEAR) ───────────────────
+  // ── SECTION 5: INCIDENT CASE RECORDS (ACTIVE SCHOOL YEAR) ──────────────────
   if (reportRows.length > 0) {
-    y = doc.addSectionBar(`Incident Case Ledger — SY ${year} (${reportRows.length} Records)`, y);
+    y = doc.addSectionBar(`Incident Case Records — SY ${year} (${reportRows.length} Records)`, y);
     const ledgerRows = reportRows.slice(0, 45);
 
     autoTable(

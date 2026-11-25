@@ -1,0 +1,80 @@
+interface CacheEntry<T> {
+  data: T;
+  timestamp: number;
+}
+
+const DEFAULT_TTL_MS = 8_000;
+const responseCache = new Map<string, CacheEntry<unknown>>();
+const inFlightRequests = new Map<string, Promise<unknown>>();
+let cacheGeneration = 0;
+
+/** Invalidates matching entries (or all entries if no prefix is given) cleanly. */
+export function invalidateFetchCache(urlPrefix?: string): void {
+  cacheGeneration += 1;
+  if (!urlPrefix) {
+    responseCache.clear();
+    inFlightRequests.clear();
+    return;
+  }
+  for (const key of responseCache.keys()) {
+    if (key.includes(urlPrefix)) responseCache.delete(key);
+  }
+  for (const key of inFlightRequests.keys()) {
+    if (key.includes(urlPrefix)) inFlightRequests.delete(key);
+  }
+}
+
+if (typeof window !== "undefined") {
+  const clearAll = () => invalidateFetchCache();
+  window.addEventListener("svms_incident_updated", clearAll);
+  window.addEventListener("svms:students-imported", clearAll);
+}
+
+/**
+ * Deduplicates concurrent identical GET JSON requests and caches responses briefly
+ * across route transitions so sidebars and widgets avoid redundant fetches.
+ */
+export async function cachedFetchJson<T>(
+  url: string,
+  options?: { ttlMs?: number; force?: boolean; init?: RequestInit },
+): Promise<T> {
+  const ttlMs = options?.ttlMs ?? DEFAULT_TTL_MS;
+  const scope =
+    typeof window !== "undefined"
+      ? `${(sessionStorage.getItem("role") || "").trim()}|${(sessionStorage.getItem("username") || "").trim()}|${url}`
+      : url;
+
+  if (!options?.force && ttlMs > 0) {
+    const hit = responseCache.get(scope);
+    if (hit && Date.now() - hit.timestamp < ttlMs) {
+      return hit.data as T;
+    }
+  }
+
+  const pending = inFlightRequests.get(scope);
+  if (pending && !options?.force) {
+    return pending as Promise<T>;
+  }
+
+  const reqGen = cacheGeneration;
+  const task = (async (): Promise<T> => {
+    const res = await fetch(url, { cache: "no-store", ...(options?.init || {}) });
+    const data = (await res.json()) as T & { error?: string };
+    if (!res.ok) {
+      throw new Error(data?.error || `Request failed (${res.status})`);
+    }
+    if (reqGen === cacheGeneration && ttlMs > 0) {
+      responseCache.set(scope, { data, timestamp: Date.now() });
+    }
+    return data;
+  })();
+
+  inFlightRequests.set(scope, task);
+  try {
+    return await task;
+  } finally {
+    if (inFlightRequests.get(scope) === task) {
+      inFlightRequests.delete(scope);
+    }
+  }
+}

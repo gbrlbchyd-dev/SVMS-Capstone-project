@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
   Download,
@@ -12,8 +12,17 @@ import {
 import AppHeader from "../components/AppHeader";
 import AdminSidebar, { type SidebarVariant } from "../components/AdminSidebar";
 import { useSettingsSubmoduleSwitch } from "../lib/settingsNavigation";
+import { SettingsBreadcrumb } from "../components/SettingsSubmoduleBar";
 import { ConfirmPopupModal, FloatingPopupToast } from "../components/PopupSystem";
+import { cachedFetchJson } from "../lib/fetchCache";
 import { logActivity } from "../lib/logActivity";
+import TablePagination from "../components/TablePagination";
+import {
+  TableLoadingRows,
+  TablePanelControls,
+  useTableLayoutPrefs,
+  useWorkspaceSearchShortcut,
+} from "../components/TableEnhancements";
 import UnifiedSelect from "../components/UnifiedSelect";
 
 export type ActivityAction = "add" | "edit" | "delete" | "login" | "logout" | "download";
@@ -200,14 +209,6 @@ const normalizeActivityDepartment = (
   return "Unassigned";
 };
 
-const escapeCsvField = (value: string | number) => {
-  const str = String(value ?? "");
-  if (/[",\n\r]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
-};
-
 export default function ActivityLogWorkspace({
   moduleName,
   accent,
@@ -227,6 +228,9 @@ export default function ActivityLogWorkspace({
   ].includes(sessionRole);
 
   const [search, setSearch] = useState("");
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  useWorkspaceSearchShortcut(searchInputRef, () => setSearch(""));
+  const { railCollapsed, toggleRail, dense, toggleDense } = useTableLayoutPrefs("activity-logs");
   const [filter, setFilter] = useState("All");
   const [scope, setScope] = useState<"mine" | "all">(isSuperAdmin ? "all" : "mine");
   const [departmentFilter, setDepartmentFilter] = useState("All Departments");
@@ -257,23 +261,25 @@ export default function ActivityLogWorkspace({
       });
       if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        throw new Error(err.error || "Failed to verify cryptographic audit chain.");
+        throw new Error(err.error || "Could not verify activity log records.");
       }
       const result: AuditChainVerificationResult = await response.json();
       setChainVerification(result);
       if (showBannerNotice) {
         setRetentionNotice({
           kind: result.valid ? "success" : "error",
+          title: result.valid ? "Activity Log Verified" : "Integrity Warning",
           text: result.valid
-            ? `SHA-256 Audit Chain Verified: ${result.totalVerifiedRows} of ${result.totalRows ?? result.totalVerifiedRows} rows cryptographically intact (Head: ${(result.headHash || "GENESIS").slice(0, 16)}…).`
-            : `TAMPER ALERT: ${result.reason || `Integrity check failed at Row #${result.tamperedRowId}`}`,
+            ? `Record Check Passed: ${result.totalVerifiedRows} of ${result.totalRows ?? result.totalVerifiedRows} activity records verified intact.`
+            : `INTEGRITY WARNING: ${result.reason || `Verification failed at Record #${result.tamperedRowId}`}`,
         });
       }
     } catch (error) {
       if (showBannerNotice) {
         setRetentionNotice({
           kind: "error",
-          text: error instanceof Error ? error.message : "Could not verify audit chain integrity.",
+          title: "Verification Failed",
+          text: error instanceof Error ? error.message : "Could not verify activity log records.",
         });
       }
     } finally {
@@ -303,15 +309,17 @@ export default function ActivityLogWorkspace({
     setLoading(true);
     try {
       const profileQuery = new URLSearchParams({ role, username });
-      const profileResponse = await fetch(`/api/profile?${profileQuery.toString()}`, {
-        cache: "no-store",
-      });
-      if (!profileResponse.ok) throw new Error("Failed to identify logged-in account");
-
-      const profile = await profileResponse.json();
+      const profile = await cachedFetchJson<{
+        id?: number | string;
+        full_name?: string | null;
+        username?: string | null;
+        department?: string | null;
+        last_login?: string | null;
+        last_logout?: string | null;
+      }>(`/api/profile?${profileQuery.toString()}`, { ttlMs: 60_000 });
       if (requestId !== fetchSeqRef.current) return;
 
-      const performerName = profile.full_name || profile.username || username;
+      const performerName = String(profile.full_name || profile.username || username);
       const resolvedDepartment =
         departmentLabel ||
         (profile.department ? String(profile.department) : isSuperAdmin ? "System-Wide" : "Department");
@@ -465,8 +473,10 @@ export default function ActivityLogWorkspace({
     return counts;
   }, [scopeMatchedLogs]);
 
+  const deferredSearch = useDeferredValue(search);
+
   const filteredLogs = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return scopeMatchedLogs.filter((log) => {
       const matchFilter =
         filter === "All" ||
@@ -486,7 +496,33 @@ export default function ActivityLogWorkspace({
         log.detail.toLowerCase().includes(q)
       );
     });
-  }, [scopeMatchedLogs, filter, search]);
+  }, [scopeMatchedLogs, filter, deferredSearch]);
+
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(15);
+  const tableScrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [scope, departmentFilter, filter, search, showArchived, pageSize]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredLogs.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedLogs = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return filteredLogs.slice(start, start + pageSize);
+  }, [filteredLogs, safePage, pageSize]);
+
+  const handlePageChange = (nextPage: number) => {
+    setCurrentPage(Math.min(Math.max(1, nextPage), totalPages));
+    tableScrollRef.current?.scrollTo({ top: 0 });
+  };
+
+  const handlePageSizeChange = (nextSize: number) => {
+    setPageSize(nextSize);
+    setCurrentPage(1);
+    tableScrollRef.current?.scrollTo({ top: 0 });
+  };
 
   const selectedLog = useMemo(() => {
     if (filteredLogs.length === 0) return null;
@@ -496,53 +532,97 @@ export default function ActivityLogWorkspace({
   const mutationTotal = actionCounts.add + actionCounts.edit + actionCounts.delete;
   const showActorColumns = isSuperAdmin && scope === "all";
 
-  const handleExportCsv = () => {
-    if (filteredLogs.length === 0) return;
-    const headers = [
-      "Log ID",
-      "Timestamp",
-      "Action",
-      "Operator",
-      "Department",
-      "Affected Record",
-      "Detail",
-    ];
-    const lines = [
-      headers.join(","),
-      ...filteredLogs.map((row) =>
-        [
-          row.id,
-          row.timestampDisplay,
-          ACTION_META[row.action]?.label || row.action,
-          row.performedBy,
-          row.department,
-          row.affected,
-          row.detail,
-        ]
-          .map(escapeCsvField)
-          .join(",")
-      ),
-    ];
+  const buildActivityLogTabularPayload = (ext: "csv" | "xlsx") => {
+    const scopeText = isSuperAdmin
+      ? showArchived
+        ? "Archived Records (>30 Days)"
+        : scope === "all"
+          ? "All Activity"
+          : "My Activity"
+      : `${session.department} Activity`;
 
-    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `svms-activity-log-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    return {
+      filename: `MFMC-activity-history-${new Date().toISOString().slice(0, 10)}.${ext}`,
+      sheetName: "Activity History",
+      eyebrow: "System Activity History",
+      title: `Activity History — ${scopeText}`,
+      department: isSuperAdmin ? (departmentFilter !== "all" ? departmentFilter : "All Departments") : session.department,
+      statusBadge: `${filteredLogs.length} Events`,
+      metadata: [
+        { label: "Scope", value: scopeText },
+        { label: "Exported By", value: session.operator },
+        {
+          label: "Action Filter",
+          value:
+            filter === "All"
+              ? "All Actions"
+              : ACTION_META[filter as ActivityAction]?.label || filter,
+        },
+        { label: "Total Events", value: String(filteredLogs.length) },
+      ],
+      kpis: [
+        { label: "Filtered Events", value: String(filteredLogs.length) },
+        { label: "Record Updates (Add/Edit/Del)", value: String(mutationTotal) },
+        { label: "Sign-Ins & Sign-Outs", value: String(actionCounts.login + actionCounts.logout) },
+        { label: "File Downloads", value: String(actionCounts.download) },
+      ],
+      includeCaseLegend: false,
+      sectionTitle: "Activity History Records",
+      headers: [
+        "#",
+        "Log ID",
+        "Timestamp",
+        "Action",
+        "Operator",
+        "Department",
+        "Affected Record",
+        "Detail",
+      ],
+      rows: filteredLogs.map((row, idx) => [
+        idx + 1,
+        row.id,
+        row.timestampDisplay,
+        ACTION_META[row.action]?.label || row.action,
+        row.performedBy,
+        row.department,
+        row.affected,
+        row.detail,
+      ]),
+      footerTitle: `Official Activity Audit Log (${scopeText})`,
+    };
+  };
+
+  const handleExportCsv = async () => {
+    if (filteredLogs.length === 0) return;
+    const { exportOfficialCsv } = await import("../lib/officialTabularExport");
+    await exportOfficialCsv(buildActivityLogTabularPayload("csv"));
     void logActivity({
       action: "download",
       performed_by: session.operator,
       affected: "Activity Audit Log",
-      detail: `Exported ${filteredLogs.length} activity audit log record(s) to CSV (${isSuperAdmin ? scope : session.department})`,
+      detail: `Exported ${filteredLogs.length} activity audit log record(s) to official CSV (${isSuperAdmin ? scope : session.department})`,
     });
     setRetentionNotice({
       kind: "success",
       title: "CSV Exported",
-      text: `Exported ${filteredLogs.length} audit log record(s) to CSV.`,
+      text: `Exported ${filteredLogs.length} audit log record(s) in official MFMC CSV format.`,
+    });
+  };
+
+  const handleExportExcel = async () => {
+    if (filteredLogs.length === 0) return;
+    const { exportOfficialExcel } = await import("../lib/officialTabularExport");
+    await exportOfficialExcel(buildActivityLogTabularPayload("xlsx"));
+    void logActivity({
+      action: "download",
+      performed_by: session.operator,
+      affected: "Activity Audit Log",
+      detail: `Exported ${filteredLogs.length} activity audit log record(s) to official Excel (${isSuperAdmin ? scope : session.department})`,
+    });
+    setRetentionNotice({
+      kind: "success",
+      title: "Excel Exported",
+      text: `Exported ${filteredLogs.length} audit log record(s) in official MFMC Excel format.`,
     });
   };
 
@@ -560,24 +640,25 @@ export default function ActivityLogWorkspace({
             {/* Compact Enterprise Header */}
             <header className="al-header-bar">
               <div className="al-header-title-group">
+                <SettingsBreadcrumb variant={sidebarVariant} currentLabel="Activity Audit Log" />
                 <div className="al-title-row">
-                  <h1 className="al-title">Activity Audit Log</h1>
+                  <h1 className="al-title">Activity History</h1>
                   <span className="al-scope-indicator">
                     {isSuperAdmin
                       ? showArchived
                         ? "Archived (>30d)"
                         : scope === "all"
-                          ? "System-Wide Ledger"
-                          : "Personal Ledger"
-                      : `${session.department} Ledger`}
+                          ? "All Activity"
+                          : "My Activity"
+                      : `${session.department} Activity`}
                   </span>
                 </div>
                 <p className="al-subtitle">
-                  Chronological record of administrative mutations, session authentication events, and document exports.
+                  Timeline of added, edited, and deleted records, account sign-ins, and file downloads.
                 </p>
               </div>
 
-              <div className="al-header-actions">
+              <div className="al-header-actions svms-common-region" role="group" aria-label="Activity log actions">
                 <button
                   type="button"
                   className="al-btn al-btn-secondary"
@@ -591,11 +672,21 @@ export default function ActivityLogWorkspace({
                 <button
                   type="button"
                   className="al-btn al-btn-primary"
-                  onClick={handleExportCsv}
+                  onClick={() => void handleExportCsv()}
                   disabled={filteredLogs.length === 0}
                 >
                   <Download size={16} strokeWidth={1.75} aria-hidden="true" />
                   <span>Export CSV</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="al-btn al-btn-secondary"
+                  onClick={() => void handleExportExcel()}
+                  disabled={filteredLogs.length === 0}
+                >
+                  <Download size={16} strokeWidth={1.75} aria-hidden="true" />
+                  <span>Export Excel</span>
                 </button>
 
                 {isSuperAdmin && (
@@ -605,7 +696,7 @@ export default function ActivityLogWorkspace({
                       className="al-btn al-btn-secondary"
                       onClick={() => verifyAuditChain(true)}
                       disabled={verifyingChain}
-                      title="Recompute SHA-256 cryptographic hash chain from row 1 to latest row"
+                      title="Verify that activity records have not been altered or tampered with"
                       style={{
                         borderColor:
                           chainVerification?.valid === false
@@ -622,12 +713,12 @@ export default function ActivityLogWorkspace({
                       )}
                       <span>
                         {verifyingChain
-                          ? "Verifying Chain..."
+                          ? "Checking Records..."
                           : chainVerification?.valid
-                            ? `Chain Verified (${chainVerification.totalVerifiedRows})`
+                            ? `Records Verified (${chainVerification.totalVerifiedRows})`
                             : chainVerification?.valid === false
-                              ? `Tamper Alert (#${chainVerification.tamperedRowId})`
-                              : "Verify Audit Chain Integrity"}
+                              ? `Integrity Warning (#${chainVerification.tamperedRowId})`
+                              : "Check Record Integrity"}
                       </span>
                     </button>
 
@@ -647,7 +738,7 @@ export default function ActivityLogWorkspace({
                       onClick={deleteArchivedLogs}
                     >
                       <Trash2 size={16} strokeWidth={1.75} aria-hidden="true" />
-                      <span>Purge Archived</span>
+                      <span>Delete Old Archive</span>
                     </button>
                   </>
                 )}
@@ -655,7 +746,7 @@ export default function ActivityLogWorkspace({
             </header>
 
             {/* Asymmetric 70% / 30% Workspace Split */}
-            <div className={`al-split-grid rpt-switch-stage ${settingsSwitch.switchDirClass}`}>
+            <div className={`al-split-grid rpt-switch-stage ${settingsSwitch.switchDirClass}${railCollapsed ? " is-rail-collapsed" : ""}`}>
               {/* ── LEFT 70%: AUDIT LEDGER & CONTROLS ── */}
               <section className="al-panel al-ledger-panel" aria-label="Audit ledger">
                 {/* Filter & Search Toolbar */}
@@ -663,9 +754,11 @@ export default function ActivityLogWorkspace({
                   <div className="al-search-box">
                     <Search size={16} strokeWidth={1.75} className="al-search-icon" aria-hidden="true" />
                     <input
+                      ref={searchInputRef}
                       type="text"
                       className="al-search-input"
                       placeholder="Filter by ID, actor, record reference, or detail..."
+                      title="Press / or Ctrl+K to focus search"
                       value={search}
                       onChange={(e) => setSearch(e.target.value)}
                       aria-label="Search activity logs"
@@ -729,6 +822,13 @@ export default function ActivityLogWorkspace({
                       </div>
                     </div>
                   )}
+
+                  <TablePanelControls
+                    dense={dense}
+                    onToggleDense={toggleDense}
+                    railCollapsed={railCollapsed}
+                    onToggleRail={toggleRail}
+                  />
                 </div>
 
                 {/* Action Tab Strip */}
@@ -753,8 +853,8 @@ export default function ActivityLogWorkspace({
                 </div>
 
                 {/* Compact Precision Ledger Table */}
-                <div className={`al-ledger-table-wrap ${loading && hasLoaded ? "is-switching" : ""}`}>
-                  <table className={`al-ledger-table ${showActorColumns ? "has-actor-cols" : ""}`}>
+                <div ref={tableScrollRef} className={`al-ledger-table-wrap ${loading && hasLoaded ? "is-switching" : ""}`}>
+                  <table className={`al-ledger-table ${showActorColumns ? "has-actor-cols" : ""}${dense ? " is-dense" : ""}`}>
                     <colgroup>
                       <col style={{ width: "76px" }} />
                       <col style={{ width: "168px" }} />
@@ -767,21 +867,17 @@ export default function ActivityLogWorkspace({
                     <thead>
                       <tr>
                         <th className="is-num">ID</th>
-                        <th>Timestamp</th>
-                        <th>Event</th>
-                        {showActorColumns && <th>Actor</th>}
+                        <th>Date &amp; Time</th>
+                        <th>Action</th>
+                        {showActorColumns && <th>Done By</th>}
                         {showActorColumns && <th>Department</th>}
-                        <th>Target Record</th>
-                        <th>Detail</th>
+                        <th>Affected Record</th>
+                        <th>Details</th>
                       </tr>
                     </thead>
                     <tbody key={`${scope}-${showArchived ? "arch" : "act"}`} className="al-ledger-tbody">
                       {loading && !hasLoaded ? (
-                        <tr>
-                          <td colSpan={showActorColumns ? 7 : 5} className="al-empty-cell">
-                            Loading audit ledger...
-                          </td>
-                        </tr>
+                        <TableLoadingRows colSpan={showActorColumns ? 7 : 5} rows={6} />
                       ) : filteredLogs.length === 0 ? (
                         <tr>
                           <td colSpan={showActorColumns ? 7 : 5} className="al-empty-cell">
@@ -789,7 +885,7 @@ export default function ActivityLogWorkspace({
                           </td>
                         </tr>
                       ) : (
-                        filteredLogs.map((log) => {
+                        paginatedLogs.map((log) => {
                           const meta = ACTION_META[log.action] ?? ACTION_META.add;
                           const isSelected = selectedLog?.id === log.id;
                           return (
@@ -834,13 +930,25 @@ export default function ActivityLogWorkspace({
                   </table>
                 </div>
 
-                <div className="al-ledger-footer">
-                  <span className="al-footer-meta">
-                    Showing <strong className="is-num">{filteredLogs.length}</strong> of{" "}
-                    <strong className="is-num">{scopeMatchedLogs.length}</strong> audit events
-                  </span>
-                  <span className="al-footer-hint">Select a row to inspect event metadata</span>
-                </div>
+                {!(loading && !hasLoaded) && filteredLogs.length > 0 ? (
+                  <TablePagination
+                    currentPage={safePage}
+                    totalItems={filteredLogs.length}
+                    pageSize={pageSize}
+                    pageSizeOptions={[10, 15, 25, 50, 100]}
+                    itemLabel="audit events"
+                    onPageChange={handlePageChange}
+                    onPageSizeChange={handlePageSizeChange}
+                  />
+                ) : (
+                  <div className="al-ledger-footer">
+                    <span className="al-footer-meta">
+                      Showing <strong className="is-num">{filteredLogs.length}</strong> of{" "}
+                      <strong className="is-num">{scopeMatchedLogs.length}</strong> audit events
+                    </span>
+                    <span className="al-footer-hint">Select a row to inspect event metadata</span>
+                  </div>
+                )}
               </section>
 
               {/* ── RIGHT 30%: CONTEXTUAL OPERATOR & INSPECTOR RAIL ── */}
@@ -879,10 +987,10 @@ export default function ActivityLogWorkspace({
                   </dl>
                 </section>
 
-                {/* Panel 2: Ledger Telemetry Summary */}
+                {/* Panel 2: Activity Summary */}
                 <section className="al-panel al-rail-panel">
                   <div className="al-panel-head">
-                    <h2 className="al-panel-title">Ledger Summary</h2>
+                    <h2 className="al-panel-title">Activity Summary</h2>
                     <span className="al-meta-caption">{showArchived ? "Archived" : "Active"}</span>
                   </div>
                   <hr className="al-divider" />
@@ -892,7 +1000,7 @@ export default function ActivityLogWorkspace({
                       <dd className="is-num is-strong">{filteredLogs.length}</dd>
                     </div>
                     <div className="al-kv-row">
-                      <dt>Record Mutations</dt>
+                      <dt>Record Changes</dt>
                       <dd className="is-num">{mutationTotal}</dd>
                     </div>
                     <div className="al-kv-row">
@@ -906,7 +1014,7 @@ export default function ActivityLogWorkspace({
                     {isSuperAdmin && chainVerification && (
                       <>
                         <div className="al-kv-row">
-                          <dt>SHA-256 Hash Chain</dt>
+                          <dt>Record Integrity</dt>
                           <dd>
                             <span
                               className={`al-status-badge ${chainVerification.valid ? "is-added" : "is-deleted"}`}
@@ -914,14 +1022,14 @@ export default function ActivityLogWorkspace({
                               <span className="al-status-dot" aria-hidden="true" />
                               {chainVerification.valid
                                 ? `Verified (${chainVerification.totalVerifiedRows})`
-                                : `Tampered (#${chainVerification.tamperedRowId})`}
+                                : `Issue (#${chainVerification.tamperedRowId})`}
                             </span>
                           </dd>
                         </div>
                         <div className="al-kv-row">
-                          <dt>SQLite Immutability</dt>
+                          <dt>Edit Protection</dt>
                           <dd className="is-mono">
-                            {chainVerification.immutabilityTriggersActive ? "Triggers Active" : "Unverified"}
+                            {chainVerification.immutabilityTriggersActive ? "Protected" : "Unverified"}
                           </dd>
                         </div>
                       </>
@@ -932,7 +1040,7 @@ export default function ActivityLogWorkspace({
                 {/* Panel 3: Selected Audit Event Inspector */}
                 <section className="al-panel al-rail-panel al-inspector-panel">
                   <div className="al-panel-head">
-                    <h2 className="al-panel-title">Event Inspector</h2>
+                    <h2 className="al-panel-title">Activity Details</h2>
                     {selectedLog && (
                       <span className="is-mono al-meta-caption">#{selectedLog.id}</span>
                     )}
@@ -943,7 +1051,7 @@ export default function ActivityLogWorkspace({
                     <div className="al-inspector-body">
                       <dl className="al-kv-list">
                         <div className="al-kv-row">
-                          <dt>Event Type</dt>
+                          <dt>Action Type</dt>
                           <dd>
                             <span className={`al-status-badge ${ACTION_META[selectedLog.action].toneClass}`}>
                               <span className="al-status-dot" aria-hidden="true" />
@@ -952,11 +1060,11 @@ export default function ActivityLogWorkspace({
                           </dd>
                         </div>
                         <div className="al-kv-row">
-                          <dt>Timestamp</dt>
+                          <dt>Date &amp; Time</dt>
                           <dd className="is-mono">{selectedLog.timestampDisplay}</dd>
                         </div>
                         <div className="al-kv-row">
-                          <dt>Performer</dt>
+                          <dt>Done By</dt>
                           <dd className="is-mono">{selectedLog.performedBy}</dd>
                         </div>
                         <div className="al-kv-row">
@@ -964,7 +1072,7 @@ export default function ActivityLogWorkspace({
                           <dd>{selectedLog.department}</dd>
                         </div>
                         <div className="al-kv-row">
-                          <dt>Client IP</dt>
+                          <dt>IP Address</dt>
                           <dd className="is-mono">{selectedLog.ipAddress}</dd>
                         </div>
                       </dl>
@@ -977,21 +1085,23 @@ export default function ActivityLogWorkspace({
                       </div>
 
                       <div className="al-inspector-block">
-                        <span className="al-block-label">Event Description</span>
+                        <span className="al-block-label">Details</span>
                         <p className="al-detail-copy">{selectedLog.detail}</p>
                       </div>
 
-                      <div className="al-inspector-block">
-                        <span className="al-block-label">Cryptographic Chain Link (SHA-256)</span>
-                        <div className="al-mono-box" style={{ fontSize: "11px", wordBreak: "break-all" }}>
+                      <details className="al-inspector-block">
+                        <summary className="al-block-label" style={{ cursor: "pointer", userSelect: "none" }}>
+                          Technical Verification Code (SHA-256)
+                        </summary>
+                        <div className="al-mono-box" style={{ fontSize: "11px", wordBreak: "break-all", marginTop: "6px" }}>
                           <div><strong>Prev:</strong> {selectedLog.prevHash}</div>
                           <div style={{ marginTop: "4px" }}><strong>Hash:</strong> {selectedLog.entryHash}</div>
                         </div>
-                      </div>
+                      </details>
                     </div>
                   ) : (
                     <p className="al-empty-inspector">
-                      Select an event row in the audit ledger to view full forensic metadata.
+                      Select any activity row on the left to view its full details.
                     </p>
                   )}
                 </section>
@@ -1013,9 +1123,10 @@ export default function ActivityLogWorkspace({
       <ConfirmPopupModal
         open={confirmPurgeOpen}
         kind="danger"
-        title="Purge Old Archived Logs"
+        eyebrow="Archive Cleanup"
+        title="Delete Old Archived Logs"
         message="Permanently delete all activity records archived for more than 30 days? This action cannot be undone."
-        confirmLabel="Purge Archived Logs"
+        confirmLabel="Delete Archived Logs"
         busy={purgingArchived}
         onConfirm={() => void confirmDeleteArchivedLogs()}
         onCancel={() => setConfirmPurgeOpen(false)}

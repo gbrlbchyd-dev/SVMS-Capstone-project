@@ -3,7 +3,6 @@ import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   ArrowLeft,
   CalendarClock,
-  Check,
   CheckCircle2,
   ClipboardCheck,
   Download,
@@ -21,22 +20,24 @@ import {
 } from "lucide-react";
 import AppHeader from "../components/AppHeader";
 import ReportShellHeader from "../components/ReportShellHeader";
+import StagePipelineRail from "../components/StagePipelineRail";
 import UnifiedSelect from "../components/UnifiedSelect";
 import { UnifiedDatePicker, UnifiedTimePicker } from "../components/UnifiedDateTimePicker";
 import { classifyCaseOffense, formatCaseReference } from "../lib/caseSeverity";
 import { logActivity } from "../lib/logActivity";
 import { handleFormalNameInput } from "../lib/nameFormat";
-import { FloatingPopupToast } from "../components/PopupSystem";
+import { FloatingPopupToast, PopupAlertBanner, UnifiedModal } from "../components/PopupSystem";
 import {
   REPORT_ROLE_CONFIG,
   type ReportRole,
   useReportSubmoduleSwitch,
 } from "../lib/reportNavigation";
-import {
-  exportResolvedCaseSoftCopyPdf,
-  isResolvedCaseStatus,
-  type ResolvedCaseDossier,
-} from "../lib/resolvedCasesPdf";
+import type { ResolvedCaseDossier } from "../lib/resolvedCasesPdf";
+
+const isResolvedCaseStatus = (status?: string | null): boolean => {
+  const s = String(status || "").trim().toLowerCase();
+  return s === "resolved" || s === "closed" || s === "dismissed" || s === "completed" || s === "cleared";
+};
 
 export interface InvestigationReportWorkspaceProps {
   role: ReportRole;
@@ -163,6 +164,17 @@ interface ComplaintSummaryData {
     recommended_action?: ActionType;
     action_matrix?: string;
     case_note?: string;
+    guardian_notified?: number | boolean;
+    guardian_notified_date?: string;
+    guardian_name?: string;
+    guardian_contact?: string;
+    written_notice_issued?: number | boolean;
+    written_notice_issued_at?: string;
+    hearing_schedule_json?: string;
+    statutory_framework?: string;
+    investigating_officer?: string;
+    approving_authority?: string;
+    appeal_status?: string;
   } | null;
   isComplainantVictim: boolean;
   complainant: ComplainantInfo;
@@ -245,6 +257,15 @@ interface FormDataState {
   hasSecondHearing: boolean;
   respondents: RespondentInfo[];
   personsNotified: Person[];
+  guardianNotified: boolean;
+  guardianName: string;
+  guardianContact: string;
+  guardianNotifiedDate: string;
+  writtenNoticeIssued: boolean;
+  writtenNoticeIssuedAt: string;
+  statutoryFramework: string;
+  investigatingOfficer: string;
+  approvingAuthority: string;
   respondentStatement: string;
   complainantStatement: string;
   evidenceSummary: string;
@@ -274,6 +295,15 @@ const ACTIONS: ActionType[] = [
   "Expulsion",
 ];
 const STATUSES: InvestigationStatus[] = ["Under Investigation", "For Hearing", "Resolved"];
+const STATUTORY_FRAMEWORKS = [
+  "DepEd Child Protection Policy (D.O. 40, s. 2012)",
+  "Anti-Bullying Act (RA 10627)",
+  "Safe Spaces Act (RA 11313)",
+  "Anti-Sexual Harassment (RA 7877)",
+  "CHED Grievance / CMO",
+  "Standard School Code",
+] as const;
+const DEPED_BASIC_ED_DEPTS = new Set(["Elementary", "Junior High School", "Senior High School"]);
 const PHASES = [
   "Complaint Summary",
   "Investigation Findings",
@@ -289,6 +319,15 @@ const INITIAL: FormDataState = {
   hasSecondHearing: false,
   respondents: [],
   personsNotified: [],
+  guardianNotified: false,
+  guardianName: "",
+  guardianContact: "",
+  guardianNotifiedDate: "",
+  writtenNoticeIssued: false,
+  writtenNoticeIssuedAt: "",
+  statutoryFramework: "DepEd Child Protection Policy (D.O. 40, s. 2012)",
+  investigatingOfficer: "",
+  approvingAuthority: "",
   respondentStatement: "",
   complainantStatement: "",
   evidenceSummary: "",
@@ -623,6 +662,7 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
   const [toastMessage, setToastMessage] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   const [isExportingSoftCopy, setIsExportingSoftCopy] = useState(false);
+  const [isExportingNotice, setIsExportingNotice] = useState(false);
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [submitType, setSubmitType] = useState<SubmitType>("finalized");
   const isSuperAdmin = !config.fixedDepartment;
@@ -648,16 +688,71 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
           : buildSampleComplaintSummary("1", config.roleLabel);
         if (cancelled) return;
         setSummary(data);
+        const currentActorName =
+          sessionStorage.getItem("fullName") ||
+          localStorage.getItem("fullName") ||
+          sessionStorage.getItem("username") ||
+          localStorage.getItem("username") ||
+          config.roleLabel;
+        const rawNature = String(data.incident?.natureOfComplaint || "").toLowerCase();
+        const deptStr = String(
+          data.respondents?.[0]?.department || data.complainant?.department || "",
+        ).trim();
+        const inferredFramework = rawNature.includes("bully")
+          ? "Anti-Bullying Act (RA 10627)"
+          : rawNature.includes("harass") || rawNature.includes("safe space")
+            ? "Safe Spaces Act (RA 11313)"
+            : DEPED_BASIC_ED_DEPTS.has(deptStr)
+              ? "DepEd Child Protection Policy (D.O. 40, s. 2012)"
+              : deptStr.toLowerCase().includes("college")
+                ? "CHED Grievance / CMO"
+                : "Standard School Code";
+        let parsedHearing: {
+          hearing1?: Hearing;
+          hearing2?: Hearing;
+          hasSecondHearing?: boolean;
+        } | null = null;
+        if (data.investigation?.hearing_schedule_json) {
+          try {
+            parsedHearing = JSON.parse(data.investigation.hearing_schedule_json);
+          } catch {
+            parsedHearing = null;
+          }
+        }
         setFormData((prev) => ({
           ...prev,
           caseRef: data.caseRef,
           currentStatus: data.investigation?.current_status || prev.currentStatus,
+          hearing1: parsedHearing?.hearing1 || prev.hearing1,
+          hearing2: parsedHearing?.hearing2 || prev.hearing2,
+          hasSecondHearing: Boolean(parsedHearing?.hasSecondHearing),
           respondentStatement: data.investigation?.summary_respondent || prev.respondentStatement,
           complainantStatement: data.investigation?.summary_complainant || prev.complainantStatement,
           evidenceSummary: data.investigation?.summary_evidence_witness || prev.evidenceSummary,
           recommendedAction: data.investigation?.recommended_action || prev.recommendedAction,
           actionDetails: data.investigation?.action_matrix || prev.actionDetails,
           officerRemarks: data.investigation?.case_note || prev.officerRemarks,
+          guardianNotified: Boolean(
+            data.investigation?.guardian_notified === 1 ||
+            data.investigation?.guardian_notified === true,
+          ),
+          guardianName:
+            data.investigation?.guardian_name ||
+            data.investigation?.personinvolved_name ||
+            prev.guardianName,
+          guardianContact:
+            data.investigation?.guardian_contact ||
+            data.investigation?.personinvolved_contact ||
+            prev.guardianContact,
+          guardianNotifiedDate: data.investigation?.guardian_notified_date || prev.guardianNotifiedDate,
+          writtenNoticeIssued: Boolean(
+            data.investigation?.written_notice_issued === 1 ||
+            data.investigation?.written_notice_issued === true,
+          ),
+          writtenNoticeIssuedAt: data.investigation?.written_notice_issued_at || prev.writtenNoticeIssuedAt,
+          statutoryFramework: data.investigation?.statutory_framework || inferredFramework,
+          investigatingOfficer: data.investigation?.investigating_officer || currentActorName,
+          approvingAuthority: data.investigation?.approving_authority || prev.approvingAuthority,
           personsNotified: data.investigation
             ? [
               {
@@ -769,7 +864,7 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
     }
   };
 
-  const handleSaveDraft = async (): Promise<boolean> => {
+  const handleSaveDraft = async (statusOverride?: InvestigationStatus): Promise<boolean> => {
     if (isSaving) return false;
     const complaintId = Number(selectedComplaintId);
     if (!Number.isInteger(complaintId) || complaintId <= 0) {
@@ -779,6 +874,24 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
     if (!respondentsContactValid(formData.respondents)) {
       goToStep(0);
       setAlertMessage("Each respondent needs at least a valid email address or contact number (09XXXXXXXXX).");
+      return false;
+    }
+
+    const effectiveStatus = statusOverride || formData.currentStatus;
+    const isResolvedAttempt = isResolvedCaseStatus(effectiveStatus);
+    const isSevereSanction =
+      formData.recommendedAction === "Suspension" || formData.recommendedAction === "Expulsion";
+    const involvesDepEdStudent =
+      formData.respondents.some((r) => DEPED_BASIC_ED_DEPTS.has(r.department)) ||
+      DEPED_BASIC_ED_DEPTS.has(summary?.complainant?.department || "");
+    const hasGuardianDetails =
+      formData.guardianNotified ||
+      Boolean(formData.guardianName.trim() && formData.guardianContact.trim()) ||
+      Boolean(formData.personsNotified.some((p) => p.name.trim() && p.contact.trim()));
+    if (isResolvedAttempt && isSevereSanction && involvesDepEdStudent && !hasGuardianDetails) {
+      setAlertMessage(
+        "DepEd Order No. 40, s. 2012 requires documenting Parent / Guardian Notification (in Stage 1) before finalizing Suspension or Expulsion on a basic education student.",
+      );
       return false;
     }
 
@@ -796,13 +909,27 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
           student_id: primaryRespondent?.studentId || null,
           email: primaryRespondent?.contactNo || "",
           contact_number: primaryRespondent?.contactNumber || "",
-          personinvolved_name: primaryPerson?.name || "",
-          personinvolved_role: primaryPerson?.role || "",
-          personinvolved_contact: primaryPerson?.contact || "",
+          personinvolved_name: primaryPerson?.name || formData.guardianName.trim(),
+          personinvolved_role: primaryPerson?.role || (formData.guardianName.trim() ? "Parent / Guardian" : ""),
+          personinvolved_contact: primaryPerson?.contact || formData.guardianContact.trim(),
+          guardian_notified: formData.guardianNotified,
+          guardian_name: formData.guardianName.trim(),
+          guardian_contact: formData.guardianContact.trim(),
+          guardian_notified_date: formData.guardianNotifiedDate.trim(),
+          written_notice_issued: formData.writtenNoticeIssued,
+          written_notice_issued_at: formData.writtenNoticeIssuedAt.trim(),
+          hearing_schedule_json: JSON.stringify({
+            hearing1: formData.hearing1,
+            hearing2: formData.hearing2,
+            hasSecondHearing: formData.hasSecondHearing,
+          }),
+          statutory_framework: formData.statutoryFramework,
+          investigating_officer: formData.investigatingOfficer.trim(),
+          approving_authority: formData.approvingAuthority.trim(),
           summary_respondent: formData.respondentStatement.trim(),
           summary_complainant: formData.complainantStatement.trim(),
           summary_evidence_witness: formData.evidenceSummary.trim(),
-          current_status: formData.currentStatus,
+          current_status: effectiveStatus,
           recommended_action: formData.recommendedAction,
           action_matrix: formData.actionDetails.trim(),
           case_note: formData.officerRemarks.trim(),
@@ -811,6 +938,7 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
             violation_id: r.violationId || null,
             full_name: r.fullName,
             student_number: r.studentNumber,
+            department: r.department,
             email: r.contactNo,
             contact_number: r.contactNumber,
           })),
@@ -819,6 +947,10 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
       const result = await response.json().catch(() => ({}));
       if (!response.ok) {
         throw new Error(result.error || `Failed to save investigation report (${response.status}).`);
+      }
+
+      if (effectiveStatus !== formData.currentStatus) {
+        setFormData((curr) => ({ ...curr, currentStatus: effectiveStatus }));
       }
 
       const newEvidence = formData.evidenceFiles.filter((e) => !e.uploaded);
@@ -845,7 +977,11 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
       }
 
       window.dispatchEvent(new CustomEvent("svms_incident_updated"));
-      setToastMessage("Investigation draft saved.");
+      setToastMessage(
+        effectiveStatus === "Resolved"
+          ? "Investigation completed and synced to student profile."
+          : "Investigation draft saved.",
+      );
       return true;
     } catch (err) {
       setAlertMessage(err instanceof Error ? err.message : "Failed to save investigation report.");
@@ -856,13 +992,13 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
   };
 
   const handleFinalizeReport = async () => {
-    if (!(await handleSaveDraft())) return;
+    if (!(await handleSaveDraft("Resolved"))) return;
     setSubmitType("finalized");
     setIsSubmitted(true);
   };
 
   const handleSaveResolved = async () => {
-    if (!(await handleSaveDraft())) return;
+    if (!(await handleSaveDraft("Resolved"))) return;
     setSubmitType("resolved");
     setIsSubmitted(true);
   };
@@ -951,7 +1087,6 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
         recommendedAction: formData.recommendedAction,
         actionMatrix: formData.actionDetails,
         caseNote: formData.officerRemarks,
-        assignedOfficer: summary?.assignedOfficer?.fullName || "",
         encodedBy: actor,
         parties,
         evidenceFiles: [
@@ -969,6 +1104,7 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
         ],
       };
 
+      const { exportResolvedCaseSoftCopyPdf } = await import("../lib/resolvedCasesPdf");
       await exportResolvedCaseSoftCopyPdf(dossier, actor);
       await logActivity({
         action: "download",
@@ -981,6 +1117,69 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
       setAlertMessage(err instanceof Error ? err.message : "Failed to download case soft copy.");
     } finally {
       setIsExportingSoftCopy(false);
+    }
+  };
+
+  const handleIssueWrittenNoticePdf = async () => {
+    if (isExportingNotice) return;
+    try {
+      setIsExportingNotice(true);
+      const actor =
+        sessionStorage.getItem("fullName") ||
+        localStorage.getItem("fullName") ||
+        sessionStorage.getItem("username") ||
+        localStorage.getItem("username") ||
+        config.roleLabel;
+      const { exportWrittenNoticePdf } = await import("../lib/dueProcessNoticePdf");
+      await exportWrittenNoticePdf({
+        complaintId: Number(selectedComplaintId) || 0,
+        caseRef: formData.caseRef,
+        department:
+          formData.respondents.map((r) => r.department).filter(Boolean).join(", ") ||
+          summary?.complainant.department ||
+          "General",
+        statutoryFramework: formData.statutoryFramework,
+        natureOfComplaint: summary?.incident.natureOfComplaint || "Student Violation",
+        complaintDetails: summary?.incident.additionalRemarks || formData.complainantStatement,
+        dateFiled: summary?.dateFiled,
+        incidentDate: summary?.incident.dateOfIncident,
+        incidentTime: summary?.incident.timeOfIncident,
+        incidentLocation: summary?.incident.location,
+        respondents: formData.respondents.map((r) => ({
+          name: r.fullName,
+          studentNumber: r.studentNumber,
+          department: r.department,
+          yearLevel: r.yearLevel,
+          section: r.section,
+          contact: r.contactNumber || r.contactNo,
+        })),
+        guardianName: formData.guardianName || formData.personsNotified[0]?.name || "",
+        guardianContact: formData.guardianContact || formData.personsNotified[0]?.contact || "",
+        guardianNotifiedDate: formData.guardianNotifiedDate || new Date().toISOString().slice(0, 10),
+        hearing1: formData.hearing1,
+        hearing2: formData.hearing2,
+        hasSecondHearing: formData.hasSecondHearing,
+        investigatingOfficer: formData.investigatingOfficer || actor,
+        approvingAuthority: formData.approvingAuthority,
+        issuedBy: actor,
+      });
+      const issuedAt = new Date().toISOString();
+      handleUpdate({
+        writtenNoticeIssued: true,
+        writtenNoticeIssuedAt: issuedAt,
+        guardianNotifiedDate: formData.guardianNotifiedDate || issuedAt.slice(0, 10),
+      });
+      await logActivity({
+        action: "download",
+        performed_by: actor,
+        affected: formData.caseRef,
+        detail: `Issued Printable Written Notice & Parent Summons PDF (${formData.caseRef})`,
+      }).catch(() => undefined);
+      setToastMessage(`Written Notice PDF issued for ${formData.caseRef}.`);
+    } catch (err) {
+      setAlertMessage(err instanceof Error ? err.message : "Failed to generate Written Notice PDF.");
+    } finally {
+      setIsExportingNotice(false);
     }
   };
 
@@ -1010,12 +1209,12 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
     ];
   }, [formData]);
 
-const PHASE_SUBTITLES = [
-  "Parties, contacts & case intake",
-  "Statements & evidence summary",
-  "Status, hearings & notifications",
-  "Sanction matrix & final sign-off",
-];
+  const PHASE_SUBTITLES = [
+    "Parties, contacts & case intake",
+    "Statements & evidence summary",
+    "Status, hearings & notifications",
+    "Sanction matrix & final sign-off",
+  ];
 
   const investigationStages = useMemo(
     () =>
@@ -1052,7 +1251,7 @@ const PHASE_SUBTITLES = [
               role={role}
               activeSection="investigation"
               switchState={subSwitch}
-              eyebrow="Investigation Dossier"
+              eyebrow="Investigation Report"
               title="Case Report"
               titleBadge={
                 formData.caseRef && headerCaseTheme ? (
@@ -1066,7 +1265,7 @@ const PHASE_SUBTITLES = [
                   </span>
                 ) : null
               }
-              subtitle="Document statements, review attached complaint evidence, update case disposition, and finalize officer recommendations."
+              subtitle="Document statements, review attached complaint evidence, update case status, and finalize guidance recommendations."
               actions={
                 <Link to={config.routes.investigation} className="rpt-btn rpt-btn-secondary">
                   <ArrowLeft size={15} aria-hidden="true" />
@@ -1076,18 +1275,12 @@ const PHASE_SUBTITLES = [
             />
 
             {alertMessage && (
-              <div
-                className="rpt-panel"
-                role="alert"
-                style={{ borderColor: "#fecaca", background: "#fef2f2" }}
-              >
-                <div
-                  className="rpt-panel-body"
-                  style={{ padding: "12px 16px", color: "#b91c1c", fontSize: 13, fontWeight: 600 }}
-                >
-                  {alertMessage}
-                </div>
-              </div>
+              <PopupAlertBanner
+                kind="error"
+                compact
+                message={alertMessage}
+                onDismiss={() => setAlertMessage("")}
+              />
             )}
 
             <div key={`${role}-report`} className={`rpt-grid rpt-switch-stage ${subSwitch.switchDirClass}`}>
@@ -1104,83 +1297,26 @@ const PHASE_SUBTITLES = [
                   </span>
                 </div>
 
-                {/* Refactored Multi-Stage Investigation Process Rail */}
-                <div className="cf-stage-rail" aria-label="Investigation workflow stages">
-                  <div className="cf-stage-summary">
-                    <div className="cf-stage-summary-left">
-                      <span className="cf-stage-eyebrow">
-                        Stage {currentStep + 1} of {investigationStages.length}
-                      </span>
-                      <span className="cf-stage-active-desc">
-                        {investigationStages[currentStep]?.label || visiblePhases[0]} —{" "}
-                        {investigationStages[currentStep]?.subtitle || ""}
-                      </span>
-                    </div>
-
-                    <div className="cf-stage-summary-right">
-                      <span className="cf-stage-progress-pill">
-                        {investigationStages.filter((st) => st.done).length}/
-                        {investigationStages.length} Ready
-                      </span>
-                      <div className="cf-stage-progress-bar" aria-hidden="true">
-                        <div
-                          className="cf-stage-progress-fill"
-                          style={{
-                            width: `${((currentStep + 1) / Math.max(1, investigationStages.length)) * 100}%`,
-                          }}
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div
-                    className={`cf-stage-grid ${investigationStages.length === 3 ? "is-cols-3" : ""}`}
-                    role="tablist"
-                    aria-label="Investigation workflow phases"
-                  >
-                    {investigationStages.map((st) => {
-                      const isActive = currentStep === st.idx;
-                      const stateLabel = isActive
-                        ? "Active"
-                        : st.done
-                          ? "Complete"
-                          : `Step ${st.num}`;
-                      return (
-                        <button
-                          key={st.label}
-                          type="button"
-                          role="tab"
-                          aria-selected={isActive}
-                          className={`cf-stage-card ${
-                            isActive ? "is-active" : st.done ? "is-done" : ""
-                          }`}
-                          onClick={() => goToStep(st.idx)}
-                        >
-                          <div className="cf-stage-node-row">
-                            <span className="cf-stage-node" aria-hidden="true">
-                              {st.done && !isActive ? (
-                                <Check size={12} strokeWidth={2.75} />
-                              ) : (
-                                st.num
-                              )}
-                            </span>
-                            <span className="cf-stage-line" aria-hidden="true" />
-                            <span className="cf-stage-status">{stateLabel}</span>
-                          </div>
-                          <span className="cf-stage-title">{st.label}</span>
-                          <span className="cf-stage-subtitle">{st.subtitle}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+                {/* Unified Multi-Stage Investigation Process Rail */}
+                <StagePipelineRail
+                  ariaLabel="Investigation workflow phases"
+                  activeStep={currentStep}
+                  onSelectStep={(stepNum) => goToStep(stepNum)}
+                  stages={investigationStages.map((st) => ({
+                    id: st.label,
+                    stepNumber: st.idx,
+                    label: st.label,
+                    subtitle: st.subtitle,
+                    done: st.done,
+                  }))}
+                />
 
                 <div
                   key={`report-phase-${currentStep}`}
                   className={`rpt-panel-body rpt-form-stack ${switchDir === "right" ? "rpt-anim-right" : "rpt-anim-left"}`}
                 >
                   {summaryLoading || !summary ? (
-                    <div className="rpt-empty-state">Loading complaint dossier details...</div>
+                    <div className="rpt-empty-state">Loading complaint case details...</div>
                   ) : currentStep === 0 ? (
                     <>
                       {/* Phase 0: Complaint Overview */}
@@ -1417,6 +1553,86 @@ const PHASE_SUBTITLES = [
                           })}
                         </div>
                       </div>
+
+                      {/* Philippine Due Process & Parent/Guardian Notification */}
+                      <div className="rpt-form-section">
+                        <div className="rpt-form-section-head">
+                          <h3 className="rpt-form-section-title">
+                            <ShieldCheck size={15} color="#047857" aria-hidden="true" />
+                            Written Notice &amp; Parent / Guardian Due Process
+                          </h3>
+                          <button
+                            type="button"
+                            className="rpt-btn rpt-btn-secondary rpt-btn-sm"
+                            disabled={isExportingNotice}
+                            onClick={() => void handleIssueWrittenNoticePdf()}
+                          >
+                            <Download size={14} aria-hidden="true" />
+                            <span>
+                              {isExportingNotice
+                                ? "Generating Notice..."
+                                : formData.writtenNoticeIssued
+                                  ? "Re-Issue Written Notice PDF"
+                                  : "Issue Written Notice / Summons PDF"}
+                            </span>
+                          </button>
+                        </div>
+                        <div className="rpt-form-section-body">
+                          <div className="rpt-form-grid-3">
+                            <div className="rpt-field">
+                              <label className="rpt-label">Parent / Legal Guardian Name</label>
+                              <input
+                                className="rpt-input"
+                                placeholder="Full name of parent or legal guardian"
+                                value={formData.guardianName}
+                                onChange={(e) =>
+                                  handleFormalNameInput(e.target, (name) =>
+                                    handleUpdate({ guardianName: name }),
+                                  )
+                                }
+                              />
+                            </div>
+                            <div className="rpt-field">
+                              <label className="rpt-label">Guardian Contact (09... or email)</label>
+                              <input
+                                className="rpt-input"
+                                placeholder="09XXXXXXXXX or email"
+                                value={formData.guardianContact}
+                                onChange={(e) => handleUpdate({ guardianContact: e.target.value })}
+                              />
+                            </div>
+                            <div className="rpt-field">
+                              <label className="rpt-label">Date Notice Sent / Served</label>
+                              <UnifiedDatePicker
+                                value={formData.guardianNotifiedDate}
+                                onChange={(e) => handleUpdate({ guardianNotifiedDate: e.target.value })}
+                              />
+                            </div>
+                          </div>
+
+                          <label
+                            className={`rpt-check-card ${formData.guardianNotified ? "is-checked" : ""}`}
+                            style={{ padding: "10px 12px" }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={formData.guardianNotified}
+                              onChange={(e) =>
+                                handleUpdate({
+                                  guardianNotified: e.target.checked,
+                                  guardianNotifiedDate:
+                                    e.target.checked && !formData.guardianNotifiedDate
+                                      ? new Date().toISOString().slice(0, 10)
+                                      : formData.guardianNotifiedDate,
+                                })
+                              }
+                            />
+                            <span style={{ fontSize: 12.5, lineHeight: 1.45 }}>
+                              Parent / legal guardian has been notified of the specific charges, rules violated, and right to participate (required for DepEd Order No. 40, s. 2012 cases before imposing Suspension or Expulsion).
+                            </span>
+                          </label>
+                        </div>
+                      </div>
                     </>
                   ) : currentStep === 1 ? (
                     /* Phase 1: Investigation Findings */
@@ -1560,6 +1776,21 @@ const PHASE_SUBTITLES = [
                               ))}
                             </UnifiedSelect>
                           </div>
+
+                          <div className="rpt-field">
+                            <label className="rpt-label">Applicable School / DepEd / CHED Policy</label>
+                            <UnifiedSelect
+                              className="rpt-select"
+                              value={formData.statutoryFramework}
+                              onChange={(e) => handleUpdate({ statutoryFramework: e.target.value })}
+                            >
+                              {STATUTORY_FRAMEWORKS.map((fw) => (
+                                <option key={fw} value={fw}>
+                                  {fw}
+                                </option>
+                              ))}
+                            </UnifiedSelect>
+                          </div>
                         </div>
 
                         {formData.currentStatus === "For Hearing" && (
@@ -1692,7 +1923,7 @@ const PHASE_SUBTITLES = [
                               fontSize: 13,
                             }}
                           >
-                            Marked as <strong>Resolved</strong>. You can complete and close this dossier directly below without entering punitive recommendations.
+                            Marked as <strong>Resolved</strong>. You can complete and close this case file directly below without adding corrective actions.
                           </div>
                         )}
                       </div>
@@ -1754,6 +1985,51 @@ const PHASE_SUBTITLES = [
                             }
                           />
                         </div>
+
+                        <div className="rpt-form-grid">
+                          <div className="rpt-field">
+                            <label className="rpt-label">Investigating Officer / Counselor</label>
+                            <input
+                              className="rpt-input"
+                              placeholder="Guidance Counselor or Case Investigator"
+                              value={formData.investigatingOfficer}
+                              onChange={(e) =>
+                                handleUpdate({ investigatingOfficer: e.target.value })
+                              }
+                            />
+                          </div>
+                          <div className="rpt-field">
+                            <label className="rpt-label">Approving Authority (School Head / Committee)</label>
+                            <input
+                              className="rpt-input"
+                              placeholder="Principal, Dean, or Discipline Chair (impartial sign-off)"
+                              value={formData.approvingAuthority}
+                              onChange={(e) =>
+                                handleUpdate({ approvingAuthority: e.target.value })
+                              }
+                            />
+                          </div>
+                        </div>
+
+                        {(formData.recommendedAction === "Suspension" ||
+                          formData.recommendedAction === "Expulsion") &&
+                          !formData.guardianNotified &&
+                          !(formData.guardianName.trim() && formData.guardianContact.trim()) && (
+                            <div
+                              role="note"
+                              style={{
+                                padding: "10px 12px",
+                                borderRadius: 8,
+                                background: "#fffbeb",
+                                border: "1px solid #fde68a",
+                                color: "#92400e",
+                                fontSize: 12.2,
+                                lineHeight: 1.5,
+                              }}
+                            >
+                              <strong>DepEd Order No. 40, s. 2012 Reminder:</strong> Confirm Parent / Guardian notification in Stage 1 before finalizing <strong>{formData.recommendedAction}</strong> on a basic education student.
+                            </div>
+                          )}
 
                         <label className={`rpt-check-card ${formData.certified ? "is-checked" : ""}`} style={{ padding: "12px 14px" }}>
                           <input
@@ -1831,7 +2107,7 @@ const PHASE_SUBTITLES = [
                   <div className="rpt-panel-head">
                     <div className="rpt-panel-title-group">
                       <ShieldCheck size={16} strokeWidth={1.75} color="#047857" aria-hidden="true" />
-                      <h2 className="rpt-panel-title">Case Dossier Context</h2>
+                      <h2 className="rpt-panel-title">Case Details</h2>
                     </div>
                   </div>
                   <div className="rpt-context-kv">
@@ -1875,7 +2151,7 @@ const PHASE_SUBTITLES = [
                       </span>
                     </div>
                     <div className="rpt-kv-row">
-                      <span className="rpt-kv-label">Disposition</span>
+                      <span className="rpt-kv-label">Case Outcome</span>
                       <span>
                         <span
                           className={`rpt-badge ${formData.currentStatus === "Resolved"
@@ -1896,7 +2172,7 @@ const PHASE_SUBTITLES = [
                   <div className="rpt-panel-head">
                     <div className="rpt-panel-title-group">
                       <CheckCircle2 size={16} strokeWidth={1.75} color="#047857" aria-hidden="true" />
-                      <h2 className="rpt-panel-title">Dossier Checklist</h2>
+                      <h2 className="rpt-panel-title">Report Checklist</h2>
                     </div>
                   </div>
                   <div className="rpt-checklist">
@@ -1927,53 +2203,53 @@ const PHASE_SUBTITLES = [
         </main>
       </div>
 
-      {isSubmitted && (
-        <div className="rpt-modal-backdrop" role="dialog" aria-modal="true">
-          <div className="rpt-modal">
-            <div className="rpt-modal-head">
-              <h2 className="rpt-modal-title">
-                {submitType === "resolved"
-                  ? "Resolved Report Saved"
-                  : "Investigation Report Finalized"}
-              </h2>
-            </div>
-            <div className="rpt-modal-body">
-              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                <CheckCircle2 size={28} color="#047857" />
-                <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55, color: "#334155" }}>
-                  Case <strong>{formData.caseRef}</strong> has been updated under status{" "}
-                  <strong>{formData.currentStatus}</strong>.
-                </p>
-              </div>
-            </div>
-            <div className="rpt-modal-foot">
-              {isSuperAdmin && (submitType === "resolved" || isResolvedCaseStatus(formData.currentStatus)) && (
-                <button
-                  type="button"
-                  className="rpt-btn rpt-btn-secondary"
-                  disabled={isExportingSoftCopy}
-                  onClick={() => void handleDownloadSavedSoftCopy()}
-                >
-                  <Download size={15} color="#047857" aria-hidden="true" />
-                  <span>{isExportingSoftCopy ? "Generating PDF..." : "Download Soft Copy (PDF)"}</span>
-                </button>
-              )}
+      <UnifiedModal
+        open={isSubmitted}
+        onClose={() => navigate(config.routes.investigation)}
+        size="md"
+        className="svms-modal-card--w540"
+        tone="emerald"
+        eyebrow="Investigation Case File"
+        title={
+          submitType === "resolved"
+            ? "Resolved Report Saved"
+            : "Investigation Report Finalized"
+        }
+        subtitle={`Case ${formData.caseRef} updated under status ${formData.currentStatus}.`}
+        icon={<CheckCircle2 size={18} strokeWidth={2} />}
+        footer={
+          <>
+            {isSuperAdmin && (submitType === "resolved" || isResolvedCaseStatus(formData.currentStatus)) && (
               <button
                 type="button"
-                className="rpt-btn rpt-btn-primary"
-                onClick={() => navigate(config.routes.investigation)}
+                className="svms-popup-btn svms-popup-btn--secondary"
+                disabled={isExportingSoftCopy}
+                onClick={() => void handleDownloadSavedSoftCopy()}
               >
-                Return to Investigation Queue
+                <Download size={15} color="#047857" aria-hidden="true" />
+                <span>{isExportingSoftCopy ? "Generating PDF..." : "Download Soft Copy (PDF)"}</span>
               </button>
-            </div>
-          </div>
-        </div>
-      )}
+            )}
+            <button
+              type="button"
+              className="svms-popup-btn svms-popup-btn--primary"
+              onClick={() => navigate(config.routes.investigation)}
+            >
+              Return to Investigation Queue
+            </button>
+          </>
+        }
+      >
+        <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.6, color: "#334155" }}>
+          Case <strong>{formData.caseRef}</strong> has been updated under status{" "}
+          <strong>{formData.currentStatus}</strong>.
+        </p>
+      </UnifiedModal>
 
       {toastMessage && (
         <FloatingPopupToast
           kind="success"
-          title="Investigation Dossier"
+          title="Investigation Case File"
           message={toastMessage}
           onDismiss={() => setToastMessage("")}
         />

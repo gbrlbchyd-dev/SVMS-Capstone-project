@@ -1,7 +1,7 @@
 import {
   Building2,
   Check,
-  CheckCircle2,
+  Clock,
   Copy,
   Database,
   Download,
@@ -15,17 +15,31 @@ import {
   Smartphone,
   Trash2,
   Upload,
-  X,
 } from "lucide-react";
+import { recordServerTimeOffset, useTotpCountdown } from "../lib/totpTimer";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import AdminSidebar, { type SidebarVariant } from "../components/AdminSidebar";
 import AppHeader from "../components/AppHeader";
 import { useSettingsSubmoduleSwitch } from "../lib/settingsNavigation";
-import { ConfirmPopupModal, FloatingPopupToast, type PopupKind } from "../components/PopupSystem";
+import { SettingsBreadcrumb } from "../components/SettingsSubmoduleBar";
+import {
+  ConfirmPopupModal,
+  FloatingPopupToast,
+  PopupAlertBanner,
+  UnifiedModal,
+  type PopupKind,
+} from "../components/PopupSystem";
 import SecurityPasswordModal from "../components/SecurityPasswordModal";
 import StudentDatabaseImportModal from "../components/StudentDatabaseImportModal";
 import { formatFormalNameInput, handleFormalNameInput } from "../lib/nameFormat";
+import { CONTACT_NUMBER_MAX_DIGITS, sanitizeContactNumber } from "../lib/contactNumber";
+import {
+  DEFAULT_RECOVERY_KEY_LENGTH,
+  RECOVERY_KEY_LENGTH_OPTIONS,
+  formatRecoveryKeyPreview,
+} from "../lib/recoveryKeyOptions";
 import { UnifiedDatePicker } from "../components/UnifiedDateTimePicker";
+import UnifiedSelect from "../components/UnifiedSelect";
 
 export interface SettingsProfileProps {
   moduleName?: string;
@@ -55,6 +69,7 @@ interface ProfileData {
   officeHours?: string;
   officeVenue?: string;
   remainingRecoveryKeys: number;
+  recoveryKeyLength: number;
   twoFactorEnabled: boolean;
   lastLogin: string;
 }
@@ -180,6 +195,7 @@ export default function AdminProfileSettings({
     officeHours: "Mon-Fri 1:00 PM - 4:00 PM",
     officeVenue: "Guidance Office",
     remainingRecoveryKeys: 5,
+    recoveryKeyLength: DEFAULT_RECOVERY_KEY_LENGTH,
     twoFactorEnabled: false,
     lastLogin: "",
   });
@@ -235,18 +251,24 @@ export default function AdminProfileSettings({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [isDrawing, setIsDrawing] = useState(false);
 
-  // Recovery Keys Modal
+  // Recovery Keys Modal & Parameterized Length Settings
   const [showRecoveryModal, setShowRecoveryModal] = useState(false);
   const [recoveryStep, setRecoveryStep] = useState<"auth" | "display">("auth");
   const [recoveryPassword, setRecoveryPassword] = useState("");
   const [recoveryTotp, setRecoveryTotp] = useState("");
+  const [selectedRecoveryKeyLength, setSelectedRecoveryKeyLength] = useState<number>(DEFAULT_RECOVERY_KEY_LENGTH);
+  const [policySuperKeyLength, setPolicySuperKeyLength] = useState<number>(DEFAULT_RECOVERY_KEY_LENGTH);
+  const [policySubKeyLength, setPolicySubKeyLength] = useState<number>(DEFAULT_RECOVERY_KEY_LENGTH);
+  const [savingRecoveryPolicy, setSavingRecoveryPolicy] = useState(false);
   const [freshRecoveryKeys, setFreshRecoveryKeys] = useState<string[]>([]);
+  const [generatedRecoveryKeyLength, setGeneratedRecoveryKeyLength] = useState<number>(DEFAULT_RECOVERY_KEY_LENGTH);
   const [recoveryBusy, setRecoveryBusy] = useState(false);
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const [copiedKeys, setCopiedKeys] = useState(false);
 
   // 2FA Migration Modal
   const [showMigrateModal, setShowMigrateModal] = useState(false);
+  const totpSecondsLeft = useTotpCountdown(showMigrateModal);
   const [migrateStep, setMigrateStep] = useState<1 | 2>(1);
   const [migratePassword, setMigratePassword] = useState("");
   const [migrateCurrentTotp, setMigrateCurrentTotp] = useState("");
@@ -371,9 +393,30 @@ export default function AdminProfileSettings({
           officeHours: data.office_hours || "Mon-Fri 1:00 PM - 4:00 PM",
           officeVenue: data.office_venue || "Guidance Office",
           remainingRecoveryKeys: data.remaining_recovery_keys ?? 5,
+          recoveryKeyLength: Number(data.recovery_key_length) || DEFAULT_RECOVERY_KEY_LENGTH,
           twoFactorEnabled: !!data.two_factor_enabled,
           lastLogin: data.last_login ? new Date(data.last_login).toLocaleString() : "First session recorded",
         });
+        const ownLength = Number(data.recovery_key_length) || DEFAULT_RECOVERY_KEY_LENGTH;
+        setSelectedRecoveryKeyLength(ownLength);
+
+        fetch("/api/auth/recovery/settings", { cache: "no-store" })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((policy: { superAdminKeyLength?: number; subAdminKeyLength?: number; recoveryKeyLength?: number } | null) => {
+            if (!policy) return;
+            if (typeof policy.superAdminKeyLength === "number") {
+              setPolicySuperKeyLength(policy.superAdminKeyLength);
+            }
+            if (typeof policy.subAdminKeyLength === "number") {
+              setPolicySubKeyLength(policy.subAdminKeyLength);
+            }
+            if (typeof policy.recoveryKeyLength === "number") {
+              setSelectedRecoveryKeyLength(policy.recoveryKeyLength);
+            }
+          })
+          .catch(() => {
+            // Non-blocking fallback to profile length
+          });
 
         if (data.full_name) {
           sessionStorage.setItem("fullName", data.full_name);
@@ -390,7 +433,7 @@ export default function AdminProfileSettings({
           prcValidityDate: data.prc_validity_date || "",
           officeHours: data.office_hours || "Mon-Fri 1:00 PM - 4:00 PM",
           officeVenue: data.office_venue || "Guidance Office",
-          contact: data.contact || "",
+          contact: sanitizeContactNumber(data.contact || ""),
           address: data.address || "",
         });
 
@@ -495,7 +538,7 @@ export default function AdminProfileSettings({
       prcValidityDate: profile.prcValidityDate || "",
       officeHours: profile.officeHours || "Mon-Fri 1:00 PM - 4:00 PM",
       officeVenue: profile.officeVenue || "Guidance Office",
-      contact: profile.phone || "",
+      contact: sanitizeContactNumber(profile.phone || ""),
       address: profile.address || "",
     });
     setCredentialsError(null);
@@ -510,17 +553,6 @@ export default function AdminProfileSettings({
       }
     };
   }, []);
-
-  useEffect(() => {
-    if (!isEditingCredentials || isClosingCredentials || savingCredentials) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        closeCredentialsModal();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [closeCredentialsModal, isClosingCredentials, isEditingCredentials, savingCredentials]);
 
   // ─── CANVAS DRAWING LOGIC ──────────────────────────────────────────────────
 
@@ -599,9 +631,13 @@ export default function AdminProfileSettings({
         setShowSignatureModal(false);
         setUploadPreview(null);
         showSuccessToast("Official digital signature successfully adopted!");
+      } else {
+        const errData = (await res.json().catch(() => ({}))) as { error?: string };
+        showErrorToast(errData.error || "Could not save digital signature.");
       }
     } catch (e) {
       console.error("Signature save error:", e);
+      showErrorToast("Could not save digital signature.");
     }
   };
 
@@ -781,6 +817,47 @@ export default function AdminProfileSettings({
 
   // ─── RECOVERY KEYS REGENERATION ───────────────────────────────────────────
 
+  const handleSaveRecoveryLengthPolicy = async (target: "own" | "super_admin" | "sub_admin", nextLength: number) => {
+    setSavingRecoveryPolicy(true);
+    try {
+      const payload =
+        target === "super_admin"
+          ? { superAdminKeyLength: nextLength }
+          : target === "sub_admin"
+            ? { subAdminKeyLength: nextLength }
+            : { recoveryKeyLength: nextLength };
+      const res = await fetch("/api/auth/recovery/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showErrorToast(data.error || "Failed to update recovery key length preference.");
+        return;
+      }
+      if (typeof data.superAdminKeyLength === "number") {
+        setPolicySuperKeyLength(data.superAdminKeyLength);
+      }
+      if (typeof data.subAdminKeyLength === "number") {
+        setPolicySubKeyLength(data.subAdminKeyLength);
+      }
+      if (typeof data.recoveryKeyLength === "number") {
+        setSelectedRecoveryKeyLength(data.recoveryKeyLength);
+        setProfile((prev) => ({ ...prev, recoveryKeyLength: data.recoveryKeyLength }));
+      }
+      setToastNotice({
+        kind: "success",
+        title: "Recovery Key Policy Saved",
+        message: `Recovery key length saved (${nextLength} characters per key).`,
+      });
+    } catch {
+      showErrorToast("Could not save recovery key length setting.");
+    } finally {
+      setSavingRecoveryPolicy(false);
+    }
+  };
+
   const handleRegenerateRecovery = async (e: FormEvent) => {
     e.preventDefault();
     setRecoveryBusy(true);
@@ -789,14 +866,29 @@ export default function AdminProfileSettings({
       const res = await fetch("/api/auth/recovery/regenerate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ currentPassword: recoveryPassword, totpCode: recoveryTotp }),
+        body: JSON.stringify({
+          currentPassword: recoveryPassword,
+          totpCode: recoveryTotp,
+          recoveryKeyLength: selectedRecoveryKeyLength,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
         setRecoveryError(data.error || "Failed to regenerate recovery keys.");
       } else {
+        const appliedLen = Number(data.recoveryKeyLength || selectedRecoveryKeyLength);
         setFreshRecoveryKeys(data.recoveryCodes);
-        setProfile((prev) => ({ ...prev, remainingRecoveryKeys: data.recoveryCodes.length }));
+        setGeneratedRecoveryKeyLength(appliedLen);
+        setProfile((prev) => ({
+          ...prev,
+          remainingRecoveryKeys: data.recoveryCodes.length,
+          recoveryKeyLength: appliedLen,
+        }));
+        if (isSuperAdmin) {
+          setPolicySuperKeyLength(appliedLen);
+        } else {
+          setPolicySubKeyLength(appliedLen);
+        }
         setRecoveryStep("display");
       }
     } catch (err) {
@@ -848,6 +940,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
         body: JSON.stringify({ currentPassword: migratePassword, totpCode: migrateCurrentTotp }),
       });
       const data = await res.json();
+      if (data.serverTimeMs) recordServerTimeOffset(data.serverTimeMs);
       if (!res.ok) {
         setMigrateError(data.error || "Verification failed.");
       } else {
@@ -922,7 +1015,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
         setShowBackupModal(false);
         setBackupPassword("");
         setBackupTotp("");
-        showSuccessToast("AES-256-GCM encrypted snapshot (.svms-enc) downloaded!");
+        showSuccessToast("Encrypted database backup (.svms-enc) downloaded.");
       }
     } catch {
       setBackupError("Encrypted backup generation failed.");
@@ -980,7 +1073,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
         if (mode === "restore") {
           showSuccessToast("Encrypted .svms-enc database snapshot verified and restored!");
         } else {
-          showSuccessToast("SVMSENC1 AES-256-GCM envelope & AuthTag verified!");
+          showSuccessToast("Backup file verified successfully.");
         }
       }
     } catch {
@@ -1005,9 +1098,13 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
         setInstSettings({ ...instDraft });
         setShowInstModal(false);
         showSuccessToast("Institutional letterhead and seal settings updated!");
+      } else {
+        const errData = (await res.json().catch(() => ({}))) as { error?: string };
+        showErrorToast(errData.error || "Could not update institutional settings.");
       }
     } catch (e) {
       console.error(e);
+      showErrorToast("Could not update institutional settings.");
     } finally {
       setSavingInst(false);
     }
@@ -1068,11 +1165,12 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
             {/* Compact Enterprise Header Bar */}
             <header className="ps-header-bar">
               <div className="ps-header-left">
+                <SettingsBreadcrumb variant={sidebarVariant} currentLabel="Profile & Account Security" />
                 <div className="ps-header-title-row">
                   <h1 className="ps-header-title">Profile & Account Security</h1>
                   <span className="ps-header-chip">
                     {isSuperAdmin
-                      ? "System Authority"
+                      ? "Super Admin"
                       : `${resolvedDepartment || "Department"} Counselor`}
                   </span>
                 </div>
@@ -1082,7 +1180,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                 </p>
               </div>
 
-              <div className="ps-header-actions">
+              <div className="ps-header-actions svms-common-region" role="group" aria-label="Profile settings actions">
                 {isSuperAdmin && (
                   <button
                     type="button"
@@ -1296,8 +1394,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                           <span className="ps-setting-title">Account Password</span>
                         </div>
                         <p className="ps-setting-desc">
-                          Update your institutional sign-in password protected with salted scrypt
-                          key derivation.
+                          Update your account password to keep your sign-in protected.
                         </p>
                       </div>
                       <button
@@ -1318,12 +1415,12 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                           <span className="ps-setting-title">Authenticator (2FA)</span>
                           <span className="ps-badge green">
                             <span className="ps-status-dot" aria-hidden="true" />
-                            TOTP SHA-1 Active
+                            2FA Active
                           </span>
                         </div>
                         <p className="ps-setting-desc">
-                          Migrate your time-based one-time password authenticator credential to a
-                          new mobile device after verifying your current code.
+                          Move your 2-step authenticator app to a new mobile device after verifying
+                          your current code.
                         </p>
                       </div>
                       <button
@@ -1352,10 +1449,13 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                           <span className="ps-badge amber ps-mono">
                             {profile.remainingRecoveryKeys} / 5 Available
                           </span>
+                          <span className="ps-badge blue ps-mono">
+                            {profile.recoveryKeyLength} Chars/Key
+                          </span>
                         </div>
                         <p className="ps-setting-desc">
                           Single-use emergency recovery keys grant access if your authenticator
-                          device is lost or de-synced.
+                          device is lost or de-synced. Choose key length during regeneration or below.
                         </p>
                       </div>
                       <button
@@ -1366,12 +1466,89 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                           setRecoveryPassword("");
                           setRecoveryTotp("");
                           setRecoveryError(null);
+                          setSelectedRecoveryKeyLength(profile.recoveryKeyLength || DEFAULT_RECOVERY_KEY_LENGTH);
                           setShowRecoveryModal(true);
                         }}
                       >
                         <RefreshCw size={15} strokeWidth={1.75} />
                         Regenerate Recovery Keys
                       </button>
+                    </div>
+
+                    <hr className="ps-divider" />
+
+                    <div className="ps-setting-row">
+                      <div className="ps-setting-copy">
+                        <div className="ps-setting-title-line">
+                          <span className="ps-setting-title">Recovery Key Length Preference</span>
+                          <span className="ps-badge green ps-mono">
+                            {formatRecoveryKeyPreview(isSuperAdmin ? policySuperKeyLength : selectedRecoveryKeyLength)}
+                          </span>
+                        </div>
+                        <p className="ps-setting-desc">
+                          {isSuperAdmin
+                            ? "Configure default recovery key length for newly generated Super Admin and Sub Admin vaults."
+                            : "Choose how long your Sub Admin recovery keys should be when newly generated or replaced."}
+                        </p>
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                        {isSuperAdmin ? (
+                          <>
+                            <div style={{ minWidth: 195 }}>
+                              <label htmlFor="ps-policy-super-len" className="ps-setting-desc" style={{ display: "block", fontSize: 11, fontWeight: 700, marginBottom: 4 }}>
+                                Super Admin Keys
+                              </label>
+                              <UnifiedSelect
+                                id="ps-policy-super-len"
+                                value={String(policySuperKeyLength)}
+                                disabled={savingRecoveryPolicy}
+                                onChange={(e) => void handleSaveRecoveryLengthPolicy("super_admin", Number(e.target.value))}
+                              >
+                                {RECOVERY_KEY_LENGTH_OPTIONS.map((opt) => (
+                                  <option key={opt.length} value={opt.length}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </UnifiedSelect>
+                            </div>
+                            <div style={{ minWidth: 195 }}>
+                              <label htmlFor="ps-policy-sub-len" className="ps-setting-desc" style={{ display: "block", fontSize: 11, fontWeight: 700, marginBottom: 4 }}>
+                                Sub Admin Keys
+                              </label>
+                              <UnifiedSelect
+                                id="ps-policy-sub-len"
+                                value={String(policySubKeyLength)}
+                                disabled={savingRecoveryPolicy}
+                                onChange={(e) => void handleSaveRecoveryLengthPolicy("sub_admin", Number(e.target.value))}
+                              >
+                                {RECOVERY_KEY_LENGTH_OPTIONS.map((opt) => (
+                                  <option key={opt.length} value={opt.length}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </UnifiedSelect>
+                            </div>
+                          </>
+                        ) : (
+                          <div style={{ minWidth: 220 }}>
+                            <label htmlFor="ps-policy-own-len" className="ps-setting-desc" style={{ display: "block", fontSize: 11, fontWeight: 700, marginBottom: 4 }}>
+                              Sub Admin Key Length
+                            </label>
+                            <UnifiedSelect
+                              id="ps-policy-own-len"
+                              value={String(selectedRecoveryKeyLength)}
+                              disabled={savingRecoveryPolicy}
+                              onChange={(e) => void handleSaveRecoveryLengthPolicy("own", Number(e.target.value))}
+                            >
+                              {RECOVERY_KEY_LENGTH_OPTIONS.map((opt) => (
+                                <option key={opt.length} value={opt.length}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </UnifiedSelect>
+                          </div>
+                        )}
+                      </div>
                     </div>
 
                     {isSuperAdmin && (
@@ -1386,7 +1563,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                               </span>
                             </div>
                             <p className="ps-setting-desc">
-                              Upload or sync the institutional student masterlist in any format (`.xlsx`, `.xls`, `.ods`, `.csv`, `.tsv`, `.json`, `.sql`, `.sqlite`/`.db`, `.xml`, `.html`, `.txt`, or direct spreadsheet paste) so student fields auto-fill across all forms when a student is selected.
+                              Upload or sync the student masterlist in any supported format (`.xlsx`, `.csv`, or spreadsheet paste) so student fields auto-fill across all forms.
                             </p>
                           </div>
                           <button
@@ -1403,13 +1580,13 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                         <div className="ps-setting-row">
                           <div className="ps-setting-copy">
                             <div className="ps-setting-title-line">
-                              <span className="ps-setting-title">Encrypted Database Snapshot Vault (.svms-enc)</span>
+                              <span className="ps-setting-title">Encrypted Database Backup (.svms-enc)</span>
                               <span className="ps-badge green ps-mono">
-                                AES-256-GCM • {databaseInfo?.sizeFormatted || "1.4 MB"}
+                                Size: {databaseInfo?.sizeFormatted || "1.4 MB"}
                               </span>
                             </div>
                             <p className="ps-setting-desc">
-                              Export or verify an `AES-256-GCM` encrypted, WAL-checkpointed, gzip-compressed `.svms-enc` binary envelope (`SVMSENC1` header + `scrypt` key derivation + 128-bit GCM authentication tag).
+                              Download an encrypted backup copy of the system database, or verify and restore an existing `.svms-enc` backup file.
                             </p>
                           </div>
                           <button
@@ -1424,7 +1601,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                             }}
                           >
                             <Download size={15} strokeWidth={1.75} />
-                            Encrypted Vault (.svms-enc)
+                            Database Backup (.svms-enc)
                           </button>
                         </div>
                       </>
@@ -1440,20 +1617,20 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                     <>
                       <div className="ps-panel-header">
                         <div className="ps-panel-title-wrap">
-                          <h2 className="ps-panel-title">System Authority & Oversight</h2>
+                          <h2 className="ps-panel-title">Department Counselors Overview</h2>
                           <p className="ps-panel-sub">
-                            Primary authority level and 4-department counselor roster
+                            Admin role and assigned counselors across 4 departments
                           </p>
                         </div>
-                        <span className="ps-badge green">Primary Authority</span>
+                        <span className="ps-badge green">Super Admin</span>
                       </div>
 
                       <div className="ps-panel-body">
                         <div className="ps-authority-banner">
-                          <p className="ps-authority-title">Primary Disciplinary Authority</p>
+                          <p className="ps-authority-title">Main Super Admin Access</p>
                           <p className="ps-authority-desc">
-                            Authorized for Level 3 & 4 sanctions, behavioral contracts, suspension
-                            directives, and board dismissals.
+                            Authorized for school-wide disciplinary review, behavioral contracts,
+                            suspension notices, and final case resolutions.
                           </p>
                         </div>
 
@@ -1545,7 +1722,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                             <span className="ps-kv-val">{caseload.activeInvestigations}</span>
                           </li>
                           <li className="ps-kv-row">
-                            <span className="ps-kv-label">Pending Sanctions</span>
+                            <span className="ps-kv-label">Pending Actions</span>
                             <span className="ps-kv-val">{caseload.pendingSanctions}</span>
                           </li>
                           <li className="ps-kv-row">
@@ -1618,7 +1795,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                         Workstation & Active Sessions
                       </h2>
                       <p className="ps-panel-sub">
-                        Current terminal telemetry and remote session controls
+                        Current device details and active login sessions
                       </p>
                     </div>
                     <span className="ps-badge slate">Current</span>
@@ -1674,910 +1851,995 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
       </div>
 
       {/* ── MODAL: EDIT PROFILE & CREDENTIALS ── */}
-      {isEditingCredentials && (
-        <div
-          className={`ps-modal-overlay ${isClosingCredentials ? "is-closing" : ""}`}
-          role="presentation"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) {
-              closeCredentialsModal();
-            }
-          }}
-        >
-          <div
-            className={`ps-modal-dialog ps-modal-dialog--wide ${isClosingCredentials ? "is-closing" : ""}`}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="ps-edit-credentials-title"
-          >
-            <div className="ps-modal-header">
-              <h3 id="ps-edit-credentials-title">
-                <Edit3 size={18} color="#166534" />
-                <span>Edit Profile &amp; Credentials</span>
-              </h3>
-              <button
-                type="button"
-                className="ps-modal-close"
-                aria-label="Close credentials modal"
-                disabled={savingCredentials}
-                onClick={() => closeCredentialsModal()}
-              >
-                <X size={20} />
-              </button>
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void handleSaveCredentials();
-              }}
+      <UnifiedModal
+        open={isEditingCredentials}
+        isClosing={isClosingCredentials}
+        onClose={() => closeCredentialsModal()}
+        busy={savingCredentials}
+        size="lg"
+        className="svms-modal-card--w620"
+        tone="emerald"
+        eyebrow={isSuperAdmin ? "Super Admin Profile" : "Counselor Credentials"}
+        title="Edit Profile & Credentials"
+        subtitle={`Update your display identity${isSuperAdmin ? ", account username," : ""} and administrative consultation details.`}
+        icon={<Edit3 size={18} />}
+        onSubmit={(e) => {
+          e.preventDefault();
+          void handleSaveCredentials();
+        }}
+        footer={
+          <>
+            <button
+              type="button"
+              className="svms-popup-btn svms-popup-btn--secondary"
+              disabled={savingCredentials}
+              onClick={() => closeCredentialsModal()}
             >
-              <div className="ps-modal-body">
-                <p style={{ margin: "0 0 14px", fontSize: 13, color: "#475569", lineHeight: 1.5 }}>
-                  Update your display identity{isSuperAdmin ? ", account username," : ""} and administrative consultation details.
-                </p>
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="svms-popup-btn svms-popup-btn--primary"
+              disabled={savingCredentials}
+            >
+              <Save size={15} strokeWidth={1.75} aria-hidden="true" />
+              <span>{savingCredentials ? "Saving..." : "Save Credentials"}</span>
+            </button>
+          </>
+        }
+      >
+        {credentialsError && (
+          <PopupAlertBanner
+            kind="error"
+            compact
+            message={credentialsError}
+            onDismiss={() => setCredentialsError(null)}
+          />
+        )}
 
-                {credentialsError && (
-                  <div
-                    role="alert"
-                    style={{
-                      background: "#fef2f2",
-                      border: "1px solid #fecaca",
-                      color: "#b91c1c",
-                      padding: "10px 12px",
-                      borderRadius: "8px",
-                      marginBottom: "14px",
-                      fontSize: "12.5px",
-                      fontWeight: 500,
-                    }}
-                  >
-                    {credentialsError}
-                  </div>
-                )}
-
-                <div className="ps-inline-editor-grid">
-                  <div>
-                    <label htmlFor="ps-cred-fullname" className="ps-field-label">
-                      Full Name
-                    </label>
-                    <input
-                      id="ps-cred-fullname"
-                      className="ps-input"
-                      placeholder="e.g. Juan Dela Cruz"
-                      autoComplete="name"
-                      autoFocus
-                      value={credentialDraft.fullName}
-                      onChange={(e) => {
-                        setCredentialsError(null);
-                        handleFormalNameInput(e.target, (fullName) =>
-                          setCredentialDraft((prev) => ({ ...prev, fullName })),
-                        );
-                      }}
-                    />
-                  </div>
-
-                  {isSuperAdmin && (
-                    <div>
-                      <label htmlFor="ps-cred-username" className="ps-field-label">
-                        Username
-                      </label>
-                      <input
-                        id="ps-cred-username"
-                        className="ps-input ps-mono"
-                        placeholder="e.g. SuperAdmin or superadmin"
-                        autoComplete="username"
-                        autoCapitalize="none"
-                        spellCheck={false}
-                        value={credentialDraft.username}
-                        onChange={(e) => {
-                          setCredentialsError(null);
-                          setCredentialDraft((prev) => ({ ...prev, username: e.target.value }));
-                        }}
-                      />
-                      <span className="ps-field-hint">
-                        Capitalization is optional and saved exactly as typed.
-                      </span>
-                    </div>
-                  )}
-
-                  <div>
-                    <label htmlFor="ps-cred-designation" className="ps-field-label">
-                      Designation / Title
-                    </label>
-                    <input
-                      id="ps-cred-designation"
-                      className="ps-input"
-                      value={credentialDraft.designation}
-                      onChange={(e) => {
-                        setCredentialsError(null);
-                        setCredentialDraft((prev) => ({ ...prev, designation: e.target.value }));
-                      }}
-                    />
-                  </div>
-
-                  <div>
-                    <label htmlFor="ps-cred-venue" className="ps-field-label">
-                      Office Venue
-                    </label>
-                    <input
-                      id="ps-cred-venue"
-                      className="ps-input"
-                      value={credentialDraft.officeVenue}
-                      onChange={(e) => {
-                        setCredentialsError(null);
-                        setCredentialDraft((prev) => ({ ...prev, officeVenue: e.target.value }));
-                      }}
-                    />
-                  </div>
-
-                  <div>
-                    <label htmlFor="ps-cred-hours" className="ps-field-label">
-                      Consultation Hours
-                    </label>
-                    <input
-                      id="ps-cred-hours"
-                      className="ps-input"
-                      value={credentialDraft.officeHours}
-                      onChange={(e) => {
-                        setCredentialsError(null);
-                        setCredentialDraft((prev) => ({ ...prev, officeHours: e.target.value }));
-                      }}
-                    />
-                  </div>
-
-                  <div>
-                    <label htmlFor="ps-cred-contact" className="ps-field-label">
-                      Contact Number
-                    </label>
-                    <input
-                      id="ps-cred-contact"
-                      className="ps-input"
-                      value={credentialDraft.contact}
-                      onChange={(e) => {
-                        setCredentialsError(null);
-                        setCredentialDraft((prev) => ({ ...prev, contact: e.target.value }));
-                      }}
-                    />
-                  </div>
-
-                  {!isSuperAdmin && (
-                    <>
-                      <div>
-                        <label htmlFor="ps-cred-prc-no" className="ps-field-label">
-                          PRC License Number
-                        </label>
-                        <input
-                          id="ps-cred-prc-no"
-                          className="ps-input"
-                          value={credentialDraft.prcLicenseNo}
-                          onChange={(e) => {
-                            setCredentialsError(null);
-                            setCredentialDraft((prev) => ({
-                              ...prev,
-                              prcLicenseNo: e.target.value,
-                            }));
-                          }}
-                        />
-                      </div>
-                      <div>
-                        <label htmlFor="ps-cred-prc-validity" className="ps-field-label">
-                          License Validity Date
-                        </label>
-                        <UnifiedDatePicker
-                          id="ps-cred-prc-validity"
-                          value={credentialDraft.prcValidityDate}
-                          onChange={(e) => {
-                            setCredentialsError(null);
-                            setCredentialDraft((prev) => ({
-                              ...prev,
-                              prcValidityDate: e.target.value,
-                            }));
-                          }}
-                        />
-                      </div>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              <div className="ps-modal-footer">
-                <button
-                  type="button"
-                  className="ps-btn ps-btn-outline"
-                  disabled={savingCredentials}
-                  onClick={() => closeCredentialsModal()}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="ps-btn ps-btn-primary"
-                  disabled={savingCredentials}
-                >
-                  <Save size={15} strokeWidth={1.75} />
-                  {savingCredentials ? "Saving..." : "Save Credentials"}
-                </button>
-              </div>
-            </form>
+        <div className="svms-popup-grid">
+          <div className="svms-popup-field">
+            <label htmlFor="ps-cred-fullname" className="svms-popup-label">
+              Full Name
+            </label>
+            <input
+              id="ps-cred-fullname"
+              className="svms-popup-input"
+              placeholder="e.g. Juan Dela Cruz"
+              autoComplete="name"
+              autoFocus
+              value={credentialDraft.fullName}
+              onChange={(e) => {
+                setCredentialsError(null);
+                handleFormalNameInput(e.target, (fullName) =>
+                  setCredentialDraft((prev) => ({ ...prev, fullName })),
+                );
+              }}
+            />
           </div>
+
+          {isSuperAdmin && (
+            <div className="svms-popup-field">
+              <label htmlFor="ps-cred-username" className="svms-popup-label">
+                Username
+              </label>
+              <input
+                id="ps-cred-username"
+                className="svms-popup-input ps-mono"
+                placeholder="e.g. SuperAdmin or superadmin"
+                autoComplete="username"
+                autoCapitalize="none"
+                spellCheck={false}
+                value={credentialDraft.username}
+                onChange={(e) => {
+                  setCredentialsError(null);
+                  setCredentialDraft((prev) => ({ ...prev, username: e.target.value }));
+                }}
+              />
+              <span className="svms-popup-hint">
+                Capitalization is optional and saved exactly as typed.
+              </span>
+            </div>
+          )}
+
+          <div className="svms-popup-field">
+            <label htmlFor="ps-cred-designation" className="svms-popup-label">
+              Designation / Title
+            </label>
+            <input
+              id="ps-cred-designation"
+              className="svms-popup-input"
+              value={credentialDraft.designation}
+              onChange={(e) => {
+                setCredentialsError(null);
+                setCredentialDraft((prev) => ({ ...prev, designation: e.target.value }));
+              }}
+            />
+          </div>
+
+          <div className="svms-popup-field">
+            <label htmlFor="ps-cred-venue" className="svms-popup-label">
+              Office Venue
+            </label>
+            <input
+              id="ps-cred-venue"
+              className="svms-popup-input"
+              value={credentialDraft.officeVenue}
+              onChange={(e) => {
+                setCredentialsError(null);
+                setCredentialDraft((prev) => ({ ...prev, officeVenue: e.target.value }));
+              }}
+            />
+          </div>
+
+          <div className="svms-popup-field">
+            <label htmlFor="ps-cred-hours" className="svms-popup-label">
+              Consultation Hours
+            </label>
+            <input
+              id="ps-cred-hours"
+              className="svms-popup-input"
+              value={credentialDraft.officeHours}
+              onChange={(e) => {
+                setCredentialsError(null);
+                setCredentialDraft((prev) => ({ ...prev, officeHours: e.target.value }));
+              }}
+            />
+          </div>
+
+          <div className="svms-popup-field">
+            <label htmlFor="ps-cred-contact" className="svms-popup-label">
+              Contact Number
+            </label>
+            <input
+              id="ps-cred-contact"
+              type="text"
+              inputMode="numeric"
+              maxLength={CONTACT_NUMBER_MAX_DIGITS}
+              placeholder="09XXXXXXXXX"
+              className="svms-popup-input"
+              value={credentialDraft.contact}
+              onChange={(e) => {
+                setCredentialsError(null);
+                setCredentialDraft((prev) => ({
+                  ...prev,
+                  contact: sanitizeContactNumber(e.target.value),
+                }));
+              }}
+            />
+          </div>
+
+          {!isSuperAdmin && (
+            <>
+              <div className="svms-popup-field">
+                <label htmlFor="ps-cred-prc-no" className="svms-popup-label">
+                  PRC License Number
+                </label>
+                <input
+                  id="ps-cred-prc-no"
+                  className="svms-popup-input"
+                  value={credentialDraft.prcLicenseNo}
+                  onChange={(e) => {
+                    setCredentialsError(null);
+                    setCredentialDraft((prev) => ({
+                      ...prev,
+                      prcLicenseNo: e.target.value,
+                    }));
+                  }}
+                />
+              </div>
+              <div className="svms-popup-field">
+                <label htmlFor="ps-cred-prc-validity" className="svms-popup-label">
+                  License Validity Date
+                </label>
+                <UnifiedDatePicker
+                  id="ps-cred-prc-validity"
+                  value={credentialDraft.prcValidityDate}
+                  onChange={(e) => {
+                    setCredentialsError(null);
+                    setCredentialDraft((prev) => ({
+                      ...prev,
+                      prcValidityDate: e.target.value,
+                    }));
+                  }}
+                />
+              </div>
+            </>
+          )}
         </div>
-      )}
+      </UnifiedModal>
 
       {/* ── MODAL: SIGNATURE DRAW / UPLOAD PAD ── */}
-      {showSignatureModal && (
-        <div className="ps-modal-overlay" onClick={() => setShowSignatureModal(false)}>
-          <div className="ps-modal-dialog" onClick={(e) => e.stopPropagation()}>
-            <div className="ps-modal-header">
-              <h3>
-                <PenTool size={18} color="#166534" />
-                <span>Authorized Digital Signatory Hub</span>
-              </h3>
+      <UnifiedModal
+        open={showSignatureModal}
+        onClose={() => setShowSignatureModal(false)}
+        size="md"
+        tone="emerald"
+        eyebrow="Official Signatory Seal"
+        title="Authorized Digital Signatory Hub"
+        subtitle="Draw your ink signature or upload a transparent PNG for official documents."
+        icon={<PenTool size={18} />}
+        footer={
+          <>
+            <button
+              type="button"
+              className="svms-popup-btn svms-popup-btn--secondary"
+              onClick={() => setShowSignatureModal(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="svms-popup-btn svms-popup-btn--primary"
+              onClick={handleAdoptSignature}
+            >
+              Adopt Official Signature
+            </button>
+          </>
+        }
+      >
+        <div
+          role="tablist"
+          aria-label="Signature input mode"
+          style={{
+            display: "flex",
+            gap: 4,
+            background: "#f1f5f9",
+            padding: 4,
+            borderRadius: 10,
+          }}
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={signatureTab === "draw"}
+            onClick={() => setSignatureTab("draw")}
+            style={{
+              flex: 1,
+              padding: "7px 12px",
+              fontSize: 12.5,
+              fontWeight: 600,
+              borderRadius: 7,
+              border: signatureTab === "draw" ? "1px solid #dbe7df" : "1px solid transparent",
+              background: signatureTab === "draw" ? "#ffffff" : "transparent",
+              color: signatureTab === "draw" ? "#14532d" : "#64748b",
+              cursor: "pointer",
+            }}
+          >
+            Draw Ink Signature
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={signatureTab === "upload"}
+            onClick={() => setSignatureTab("upload")}
+            style={{
+              flex: 1,
+              padding: "7px 12px",
+              fontSize: 12.5,
+              fontWeight: 600,
+              borderRadius: 7,
+              border: signatureTab === "upload" ? "1px solid #dbe7df" : "1px solid transparent",
+              background: signatureTab === "upload" ? "#ffffff" : "transparent",
+              color: signatureTab === "upload" ? "#14532d" : "#64748b",
+              cursor: "pointer",
+            }}
+          >
+            Upload Transparent PNG
+          </button>
+        </div>
+
+        {signatureTab === "draw" ? (
+          <>
+            <div
+              style={{
+                border: "1px solid #cbd5e1",
+                borderRadius: 10,
+                background: "#ffffff",
+                overflow: "hidden",
+                position: "relative",
+                cursor: "crosshair",
+              }}
+            >
+              <canvas
+                ref={canvasRef}
+                width={480}
+                height={180}
+                style={{ display: "block", width: "100%", height: 170 }}
+                onMouseDown={startDrawing}
+                onMouseMove={drawInk}
+                onMouseUp={stopDrawing}
+                onMouseLeave={stopDrawing}
+                onTouchStart={startDrawing}
+                onTouchMove={drawInk}
+                onTouchEnd={stopDrawing}
+              />
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+              <span className="svms-popup-hint">
+                Draw your signature smoothly with mouse or stylus.
+              </span>
               <button
                 type="button"
-                style={{ background: "none", border: "none", cursor: "pointer", color: "#64748b" }}
-                onClick={() => setShowSignatureModal(false)}
+                className="svms-popup-btn svms-popup-btn--secondary svms-popup-btn--sm"
+                onClick={clearCanvas}
               >
-                <X size={20} />
+                Clear Canvas
               </button>
             </div>
+          </>
+        ) : (
+          <div style={{ textAlign: "center" }}>
+            <input
+              type="file"
+              id="sig-upload-input"
+              accept=".png"
+              style={{ display: "none" }}
+              onChange={handleFileUpload}
+            />
+            <label
+              htmlFor="sig-upload-input"
+              style={{
+                display: "block",
+                border: "2px dashed #cbd5e1",
+                borderRadius: 14,
+                padding: 26,
+                cursor: "pointer",
+                background: "#f8fafc",
+              }}
+            >
+              <Upload size={32} color="#166534" style={{ margin: "0 auto 8px" }} aria-hidden="true" />
+              <p style={{ margin: "0 0 4px", fontWeight: 600, color: "#0f172a" }}>
+                Click to browse or drop transparent .png
+              </p>
+              <span style={{ fontSize: 11.5, color: "#64748b" }}>
+                Signatures are automatically trimmed of transparent whitespace
+              </span>
+            </label>
 
-            <div className="ps-modal-body">
-              <div className="ps-tabs">
-                <button
-                  type="button"
-                  className={`ps-tab ${signatureTab === "draw" ? "active" : ""}`}
-                  onClick={() => setSignatureTab("draw")}
-                >
-                  Draw Ink Signature
-                </button>
-                <button
-                  type="button"
-                  className={`ps-tab ${signatureTab === "upload" ? "active" : ""}`}
-                  onClick={() => setSignatureTab("upload")}
-                >
-                  Upload Transparent PNG
-                </button>
+            {uploadPreview && (
+              <div style={{ marginTop: 14, padding: 12, background: "#f1f5f9", borderRadius: 10 }}>
+                <p style={{ fontSize: 11.5, fontWeight: 600, color: "#166534", margin: "0 0 6px" }}>
+                  Trimmed Preview:
+                </p>
+                <img src={uploadPreview} alt="Trimmed preview" style={{ maxHeight: 70, maxWidth: "90%" }} />
               </div>
+            )}
+          </div>
+        )}
+      </UnifiedModal>
 
-              {signatureTab === "draw" ? (
-                <>
-                  <div className="ps-canvas-container">
-                    <canvas
-                      ref={canvasRef}
-                      width={480}
-                      height={180}
-                      onMouseDown={startDrawing}
-                      onMouseMove={drawInk}
-                      onMouseUp={stopDrawing}
-                      onMouseLeave={stopDrawing}
-                      onTouchStart={startDrawing}
-                      onTouchMove={drawInk}
-                      onTouchEnd={stopDrawing}
-                    />
-                  </div>
-                  <div style={{ display: "flex", justifyContent: "space-between", marginTop: "10px" }}>
-                    <span style={{ fontSize: "11px", color: "#64748b" }}>
-                      Draw your signature smoothly with mouse or stylus.
-                    </span>
-                    <button
-                      type="button"
-                      className="ps-btn ps-btn-outline ps-btn-sm"
-                      onClick={clearCanvas}
-                    >
-                      Clear Canvas
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <div style={{ textAlign: "center", padding: "16px 0" }}>
-                  <input
-                    type="file"
-                    id="sig-upload-input"
-                    accept=".png"
-                    style={{ display: "none" }}
-                    onChange={handleFileUpload}
-                  />
-                  <label
-                    htmlFor="sig-upload-input"
-                    style={{
-                      display: "block",
-                      border: "2px dashed #cbd5e1",
-                      borderRadius: "14px",
-                      padding: "26px",
-                      cursor: "pointer",
-                      background: "#f8fafc"
-                    }}
-                  >
-                    <Upload size={32} color="#166534" style={{ margin: "0 auto 8px" }} />
-                    <p style={{ margin: "0 0 4px", fontWeight: 600, color: "#0f172a" }}>
-                      Click to browse or drop transparent .png
-                    </p>
-                    <span style={{ fontSize: "11px", color: "#64748b" }}>
-                      Signatures are automatically trimmed of transparent whitespace
-                    </span>
-                  </label>
-
-                  {uploadPreview && (
-                    <div style={{ marginTop: "14px", padding: "10px", background: "#f1f5f9", borderRadius: "10px" }}>
-                      <p style={{ fontSize: "11px", fontWeight: 600, color: "#166534", margin: "0 0 6px" }}>
-                        Trimmed Preview:
-                      </p>
-                      <img src={uploadPreview} alt="Trimmed preview" style={{ maxHeight: "70px", maxWidth: "90%" }} />
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div className="ps-modal-footer">
+      {/* ── MODAL: REGENERATE RECOVERY KEYS ── */}
+      <UnifiedModal
+        open={showRecoveryModal}
+        onClose={() => setShowRecoveryModal(false)}
+        busy={recoveryBusy}
+        size="md"
+        tone="warning"
+        eyebrow="2FA Emergency Recovery"
+        title="Emergency Recovery Key Vault"
+        subtitle={
+          recoveryStep === "auth"
+            ? "Confirm your credentials and current 2FA code to issue 5 fresh single-use keys."
+            : "Store these keys in an encrypted vault or physical safe. Each key can only be used once."
+        }
+        icon={<ShieldAlert size={18} />}
+        onSubmit={recoveryStep === "auth" ? handleRegenerateRecovery : undefined}
+        footer={
+          recoveryStep === "auth" ? (
+            <>
               <button
                 type="button"
-                className="ps-btn ps-btn-outline"
-                onClick={() => setShowSignatureModal(false)}
+                className="svms-popup-btn svms-popup-btn--secondary"
+                disabled={recoveryBusy}
+                onClick={() => setShowRecoveryModal(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="svms-popup-btn svms-popup-btn--primary"
+                disabled={recoveryBusy}
+              >
+                {recoveryBusy ? "Verifying..." : "Regenerate 5 Keys"}
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="svms-popup-btn svms-popup-btn--secondary"
+                onClick={handleCopyRecoveryKeys}
+              >
+                {copiedKeys ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                <span>{copiedKeys ? "Copied All!" : "Copy All Keys"}</span>
+              </button>
+              <button
+                type="button"
+                className="svms-popup-btn svms-popup-btn--primary"
+                onClick={handleDownloadRecoveryTxt}
+              >
+                <Download size={14} aria-hidden="true" />
+                <span>Download .txt Vault</span>
+              </button>
+              <button
+                type="button"
+                className="svms-popup-btn svms-popup-btn--secondary"
+                onClick={() => setShowRecoveryModal(false)}
+              >
+                Done
+              </button>
+            </>
+          )
+        }
+      >
+        {recoveryStep === "auth" ? (
+          <>
+            <PopupAlertBanner
+              kind="warning"
+              compact
+              message="Regenerating recovery keys invalidates all previous keys immediately."
+            />
+
+            {recoveryError && (
+              <PopupAlertBanner
+                kind="error"
+                compact
+                message={recoveryError}
+                onDismiss={() => setRecoveryError(null)}
+              />
+            )}
+
+            <div className="svms-popup-field">
+              <label className="svms-popup-label" htmlFor="ps-rec-length">
+                Recovery Key Length
+              </label>
+              <UnifiedSelect
+                id="ps-rec-length"
+                value={String(selectedRecoveryKeyLength)}
+                onChange={(e) => setSelectedRecoveryKeyLength(Number(e.target.value))}
+              >
+                {RECOVERY_KEY_LENGTH_OPTIONS.map((opt) => (
+                  <option key={opt.length} value={opt.length}>
+                    {opt.label}
+                  </option>
+                ))}
+              </UnifiedSelect>
+              <span className="svms-popup-hint ps-mono">
+                Format preview: {formatRecoveryKeyPreview(selectedRecoveryKeyLength)}
+              </span>
+            </div>
+
+            <div className="svms-popup-field">
+              <label className="svms-popup-label" htmlFor="ps-rec-password">
+                Account Password
+              </label>
+              <input
+                id="ps-rec-password"
+                type="password"
+                required
+                autoFocus
+                className="svms-popup-input"
+                placeholder="Enter current password"
+                value={recoveryPassword}
+                onChange={(e) => setRecoveryPassword(e.target.value)}
+              />
+            </div>
+
+            <div className="svms-popup-field">
+              <label className="svms-popup-label" htmlFor="ps-rec-totp">
+                6-Digit Authenticator Code
+              </label>
+              <input
+                id="ps-rec-totp"
+                type="text"
+                inputMode="numeric"
+                required
+                maxLength={6}
+                className="svms-popup-input ps-mono"
+                placeholder="e.g. 123456"
+                value={recoveryTotp}
+                onChange={(e) => setRecoveryTotp(e.target.value)}
+              />
+            </div>
+          </>
+        ) : (
+          <>
+            <PopupAlertBanner
+              kind="success"
+              compact
+              title={`${freshRecoveryKeys.length} Fresh Emergency Recovery Keys Generated (${generatedRecoveryKeyLength} chars each)`}
+              message="Store these in an encrypted password manager or print them for safekeeping. Each key can only be used once."
+            />
+
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
+                gap: 8,
+              }}
+            >
+              {freshRecoveryKeys.map((key, idx) => (
+                <code
+                  key={idx}
+                  style={{
+                    padding: "9px 10px",
+                    borderRadius: 8,
+                    border: "1px solid #cbd5e1",
+                    background: "#f8fafc",
+                    color: "#0f172a",
+                    fontFamily: "var(--font-mono, monospace)",
+                    fontSize: 12.5,
+                    fontWeight: 700,
+                    textAlign: "center",
+                    letterSpacing: "0.04em",
+                    overflowWrap: "anywhere",
+                  }}
+                >
+                  {key}
+                </code>
+              ))}
+            </div>
+          </>
+        )}
+      </UnifiedModal>
+
+      {/* ── MODAL: 2FA DEVICE MIGRATION WIZARD ── */}
+      <UnifiedModal
+        open={showMigrateModal}
+        onClose={() => setShowMigrateModal(false)}
+        busy={migrateBusy}
+        size="md"
+        tone="emerald"
+        eyebrow={migrateStep === 1 ? "Step 1 of 2 · Identity Verification" : "Step 2 of 2 · Pair New Device"}
+        title="Migrate 2FA to New Device"
+        subtitle={
+          migrateStep === 1
+            ? "Authenticate with your current password and current 2FA code to begin device migration."
+            : "Scan this QR code with Google Authenticator or Duo on your new device."
+        }
+        icon={<RefreshCw size={18} />}
+        onSubmit={migrateStep === 1 ? handleMigrateInit : handleMigrateConfirm}
+        footer={
+          migrateStep === 1 ? (
+            <>
+              <button
+                type="button"
+                className="svms-popup-btn svms-popup-btn--secondary"
+                disabled={migrateBusy}
+                onClick={() => setShowMigrateModal(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="svms-popup-btn svms-popup-btn--primary"
+                disabled={migrateBusy}
+              >
+                {migrateBusy ? "Verifying..." : "Continue to QR Setup"}
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="svms-popup-btn svms-popup-btn--secondary"
+                disabled={migrateBusy}
+                onClick={() => setMigrateStep(1)}
+              >
+                Back
+              </button>
+              <button
+                type="submit"
+                className="svms-popup-btn svms-popup-btn--primary"
+                disabled={migrateBusy}
+              >
+                {migrateBusy ? "Activating..." : "Complete Device Migration"}
+              </button>
+            </>
+          )
+        }
+      >
+        {migrateError && (
+          <PopupAlertBanner
+            kind="error"
+            compact
+            message={migrateError}
+            onDismiss={() => setMigrateError(null)}
+          />
+        )}
+
+        {migrateStep === 1 ? (
+          <>
+            <div className="svms-popup-field">
+              <label className="svms-popup-label" htmlFor="ps-mig-password">
+                Account Password
+              </label>
+              <input
+                id="ps-mig-password"
+                type="password"
+                required
+                autoFocus
+                className="svms-popup-input"
+                value={migratePassword}
+                onChange={(e) => setMigratePassword(e.target.value)}
+              />
+            </div>
+            <div className="svms-popup-field">
+              <div className="assoc-otp-label-row">
+                <label className="svms-popup-label" htmlFor="ps-mig-curr-totp">
+                  Current 6-Digit Authenticator Code
+                </label>
+                <span className={`auth-totp-timer${totpSecondsLeft <= 5 ? " is-expiring" : ""}`}>
+                  <Clock size={12} />
+                  <span>{totpSecondsLeft}s</span>
+                </span>
+              </div>
+              <input
+                id="ps-mig-curr-totp"
+                type="text"
+                inputMode="numeric"
+                required
+                maxLength={6}
+                className="svms-popup-input ps-mono"
+                placeholder="123456"
+                value={migrateCurrentTotp}
+                onChange={(e) => setMigrateCurrentTotp(e.target.value)}
+              />
+            </div>
+          </>
+        ) : (
+          <div style={{ textAlign: "center" }}>
+            {migrateQrCode && (
+              <div style={{ margin: "4px auto 14px", padding: 10, background: "#ffffff", border: "1px solid #cbd5e1", borderRadius: 14, display: "inline-block" }}>
+                <img src={migrateQrCode} alt="TOTP QR Code" style={{ width: 200, height: 200, display: "block" }} />
+              </div>
+            )}
+
+            <div style={{ marginBottom: 16 }}>
+              <div style={{ fontSize: 11, color: "#64748b", marginBottom: 4 }}>Manual Setup Key:</div>
+              <code style={{ background: "#f1f5f9", padding: "5px 10px", borderRadius: 6, fontSize: 12, letterSpacing: "1px", border: "1px solid #e2e8f0" }}>
+                {migrateSecret}
+              </code>
+            </div>
+
+            <div className="svms-popup-field" style={{ textAlign: "left", maxWidth: 260, margin: "0 auto" }}>
+              <div className="assoc-otp-label-row">
+                <label className="svms-popup-label" htmlFor="ps-mig-new-totp">
+                  Enter 6-Digit Code from New Device
+                </label>
+                <span className={`auth-totp-timer${totpSecondsLeft <= 5 ? " is-expiring" : ""}`}>
+                  <Clock size={12} />
+                  <span>{totpSecondsLeft}s</span>
+                </span>
+              </div>
+              <input
+                id="ps-mig-new-totp"
+                type="text"
+                inputMode="numeric"
+                required
+                maxLength={6}
+                className="svms-popup-input ps-mono"
+                placeholder="e.g. 654321"
+                style={{ textAlign: "center", fontSize: 16, letterSpacing: "2px" }}
+                value={migrateNewTotp}
+                onChange={(e) => setMigrateNewTotp(e.target.value)}
+              />
+            </div>
+          </div>
+        )}
+      </UnifiedModal>
+
+      {/* ── MODAL: ENCRYPTED DATABASE BACKUP & RESTORE (.svms-enc) ── */}
+      <UnifiedModal
+        open={showBackupModal}
+        onClose={() => setShowBackupModal(false)}
+        busy={backupBusy}
+        size="md"
+        tone="emerald"
+        eyebrow="Database Backup"
+        title="Encrypted Database Backup (.svms-enc)"
+        icon={<Download size={18} />}
+        onSubmit={backupTab === "export" ? handleDownloadBackup : undefined}
+        subHeader={
+          <div
+            role="tablist"
+            aria-label="Backup vault action"
+            style={{ display: "flex", gap: 8, padding: "10px 22px 0" }}
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={backupTab === "export"}
+              onClick={() => {
+                setBackupTab("export");
+                setBackupError(null);
+              }}
+              style={{
+                padding: "8px 14px",
+                fontSize: 12.5,
+                fontWeight: 600,
+                border: "none",
+                borderBottom: backupTab === "export" ? "2px solid #166534" : "2px solid transparent",
+                background: "transparent",
+                color: backupTab === "export" ? "#166534" : "#64748b",
+                cursor: "pointer",
+              }}
+            >
+              Export Encrypted (.svms-enc)
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={backupTab === "restore"}
+              onClick={() => {
+                setBackupTab("restore");
+                setBackupError(null);
+              }}
+              style={{
+                padding: "8px 14px",
+                fontSize: 12.5,
+                fontWeight: 600,
+                border: "none",
+                borderBottom: backupTab === "restore" ? "2px solid #166534" : "2px solid transparent",
+                background: "transparent",
+                color: backupTab === "restore" ? "#166534" : "#64748b",
+                cursor: "pointer",
+              }}
+            >
+              Verify / Restore (.svms-enc)
+            </button>
+          </div>
+        }
+        footer={
+          backupTab === "export" ? (
+            <>
+              <button
+                type="button"
+                className="svms-popup-btn svms-popup-btn--secondary"
+                disabled={backupBusy}
+                onClick={() => setShowBackupModal(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="svms-popup-btn svms-popup-btn--primary"
+                disabled={backupBusy}
+              >
+                {backupBusy ? "Encrypting Snapshot..." : "Encrypt & Download .svms-enc"}
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="svms-popup-btn svms-popup-btn--secondary"
+                disabled={backupBusy}
+                onClick={() => setShowBackupModal(false)}
               >
                 Cancel
               </button>
               <button
                 type="button"
-                className="ps-btn ps-btn-primary"
-                onClick={handleAdoptSignature}
+                className="svms-popup-btn svms-popup-btn--secondary"
+                onClick={() => handleVerifyOrRestoreBackup("verify")}
+                disabled={backupBusy}
               >
-                Adopt Official Signature
+                {backupBusy ? "Checking..." : "Check Backup File"}
               </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ── MODAL: REGENERATE RECOVERY KEYS ── */}
-      {showRecoveryModal && (
-        <div className="ps-modal-overlay" onClick={() => setShowRecoveryModal(false)}>
-          <div className="ps-modal-dialog" onClick={(e) => e.stopPropagation()}>
-            <div className="ps-modal-header">
-              <h3>
-                <ShieldAlert size={18} color="#d97706" />
-                <span>Emergency Recovery Key Vault</span>
-              </h3>
               <button
                 type="button"
-                style={{ background: "none", border: "none", cursor: "pointer", color: "#64748b" }}
-                onClick={() => setShowRecoveryModal(false)}
+                className="svms-popup-btn svms-popup-btn--primary"
+                onClick={() => handleVerifyOrRestoreBackup("restore")}
+                disabled={backupBusy}
               >
-                <X size={20} />
+                {backupBusy ? "Restoring..." : "Decrypt & Restore Database"}
               </button>
-            </div>
+            </>
+          )
+        }
+      >
+        {backupTab === "export" ? (
+          <>
+            <p style={{ margin: 0, fontSize: 13, color: "#475569", lineHeight: 1.55 }}>
+              Creates a compressed, password-protected backup file (<code>.svms-enc</code>) of the system database.
+            </p>
 
-            {recoveryStep === "auth" ? (
-              <form onSubmit={handleRegenerateRecovery}>
-                <div className="ps-modal-body">
-                  <p style={{ margin: "0 0 16px", fontSize: "13px", color: "#475569", lineHeight: 1.5 }}>
-                    Regenerating recovery keys invalidates all previous keys immediately. Confirm your credentials and current 2FA authenticator code to proceed.
-                  </p>
-
-                  {recoveryError && (
-                    <div style={{ background: "#fee2e2", color: "#b91c1c", padding: "10px 14px", borderRadius: "8px", marginBottom: "14px", fontSize: "12.5px" }}>
-                      {recoveryError}
-                    </div>
-                  )}
-
-                  <div style={{ display: "grid", gap: "12px" }}>
-                    <div>
-                      <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
-                        Account Password
-                      </label>
-                      <input
-                        type="password"
-                        required
-                        className="ps-input"
-                        placeholder="Enter current password"
-                        value={recoveryPassword}
-                        onChange={(e) => setRecoveryPassword(e.target.value)}
-                      />
-                    </div>
-
-                    <div>
-                      <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
-                        6-Digit Authenticator Code (TOTP)
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        maxLength={6}
-                        className="ps-input"
-                        placeholder="e.g. 123456"
-                        value={recoveryTotp}
-                        onChange={(e) => setRecoveryTotp(e.target.value)}
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <div className="ps-modal-footer">
-                  <button
-                    type="button"
-                    className="ps-btn ps-btn-outline"
-                    onClick={() => setShowRecoveryModal(false)}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="ps-btn ps-btn-primary"
-                    disabled={recoveryBusy}
-                  >
-                    {recoveryBusy ? "Verifying..." : "Regenerate 5 Keys"}
-                  </button>
-                </div>
-              </form>
-            ) : (
-              <div>
-                <div className="ps-modal-body">
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px", color: "#15803d", fontWeight: 700, marginBottom: "8px" }}>
-                    <CheckCircle2 size={18} />
-                    <span>5 Fresh Emergency Recovery Keys Generated</span>
-                  </div>
-                  <p style={{ margin: "0 0 14px", fontSize: "12px", color: "#475569" }}>
-                    Store these in an encrypted password manager or print them for safekeeping. Each key can only be used once.
-                  </p>
-
-                  <div className="ps-vault-keys">
-                    {freshRecoveryKeys.map((key, idx) => (
-                      <div key={idx} className="ps-key-chip">{key}</div>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="ps-modal-footer">
-                  <button
-                    type="button"
-                    className="ps-btn ps-btn-outline"
-                    onClick={handleCopyRecoveryKeys}
-                  >
-                    {copiedKeys ? <Check size={14} /> : <Copy size={14} />}
-                    {copiedKeys ? "Copied All!" : "Copy All Keys"}
-                  </button>
-                  <button
-                    type="button"
-                    className="ps-btn ps-btn-primary"
-                    onClick={handleDownloadRecoveryTxt}
-                  >
-                    <Download size={14} /> Download .txt Vault
-                  </button>
-                  <button
-                    type="button"
-                    className="ps-btn ps-btn-outline"
-                    onClick={() => setShowRecoveryModal(false)}
-                  >
-                    Done
-                  </button>
-                </div>
-              </div>
+            {backupError && (
+              <PopupAlertBanner
+                kind="error"
+                compact
+                message={backupError}
+                onDismiss={() => setBackupError(null)}
+              />
             )}
-          </div>
-        </div>
-      )}
 
-      {/* ── MODAL: 2FA DEVICE MIGRATION WIZARD ── */}
-      {showMigrateModal && (
-        <div className="ps-modal-overlay" onClick={() => setShowMigrateModal(false)}>
-          <div className="ps-modal-dialog" onClick={(e) => e.stopPropagation()}>
-            <div className="ps-modal-header">
-              <h3>
-                <RefreshCw size={18} color="#166534" />
-                <span>Migrate 2FA to New Device</span>
-              </h3>
-              <button
-                type="button"
-                style={{ background: "none", border: "none", cursor: "pointer", color: "#64748b" }}
-                onClick={() => setShowMigrateModal(false)}
-              >
-                <X size={20} />
-              </button>
+            <div className="svms-popup-field">
+              <label className="svms-popup-label" htmlFor="ps-bak-exp-password">
+                Super Admin Password (Used to Confirm &amp; Lock Backup)
+              </label>
+              <input
+                id="ps-bak-exp-password"
+                type="password"
+                required
+                className="svms-popup-input"
+                placeholder="Enter Super Admin password"
+                value={backupPassword}
+                onChange={(e) => setBackupPassword(e.target.value)}
+              />
             </div>
 
-            {migrateStep === 1 ? (
-              <form onSubmit={handleMigrateInit}>
-                <div className="ps-modal-body">
-                  <p style={{ margin: "0 0 16px", fontSize: "13px", color: "#475569" }}>
-                    Step 1 of 2: Authenticate with your current password and current 2FA code to begin device migration.
-                  </p>
+            <div className="svms-popup-field">
+              <label className="svms-popup-label" htmlFor="ps-bak-exp-totp">
+                6-Digit Authenticator Code (Optional if 2FA active on session)
+              </label>
+              <input
+                id="ps-bak-exp-totp"
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                className="svms-popup-input ps-mono"
+                placeholder="e.g. 123456"
+                value={backupTotp}
+                onChange={(e) => setBackupTotp(e.target.value)}
+              />
+            </div>
+          </>
+        ) : (
+          <>
+            <p style={{ margin: 0, fontSize: 13, color: "#475569", lineHeight: 1.55 }}>
+              Check an encrypted <code>.svms-enc</code> backup file before restoring, or restore it to replace the active database.
+            </p>
 
-                  {migrateError && (
-                    <div style={{ background: "#fee2e2", color: "#b91c1c", padding: "10px 14px", borderRadius: "8px", marginBottom: "14px", fontSize: "12.5px" }}>
-                      {migrateError}
-                    </div>
-                  )}
-
-                  <div style={{ display: "grid", gap: "12px" }}>
-                    <div>
-                      <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
-                        Account Password
-                      </label>
-                      <input
-                        type="password"
-                        required
-                        className="ps-input"
-                        value={migratePassword}
-                        onChange={(e) => setMigratePassword(e.target.value)}
-                      />
-                    </div>
-                    <div>
-                      <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
-                        Current 6-Digit Authenticator Code
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        maxLength={6}
-                        className="ps-input"
-                        placeholder="123456"
-                        value={migrateCurrentTotp}
-                        onChange={(e) => setMigrateCurrentTotp(e.target.value)}
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <div className="ps-modal-footer">
-                  <button
-                    type="button"
-                    className="ps-btn ps-btn-outline"
-                    onClick={() => setShowMigrateModal(false)}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="ps-btn ps-btn-primary"
-                    disabled={migrateBusy}
-                  >
-                    {migrateBusy ? "Verifying..." : "Continue to QR Setup"}
-                  </button>
-                </div>
-              </form>
-            ) : (
-              <form onSubmit={handleMigrateConfirm}>
-                <div className="ps-modal-body" style={{ textAlign: "center" }}>
-                  <p style={{ margin: "0 0 14px", fontSize: "13px", color: "#475569" }}>
-                    Step 2 of 2: Scan this QR code with Google Authenticator or Duo on your new device.
-                  </p>
-
-                  {migrateError && (
-                    <div style={{ background: "#fee2e2", color: "#b91c1c", padding: "10px 14px", borderRadius: "8px", marginBottom: "14px", fontSize: "12.5px" }}>
-                      {migrateError}
-                    </div>
-                  )}
-
-                  {migrateQrCode && (
-                    <div style={{ margin: "14px auto", padding: "10px", background: "#ffffff", border: "1px solid #cbd5e1", borderRadius: "14px", display: "inline-block" }}>
-                      <img src={migrateQrCode} alt="TOTP QR Code" style={{ width: "200px", height: "200px", display: "block" }} />
-                    </div>
-                  )}
-
-                  <div style={{ marginBottom: "16px" }}>
-                    <div style={{ fontSize: "11px", color: "#64748b", marginBottom: "4px" }}>Manual Setup Key:</div>
-                    <code style={{ background: "#f1f5f9", padding: "4px 8px", borderRadius: "6px", fontSize: "12px", letterSpacing: "1px" }}>
-                      {migrateSecret}
-                    </code>
-                  </div>
-
-                  <div style={{ textAlign: "left", maxWidth: "260px", margin: "0 auto" }}>
-                    <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
-                      Enter 6-Digit Code from New Device:
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      maxLength={6}
-                      className="ps-input"
-                      placeholder="e.g. 654321"
-                      style={{ textAlign: "center", fontSize: "16px", letterSpacing: "2px" }}
-                      value={migrateNewTotp}
-                      onChange={(e) => setMigrateNewTotp(e.target.value)}
-                    />
-                  </div>
-                </div>
-
-                <div className="ps-modal-footer">
-                  <button
-                    type="button"
-                    className="ps-btn ps-btn-outline"
-                    onClick={() => setMigrateStep(1)}
-                  >
-                    Back
-                  </button>
-                  <button
-                    type="submit"
-                    className="ps-btn ps-btn-primary"
-                    disabled={migrateBusy}
-                  >
-                    {migrateBusy ? "Activating..." : "Complete Device Migration"}
-                  </button>
-                </div>
-              </form>
+            {backupError && (
+              <PopupAlertBanner
+                kind="error"
+                compact
+                message={backupError}
+                onDismiss={() => setBackupError(null)}
+              />
             )}
-          </div>
-        </div>
-      )}
 
-      {/* ── MODAL: ENCRYPTED DATABASE BACKUP & RESTORE (.svms-enc) ── */}
-      {showBackupModal && (
-        <div className="ps-modal-overlay" onClick={() => setShowBackupModal(false)}>
-          <div className="ps-modal-dialog" onClick={(e) => e.stopPropagation()}>
-            <div className="ps-modal-header">
-              <h3>
-                <Download size={18} color="#166534" />
-                <span>AES-256-GCM Encrypted Snapshot Vault (.svms-enc)</span>
-              </h3>
-              <button
-                type="button"
-                style={{ background: "none", border: "none", cursor: "pointer", color: "#64748b" }}
-                onClick={() => setShowBackupModal(false)}
-              >
-                <X size={20} />
-              </button>
-            </div>
-
-            <div style={{ display: "flex", gap: "8px", padding: "12px 20px 0", borderBottom: "1px solid #e2e8f0" }}>
-              <button
-                type="button"
-                onClick={() => { setBackupTab("export"); setBackupError(null); }}
-                style={{
-                  padding: "8px 14px",
-                  fontSize: "12.5px",
-                  fontWeight: 600,
-                  border: "none",
-                  borderBottom: backupTab === "export" ? "2px solid #166534" : "2px solid transparent",
-                  background: "transparent",
-                  color: backupTab === "export" ? "#166534" : "#64748b",
-                  cursor: "pointer",
-                }}
-              >
-                Export Encrypted (.svms-enc)
-              </button>
-              <button
-                type="button"
-                onClick={() => { setBackupTab("restore"); setBackupError(null); }}
-                style={{
-                  padding: "8px 14px",
-                  fontSize: "12.5px",
-                  fontWeight: 600,
-                  border: "none",
-                  borderBottom: backupTab === "restore" ? "2px solid #166534" : "2px solid transparent",
-                  background: "transparent",
-                  color: backupTab === "restore" ? "#166534" : "#64748b",
-                  cursor: "pointer",
-                }}
-              >
-                Verify / Restore (.svms-enc)
-              </button>
-            </div>
-
-            {backupTab === "export" ? (
-              <form onSubmit={handleDownloadBackup}>
-                <div className="ps-modal-body">
-                  <p style={{ margin: "0 0 14px", fontSize: "13px", color: "#475569" }}>
-                    Checkpoints the SQLite WAL journal, compresses the database with gzip, derives a 256-bit key from your password via <code>crypto.scryptSync</code>, and seals the payload in an <code>SVMSENC1</code> <strong>AES-256-GCM</strong> envelope.
-                  </p>
-
-                  {backupError && (
-                    <div style={{ background: "#fee2e2", color: "#b91c1c", padding: "10px 14px", borderRadius: "8px", marginBottom: "14px", fontSize: "12.5px" }}>
-                      {backupError}
+            {restoreVerificationResult && (
+              <PopupAlertBanner
+                kind="success"
+                compact
+                title={restoreVerificationResult.restored ? "Database Restored Successfully" : "Backup File Verified"}
+                message={
+                  <>
+                    <div>
+                      Header: <code>{restoreVerificationResult.magicHeader}</code> • Uncompressed Size:{" "}
+                      <code>{(restoreVerificationResult.uncompressedBytes / 1024).toFixed(1)} KB</code>
                     </div>
-                  )}
-
-                  <div style={{ marginBottom: "12px" }}>
-                    <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
-                      Super Admin Password (Used for Re-Auth &amp; AES-256-GCM Key Derivation)
-                    </label>
-                    <input
-                      type="password"
-                      required
-                      className="ps-input"
-                      placeholder="Enter Super Admin password"
-                      value={backupPassword}
-                      onChange={(e) => setBackupPassword(e.target.value)}
-                    />
-                  </div>
-
-                  <div>
-                    <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
-                      6-Digit Authenticator Code (Optional if 2FA active on session)
-                    </label>
-                    <input
-                      type="text"
-                      maxLength={6}
-                      className="ps-input"
-                      placeholder="e.g. 123456"
-                      value={backupTotp}
-                      onChange={(e) => setBackupTotp(e.target.value)}
-                    />
-                  </div>
-                </div>
-
-                <div className="ps-modal-footer">
-                  <button
-                    type="button"
-                    className="ps-btn ps-btn-outline"
-                    onClick={() => setShowBackupModal(false)}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="ps-btn ps-btn-primary"
-                    disabled={backupBusy}
-                  >
-                    {backupBusy ? "Encrypting Snapshot..." : "Encrypt & Download .svms-enc"}
-                  </button>
-                </div>
-              </form>
-            ) : (
-              <div>
-                <div className="ps-modal-body">
-                  <p style={{ margin: "0 0 14px", fontSize: "13px", color: "#475569" }}>
-                    Verify the <code>SVMSENC1</code> magic header and 128-bit GCM authentication tag of an encrypted <code>.svms-enc</code> archive, or restore it to the active SQLite database.
-                  </p>
-
-                  {backupError && (
-                    <div style={{ background: "#fee2e2", color: "#b91c1c", padding: "10px 14px", borderRadius: "8px", marginBottom: "14px", fontSize: "12.5px" }}>
-                      {backupError}
+                    <div style={{ wordBreak: "break-all" }}>
+                      SHA-256: <code>{restoreVerificationResult.sha256Checksum}</code>
                     </div>
-                  )}
-
-                  {restoreVerificationResult && (
-                    <div style={{ background: "#ecfdf5", border: "1px solid #a7f3d0", color: "#065f46", padding: "10px 14px", borderRadius: "8px", marginBottom: "14px", fontSize: "12px" }}>
-                      <div><strong>{restoreVerificationResult.restored ? "Database Restored Successfully" : "SVMSENC1 Envelope Verified"}</strong></div>
-                      <div>Header: <code>{restoreVerificationResult.magicHeader}</code> • Uncompressed Size: <code>{(restoreVerificationResult.uncompressedBytes / 1024).toFixed(1)} KB</code></div>
-                      <div style={{ wordBreak: "break-all" }}>SHA-256: <code>{restoreVerificationResult.sha256Checksum}</code></div>
-                    </div>
-                  )}
-
-                  <div style={{ marginBottom: "12px" }}>
-                    <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
-                      Encrypted Backup File (<code>.svms-enc</code>)
-                    </label>
-                    <input
-                      type="file"
-                      accept=".svms-enc,application/octet-stream"
-                      className="ps-input"
-                      onChange={(e) => handleEncryptedFileSelect(e.target.files?.[0] || null)}
-                    />
-                    {restoreFileName && (
-                      <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "4px" }}>
-                        Selected: <strong>{restoreFileName}</strong>
-                      </div>
-                    )}
-                  </div>
-
-                  <div style={{ marginBottom: "12px" }}>
-                    <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
-                      Super Admin Decryption Password
-                    </label>
-                    <input
-                      type="password"
-                      className="ps-input"
-                      placeholder="Enter password used when encrypting"
-                      value={backupPassword}
-                      onChange={(e) => setBackupPassword(e.target.value)}
-                    />
-                  </div>
-
-                  <div>
-                    <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
-                      6-Digit Authenticator Code (Required for Restore)
-                    </label>
-                    <input
-                      type="text"
-                      maxLength={6}
-                      className="ps-input"
-                      placeholder="e.g. 123456"
-                      value={backupTotp}
-                      onChange={(e) => setBackupTotp(e.target.value)}
-                    />
-                  </div>
-                </div>
-
-                <div className="ps-modal-footer">
-                  <button
-                    type="button"
-                    className="ps-btn ps-btn-outline"
-                    onClick={() => handleVerifyOrRestoreBackup("verify")}
-                    disabled={backupBusy}
-                  >
-                    {backupBusy ? "Verifying..." : "Verify Envelope Only"}
-                  </button>
-                  <button
-                    type="button"
-                    className="ps-btn ps-btn-primary"
-                    onClick={() => handleVerifyOrRestoreBackup("restore")}
-                    disabled={backupBusy}
-                  >
-                    {backupBusy ? "Restoring..." : "Decrypt & Restore Database"}
-                  </button>
-                </div>
-              </div>
+                  </>
+                }
+              />
             )}
-          </div>
-        </div>
-      )}
+
+            <div className="svms-popup-field">
+              <label className="svms-popup-label" htmlFor="ps-bak-res-file">
+                Encrypted Backup File (<code>.svms-enc</code>)
+              </label>
+              <input
+                id="ps-bak-res-file"
+                type="file"
+                accept=".svms-enc,application/octet-stream"
+                className="svms-popup-input"
+                style={{ paddingTop: 6, paddingBottom: 6, height: "auto" }}
+                onChange={(e) => handleEncryptedFileSelect(e.target.files?.[0] || null)}
+              />
+              {restoreFileName && (
+                <span className="svms-popup-hint">
+                  Selected: <strong>{restoreFileName}</strong>
+                </span>
+              )}
+            </div>
+
+            <div className="svms-popup-field">
+              <label className="svms-popup-label" htmlFor="ps-bak-res-password">
+                Super Admin Decryption Password
+              </label>
+              <input
+                id="ps-bak-res-password"
+                type="password"
+                className="svms-popup-input"
+                placeholder="Enter password used when encrypting"
+                value={backupPassword}
+                onChange={(e) => setBackupPassword(e.target.value)}
+              />
+            </div>
+
+            <div className="svms-popup-field">
+              <label className="svms-popup-label" htmlFor="ps-bak-res-totp">
+                6-Digit Authenticator Code (Required for Restore)
+              </label>
+              <input
+                id="ps-bak-res-totp"
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                className="svms-popup-input ps-mono"
+                placeholder="e.g. 123456"
+                value={backupTotp}
+                onChange={(e) => setBackupTotp(e.target.value)}
+              />
+            </div>
+          </>
+        )}
+      </UnifiedModal>
 
       {/* ── MODAL: INSTITUTIONAL SETTINGS ── */}
-      {showInstModal && (
-        <div className="ps-modal-overlay" onClick={() => setShowInstModal(false)}>
-          <div className="ps-modal-dialog" onClick={(e) => e.stopPropagation()}>
-            <div className="ps-modal-header">
-              <h3>
-                <Building2 size={18} color="#166534" />
-                <span>Master Institutional Letterhead & Seal</span>
-              </h3>
-              <button
-                type="button"
-                style={{ background: "none", border: "none", cursor: "pointer", color: "#64748b" }}
-                onClick={() => setShowInstModal(false)}
-              >
-                <X size={20} />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveInstitutional}>
-              <div className="ps-modal-body">
-                <div style={{ display: "grid", gap: "12px" }}>
-                  <div>
-                    <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
-                      Institution Header
-                    </label>
-                    <input
-                      className="ps-input"
-                      value={instDraft.institutionName}
-                      onChange={(e) => setInstDraft({ ...instDraft, institutionName: e.target.value })}
-                    />
-                  </div>
-
-                  <div>
-                    <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
-                      Department Subhead
-                    </label>
-                    <input
-                      className="ps-input"
-                      value={instDraft.institutionSubhead}
-                      onChange={(e) => setInstDraft({ ...instDraft, institutionSubhead: e.target.value })}
-                    />
-                  </div>
-
-                  <div>
-                    <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
-                      College President Signatory Name
-                    </label>
-                    <input
-                      className="ps-input"
-                      value={instDraft.institutionPresident}
-                      onChange={(e) => setInstDraft({ ...instDraft, institutionPresident: e.target.value })}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="ps-modal-footer">
-                <button
-                  type="button"
-                  className="ps-btn ps-btn-outline"
-                  onClick={() => setShowInstModal(false)}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="ps-btn ps-btn-primary"
-                  disabled={savingInst}
-                >
-                  {savingInst ? "Saving..." : "Save Settings"}
-                </button>
-              </div>
-            </form>
-          </div>
+      <UnifiedModal
+        open={showInstModal}
+        onClose={() => setShowInstModal(false)}
+        busy={savingInst}
+        size="md"
+        tone="emerald"
+        eyebrow="Institutional Branding"
+        title="Master Institutional Letterhead & Seal"
+        subtitle="Configure the official header and signatory details printed on generated PDF dossiers."
+        icon={<Building2 size={18} />}
+        onSubmit={handleSaveInstitutional}
+        footer={
+          <>
+            <button
+              type="button"
+              className="svms-popup-btn svms-popup-btn--secondary"
+              disabled={savingInst}
+              onClick={() => setShowInstModal(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="svms-popup-btn svms-popup-btn--primary"
+              disabled={savingInst}
+            >
+              {savingInst ? "Saving..." : "Save Settings"}
+            </button>
+          </>
+        }
+      >
+        <div className="svms-popup-field">
+          <label className="svms-popup-label" htmlFor="ps-inst-name">
+            Institution Header
+          </label>
+          <input
+            id="ps-inst-name"
+            className="svms-popup-input"
+            value={instDraft.institutionName}
+            onChange={(e) => setInstDraft({ ...instDraft, institutionName: e.target.value })}
+          />
         </div>
-      )}
+
+        <div className="svms-popup-field">
+          <label className="svms-popup-label" htmlFor="ps-inst-subhead">
+            Department Subhead
+          </label>
+          <input
+            id="ps-inst-subhead"
+            className="svms-popup-input"
+            value={instDraft.institutionSubhead}
+            onChange={(e) => setInstDraft({ ...instDraft, institutionSubhead: e.target.value })}
+          />
+        </div>
+
+        <div className="svms-popup-field">
+          <label className="svms-popup-label" htmlFor="ps-inst-president">
+            College President Signatory Name
+          </label>
+          <input
+            id="ps-inst-president"
+            className="svms-popup-input"
+            value={instDraft.institutionPresident}
+            onChange={(e) => setInstDraft({ ...instDraft, institutionPresident: e.target.value })}
+          />
+        </div>
+      </UnifiedModal>
 
       {/* ── MODAL: PASSWORD MODAL ── */}
       <SecurityPasswordModal

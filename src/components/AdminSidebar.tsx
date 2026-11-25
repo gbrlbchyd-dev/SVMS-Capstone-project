@@ -4,16 +4,10 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   Bell,
   ChevronDown,
-  GraduationCap,
-  Landmark,
   PanelLeftClose,
   PanelLeftOpen,
-  School,
-  ShieldCheck,
-  University,
 } from "lucide-react";
 import { getSidebarIcon, type SidebarIcon } from "../lib/sidebarIcons";
-import { loadAcademicPeriod } from "../lib/academicPeriod";
 import {
   clearStudentNotificationCache,
   DEPT_NOTIFICATION_THEME,
@@ -71,40 +65,12 @@ const ROLE_SCOPE_LABELS: Record<SidebarVariant, string> = {
   college: "SUB-ADMIN · COLLEGE",
 };
 
-const ROLE_HEADER_META: Record<
-  SidebarVariant,
-  { title: string; scopeChip: string; deptQuery?: string; icon: SidebarIcon }
-> = {
-  "super-admin": {
-    title: "Guidance Office",
-    scopeChip: "ALL DEPTS",
-    deptQuery: undefined,
-    icon: ShieldCheck,
-  },
-  elementary: {
-    title: "Elementary",
-    scopeChip: "ELEM SCOPE",
-    deptQuery: "Elementary",
-    icon: School,
-  },
-  "junior-high": {
-    title: "Junior High",
-    scopeChip: "JHS SCOPE",
-    deptQuery: "Junior High School",
-    icon: Landmark,
-  },
-  "senior-high": {
-    title: "Senior High",
-    scopeChip: "SHS SCOPE",
-    deptQuery: "Senior High School",
-    icon: GraduationCap,
-  },
-  college: {
-    title: "College",
-    scopeChip: "COLLEGE",
-    deptQuery: "College",
-    icon: University,
-  },
+const ROLE_DEPT_QUERY: Record<SidebarVariant, string | undefined> = {
+  "super-admin": undefined,
+  elementary: "Elementary",
+  "junior-high": "Junior High School",
+  "senior-high": "Senior High School",
+  college: "College",
 };
 
 const getInitials = (name: string) => {
@@ -140,7 +106,7 @@ export function GlobalSidebar() {
 
   let variant: SidebarVariant = "super-admin";
   if (isSubAdmin) {
-    if (department.includes("elementary") || path.startsWith("/elem")) variant = "elementary";
+    if (department.includes("elementary") || path.startsWith("/elem") || path === "/resolved_elem" || path === "/good_moral_elem") variant = "elementary";
     else if (department.includes("junior high") || path.startsWith("/jh") || path.startsWith("/junior_high")) variant = "junior-high";
     else if (department.includes("senior high") || path.startsWith("/sh") || path.startsWith("/senior_high")) variant = "senior-high";
     else if (department.includes("college") || path.startsWith("/c_") || path.startsWith("/ccollege")) variant = "college";
@@ -151,8 +117,8 @@ export function GlobalSidebar() {
 }
 
 const reportItems = (
-  paths: [string, string, string],
-  aliases?: [string[] | undefined, string[] | undefined, string[] | undefined]
+  paths: [string, string, string, string, string],
+  aliases?: [string[] | undefined, string[] | undefined, string[] | undefined, string[] | undefined, string[] | undefined]
 ): SidebarLink[] => [
     {
       label: "Student Violations",
@@ -174,6 +140,20 @@ const reportItems = (
       icon: getSidebarIcon("Investigations"),
       aliases: aliases?.[2],
       tooltip: "Manage active case hearings & findings",
+    },
+    {
+      label: "Resolved Cases",
+      path: paths[3],
+      icon: getSidebarIcon("Resolved Cases"),
+      aliases: aliases?.[3],
+      tooltip: "Browse resolved cases & official PDF soft copies",
+    },
+    {
+      label: "Good Moral",
+      path: paths[4],
+      icon: getSidebarIcon("Good Moral"),
+      aliases: aliases?.[4],
+      tooltip: "Verify student clearance & issue Good Moral PDF certificates",
     },
   ];
 
@@ -210,10 +190,10 @@ const settingsItems = (
     ...(includeUsers
       ? [
         {
-          label: "User & Authority",
+          label: "User Accounts",
           path: "/user-management",
           icon: getSidebarIcon("User & Authority"),
-          tooltip: "Manage Super Admin & Sub-Admin accounts",
+          tooltip: "Manage Super Admin & Department Counselor accounts",
         },
       ]
       : []),
@@ -237,11 +217,13 @@ const CONFIG: Record<SidebarVariant, { sections: SidebarSection[] }> = {
             icon: getSidebarIcon("Reports"),
             tooltip: "Violations, complaints & active investigations",
             items: reportItems(
-              ["/sv", "/complain", "/investigation"],
+              ["/sv", "/complain", "/investigation", "/resolved-cases", "/good-moral"],
               [
                 ["/student-violations", "/student-violation"],
                 ["/complaints", "/complaint"],
                 ["/investigation-report", "/investigations"],
+                ["/resolved"],
+                ["/good-moral-certificates"],
               ]
             ),
           },
@@ -305,11 +287,13 @@ const CONFIG: Record<SidebarVariant, { sections: SidebarSection[] }> = {
             icon: getSidebarIcon("Reports"),
             tooltip: "Violations, complaints & active investigations",
             items: reportItems(
-              ["/svelem", "/complain_elem", "/investigation_elem"],
+              ["/svelem", "/complain_elem", "/investigation_elem", "/resolved_elem", "/good_moral_elem"],
               [
                 ["/student_violation_elem"],
                 ["/reportcomplaints_elem"],
                 ["/reportinvestigation_elem"],
+                undefined,
+                undefined,
               ]
             ),
           },
@@ -349,11 +333,13 @@ const CONFIG: Record<SidebarVariant, { sections: SidebarSection[] }> = {
             icon: getSidebarIcon("Reports"),
             tooltip: "Violations, complaints & active investigations",
             items: reportItems(
-              ["/jh_sv", "/jh_complain", "/jh_investigation"],
+              ["/jh_sv", "/jh_complain", "/jh_investigation", "/jh_resolved", "/jh_good_moral"],
               [
                 ["/jh_student_violations"],
                 ["/jh_complaints"],
                 ["/jh_investigation-report", "/jh_investigation_report"],
+                undefined,
+                undefined,
               ]
             ),
           },
@@ -393,11 +379,13 @@ const CONFIG: Record<SidebarVariant, { sections: SidebarSection[] }> = {
             icon: getSidebarIcon("Reports"),
             tooltip: "Violations, complaints & active investigations",
             items: reportItems(
-              ["/sh_sv", "/sh_complain", "/sh_investigation"],
+              ["/sh_sv", "/sh_complain", "/sh_investigation", "/sh_resolved", "/sh_good_moral"],
               [
                 ["/sh_student_violations"],
                 ["/sh_complaints"],
                 ["/sh_investigationReport", "/sh_investigation-report"],
+                undefined,
+                undefined,
               ]
             ),
           },
@@ -437,11 +425,13 @@ const CONFIG: Record<SidebarVariant, { sections: SidebarSection[] }> = {
             icon: getSidebarIcon("Reports"),
             tooltip: "Violations, complaints & active investigations",
             items: reportItems(
-              ["/c_sv", "/c_complain", "/c_investigation"],
+              ["/c_sv", "/c_complain", "/c_investigation", "/c_resolved", "/c_good_moral"],
               [
                 ["/c_student_violations"],
                 ["/c_complaints"],
                 ["/c_investigationReport", "/c_investigation-report"],
+                undefined,
+                undefined,
               ]
             ),
           },
@@ -542,9 +532,8 @@ export default function AdminSidebar({
     violations: violationStats,
     investigations: investigationStats,
     combinedByDept,
-  } = useStudentNotifications(ROLE_HEADER_META[resolvedVariant].deptQuery);
+  } = useStudentNotifications(ROLE_DEPT_QUERY[resolvedVariant]);
   const [identity, setIdentity] = useState(readSessionIdentity);
-  const [academicYear, setAcademicYear] = useState<string>("");
   const [confirmLogout, setConfirmLogout] = useState<boolean>(false);
   const [floatingTooltip, setFloatingTooltip] = useState<FloatingTooltipState | null>(null);
 
@@ -558,27 +547,22 @@ export default function AdminSidebar({
     };
   }, []);
 
+  // Keep the group containing the active route expanded when sidebar is open
   useEffect(() => {
-    let mounted = true;
-    const dept = ROLE_HEADER_META[resolvedVariant].deptQuery;
-    loadAcademicPeriod(dept)
-      .then((res) => {
-        if (!mounted) return;
-        const year = (res?.schoolYear || "").trim();
-        if (year) setAcademicYear(`AY ${year}`);
-      })
-      .catch(() => {
-        // Keep header clean when academic period is unavailable
-      });
-    return () => {
-      mounted = false;
-    };
-  }, [resolvedVariant]);
-
-  // Dropdowns only open when explicitly clicked by the user (never auto-open on expand or navigation)
-  useEffect(() => {
-    setOpenGroups({});
-  }, [currentPath]);
+    if (!isExpanded) {
+      setOpenGroups({});
+      return;
+    }
+    const nextOpen: Record<string, boolean> = {};
+    for (const section of visibleSections) {
+      for (const entry of section.entries) {
+        if (isSidebarGroup(entry) && isEntryActive(entry, currentPath)) {
+          nextOpen[entry.label] = true;
+        }
+      }
+    }
+    setOpenGroups((prev) => ({ ...prev, ...nextOpen }));
+  }, [currentPath, isExpanded, visibleSections]);
 
   useEffect(() => {
     if (!isExpanded) {
@@ -687,8 +671,6 @@ export default function AdminSidebar({
   };
 
   const HOME_PATHS = new Set(["/dash", "/elemdash", "/jhdash", "/shdash", "/collegedash"]);
-  const headerMeta = ROLE_HEADER_META[resolvedVariant];
-  const HeaderRoleIcon = headerMeta.icon;
   const scopeLabel = ROLE_SCOPE_LABELS[resolvedVariant];
   const initials = getInitials(identity.displayName);
 
@@ -833,18 +815,7 @@ export default function AdminSidebar({
     >
       <div className="admin-sidebar-header">
         <div className="admin-sidebar-header__meta" aria-hidden={!isExpanded}>
-          <div className="admin-sidebar-header__brand">
-            <span className="admin-sidebar-header__emblem" aria-hidden="true">
-              <HeaderRoleIcon size={15} strokeWidth={2} />
-            </span>
-            <span className="admin-sidebar-header__title">{headerMeta.title}</span>
-          </div>
-          <div className="admin-sidebar-header__pills">
-            <span className="admin-sidebar-role-badge">{headerMeta.scopeChip}</span>
-            {academicYear && (
-              <span className="admin-sidebar-ay-pill">{academicYear}</span>
-            )}
-          </div>
+          <span className="admin-sidebar-header__nav-label">Navigation</span>
         </div>
         <button
           type="button"
@@ -853,7 +824,7 @@ export default function AdminSidebar({
           aria-label={isExpanded ? "Collapse sidebar (Ctrl+B)" : "Expand sidebar (Ctrl+B)"}
           title={isExpanded ? "Collapse sidebar (Ctrl+B)" : "Expand sidebar (Ctrl+B)"}
           onMouseEnter={(e) =>
-            showFloatingTooltip(e.currentTarget, "Expand Navigation", `${headerMeta.title} · Ctrl+B`)
+            showFloatingTooltip(e.currentTarget, "Expand Navigation", "Ctrl+B")
           }
           onMouseLeave={hideCollapsedTooltip}
         >

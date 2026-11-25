@@ -1,7 +1,7 @@
 import { useState } from "react";
 import AppHeader from "../../components/AppHeader";
 import CollegeSideMenu, { SIDEBAR_COLLAPSED_WIDTH } from "./CollegeSideMenu";
-import HandbookWorkspace from "../../workspaces/HandbookWorkspace";
+import HandbookManager from "../../workspaces/HandbookManager";
 
 export default function CollegeHandbook() {
   const [hovered, setHovered] = useState(false);
@@ -16,12 +16,12 @@ export default function CollegeHandbook() {
           activeHref="/c_handbook"
         />
         <main
-          className="main-content hb-main-host"
+          className="main-content hm-main-host"
           style={{ marginLeft: SIDEBAR_COLLAPSED_WIDTH }}
         >
-          <HandbookWorkspace
+          <HandbookManager
+            readOnly
             departmentLabel="College / Higher Education Department"
-            defaultScope="college"
           />
         </main>
       </div>

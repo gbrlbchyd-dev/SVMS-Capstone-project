@@ -24,6 +24,12 @@ import type {
   SimpleHandbookRule,
   SimpleHandbookWordFileInfo,
 } from "../lib/handbookOffensesClient";
+import TablePagination from "../components/TablePagination";
+
+export interface HandbookManagerProps {
+  departmentLabel?: string;
+  readOnly?: boolean;
+}
 
 const TABS: Array<{
   key: SimpleHandbookCategory;
@@ -195,7 +201,36 @@ function EditableRuleRow({
   );
 }
 
-export default function HandbookManager() {
+function ReadOnlyRuleRow({ rule }: { rule: SimpleHandbookRule }) {
+  return (
+    <div className="shb-row shb-row--readonly">
+      <div className="shb-cell shb-cell-title">
+        <span className="shb-mobile-label">Violation</span>
+        <span className="shb-readonly-value is-title">{rule.title}</span>
+      </div>
+
+      <div className="shb-cell">
+        <span className="shb-mobile-label">1st Offense</span>
+        <span className="shb-readonly-value">{rule.first_penalty || "—"}</span>
+      </div>
+
+      <div className="shb-cell">
+        <span className="shb-mobile-label">2nd Offense</span>
+        <span className="shb-readonly-value">{rule.second_penalty || "—"}</span>
+      </div>
+
+      <div className="shb-cell">
+        <span className="shb-mobile-label">3rd Offense</span>
+        <span className="shb-readonly-value">{rule.third_penalty || "—"}</span>
+      </div>
+    </div>
+  );
+}
+
+export default function HandbookManager({
+  departmentLabel,
+  readOnly = false,
+}: HandbookManagerProps = {}) {
   const [rules, setRules] = useState<SimpleHandbookRule[]>([]);
   const [wordFile, setWordFile] = useState<SimpleHandbookWordFileInfo>({
     exists: false,
@@ -208,6 +243,8 @@ export default function HandbookManager() {
   const activeTabMeta = TABS.find((t) => t.key === activeTab) ?? TABS[0];
   const activeTabLabel = activeTabMeta.singularLabel;
   const [searchQuery, setSearchQuery] = useState("");
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -226,6 +263,7 @@ export default function HandbookManager() {
   } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const listRowsRef = useRef<HTMLDivElement | null>(null);
   const savedTimersRef = useRef<Record<number, number>>({});
 
   const showNotice = useCallback((type: "success" | "error", text: string) => {
@@ -307,6 +345,28 @@ export default function HandbookManager() {
       );
     });
   }, [rules, activeTab, searchQuery]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [activeTab, searchQuery, pageSize]);
+
+  const totalPages = Math.max(1, Math.ceil(visibleRules.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedRules = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return visibleRules.slice(start, start + pageSize);
+  }, [visibleRules, safePage, pageSize]);
+
+  const handlePageChange = (nextPage: number) => {
+    setCurrentPage(Math.min(Math.max(1, nextPage), totalPages));
+    listRowsRef.current?.scrollTo({ top: 0 });
+  };
+
+  const handlePageSizeChange = (nextSize: number) => {
+    setPageSize(nextSize);
+    setCurrentPage(1);
+    listRowsRef.current?.scrollTo({ top: 0 });
+  };
 
   const handleAutoSaveRow = useCallback(
     async (
@@ -459,27 +519,54 @@ export default function HandbookManager() {
 
   return (
     <div className="shb-page">
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        style={{ display: "none" }}
-        onChange={handleWordFileSelected}
-      />
+      {!readOnly && (
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+          style={{ display: "none" }}
+          onChange={handleWordFileSelected}
+        />
+      )}
 
       {/* Clean Header */}
       <header className="shb-header">
         <div className="shb-header-copy">
+          {/* Jakob's Law: Familiar Interactive Breadcrumb Navigation */}
+          <nav className="svms-ux-breadcrumb" aria-label="Student handbook breadcrumb">
+            <a
+              href={
+                !departmentLabel
+                  ? "/dash"
+                  : departmentLabel.toLowerCase().includes("elementary")
+                    ? "/elemdash"
+                    : departmentLabel.toLowerCase().includes("junior")
+                      ? "/jhdash"
+                      : departmentLabel.toLowerCase().includes("senior")
+                        ? "/shdash"
+                        : "/collegedash"
+              }
+              className="svms-ux-crumb"
+            >
+              {departmentLabel ? `${departmentLabel} Dashboard` : "Super Admin Dashboard"}
+            </a>
+            <span className="svms-ux-crumb-sep" aria-hidden="true">/</span>
+            <span className="svms-ux-crumb">School Records</span>
+            <span className="svms-ux-crumb-sep" aria-hidden="true">/</span>
+            <span className="svms-ux-crumb is-current">Student Handbook</span>
+          </nav>
           <div className="shb-title-wrap">
             <BookOpen size={20} className="shb-title-icon" />
-            <h1>Student Handbook</h1>
+            <h1>{departmentLabel ? `${departmentLabel} · Student Handbook` : "Student Handbook"}</h1>
           </div>
           <p className="shb-subtitle">
-            Click directly on any violation name or penalty below to edit it. Changes save automatically and update all complaint and violation forms.
+            {readOnly
+              ? "Official institutional offense categories, progressive sanctions, and reference Word handbook published by Administration."
+              : "Click directly on any violation name or penalty below to edit it. Changes save automatically and update all complaint and violation forms."}
           </p>
         </div>
 
-        <div className="shb-header-actions">
+        <div className="shb-header-actions svms-common-region" role="group" aria-label="Handbook actions">
           {wordFile.exists && (
             <button
               type="button"
@@ -493,17 +580,21 @@ export default function HandbookManager() {
             </button>
           )}
 
-          <button
-            type="button"
-            className="shb-btn shb-btn-primary"
-            disabled={uploading}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            <Upload size={15} />
-            <span>
-              {uploading ? "Scanning Word File…" : "Upload Word Handbook (.docx)"}
-            </span>
-          </button>
+          {readOnly ? (
+            <span className="shb-readonly-pill">Official Read-Only Copy</span>
+          ) : (
+            <button
+              type="button"
+              className="shb-btn shb-btn-primary"
+              disabled={uploading}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Upload size={15} />
+              <span>
+                {uploading ? "Scanning Word File…" : "Upload Word Handbook (.docx)"}
+              </span>
+            </button>
+          )}
         </div>
       </header>
 
@@ -565,60 +656,62 @@ export default function HandbookManager() {
         </div>
       </div>
 
-      {/* 1-Line Quick Add Bar */}
-      <form
-        className="shb-add-bar"
-        onSubmit={(e) => {
-          e.preventDefault();
-          handleAddViolation();
-        }}
-      >
-        <input
-          type="text"
-          className="shb-add-input shb-add-title"
-          placeholder={`Type a new ${activeTabLabel} violation...`}
-          value={newTitle}
-          onChange={(e) => setNewTitle(e.target.value)}
-        />
-        <input
-          type="text"
-          className="shb-add-input"
-          placeholder="1st Offense penalty (optional)"
-          value={newFirst}
-          onChange={(e) => setNewFirst(e.target.value)}
-        />
-        <input
-          type="text"
-          className="shb-add-input"
-          placeholder="2nd Offense penalty (optional)"
-          value={newSecond}
-          onChange={(e) => setNewSecond(e.target.value)}
-        />
-        <input
-          type="text"
-          className="shb-add-input"
-          placeholder="3rd Offense penalty (optional)"
-          value={newThird}
-          onChange={(e) => setNewThird(e.target.value)}
-        />
-        <button
-          type="submit"
-          className="shb-btn shb-btn-add"
-          disabled={adding || !newTitle.trim()}
+      {/* 1-Line Quick Add Bar (Super Admin only) */}
+      {!readOnly && (
+        <form
+          className="shb-add-bar"
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleAddViolation();
+          }}
         >
-          <Plus size={15} />
-          <span>{adding ? "Adding…" : "Add Violation"}</span>
-        </button>
-      </form>
+          <input
+            type="text"
+            className="shb-add-input shb-add-title"
+            placeholder={`Type a new ${activeTabLabel} violation...`}
+            value={newTitle}
+            onChange={(e) => setNewTitle(e.target.value)}
+          />
+          <input
+            type="text"
+            className="shb-add-input"
+            placeholder="1st Offense penalty (optional)"
+            value={newFirst}
+            onChange={(e) => setNewFirst(e.target.value)}
+          />
+          <input
+            type="text"
+            className="shb-add-input"
+            placeholder="2nd Offense penalty (optional)"
+            value={newSecond}
+            onChange={(e) => setNewSecond(e.target.value)}
+          />
+          <input
+            type="text"
+            className="shb-add-input"
+            placeholder="3rd Offense penalty (optional)"
+            value={newThird}
+            onChange={(e) => setNewThird(e.target.value)}
+          />
+          <button
+            type="submit"
+            className="shb-btn shb-btn-add"
+            disabled={adding || !newTitle.trim()}
+          >
+            <Plus size={15} />
+            <span>{adding ? "Adding…" : "Add Violation"}</span>
+          </button>
+        </form>
+      )}
 
       {/* Checklist Surface */}
       <section className="shb-list-card">
-        <div className="shb-list-header">
+        <div className={`shb-list-header ${readOnly ? "shb-list-header--readonly" : ""}`}>
           <div>Violation Name</div>
           <div>1st Offense</div>
           <div>2nd Offense</div>
           <div>3rd Offense</div>
-          <div className="shb-col-right">Status</div>
+          {!readOnly && <div className="shb-col-right">Status</div>}
         </div>
 
         {loading ? (
@@ -631,21 +724,42 @@ export default function HandbookManager() {
             <p>
               {searchQuery.trim()
                 ? `No ${activeTabLabel} violations matched "${searchQuery}".`
-                : `No ${activeTabLabel} violations yet. Add one above or upload your Word handbook (.docx).`}
+                : readOnly
+                  ? `No ${activeTabLabel} violations have been published yet.`
+                  : `No ${activeTabLabel} violations yet. Add one above or upload your Word handbook (.docx).`}
             </p>
           </div>
         ) : (
-          <div key={activeTab} className={`shb-rows ${tabSwitchAnim}`}>
-            {visibleRules.map((rule) => (
-              <EditableRuleRow
-                key={rule.id}
-                rule={rule}
-                saveState={rowStatus[rule.id]}
-                onAutoSave={handleAutoSaveRow}
-                onRemove={handleRemoveRule}
-              />
-            ))}
+          <div
+            ref={listRowsRef}
+            key={`${activeTab}-${safePage}`}
+            className={`shb-rows ${readOnly ? "shb-rows--readonly" : ""} ${tabSwitchAnim}`}
+          >
+            {paginatedRules.map((rule) =>
+              readOnly ? (
+                <ReadOnlyRuleRow key={rule.id} rule={rule} />
+              ) : (
+                <EditableRuleRow
+                  key={rule.id}
+                  rule={rule}
+                  saveState={rowStatus[rule.id]}
+                  onAutoSave={handleAutoSaveRow}
+                  onRemove={handleRemoveRule}
+                />
+              ),
+            )}
           </div>
+        )}
+
+        {!loading && visibleRules.length > 0 && (
+          <TablePagination
+            currentPage={safePage}
+            totalItems={visibleRules.length}
+            pageSize={pageSize}
+            itemLabel={`${activeTabLabel} violations`}
+            onPageChange={handlePageChange}
+            onPageSizeChange={handlePageSizeChange}
+          />
         )}
       </section>
     </div>

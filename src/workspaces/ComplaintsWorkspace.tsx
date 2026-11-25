@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type DragEvent } from "react";
 import {
   AlertCircle,
-  Check,
+  AlertTriangle,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -22,7 +22,11 @@ import {
 } from "lucide-react";
 import AppHeader from "../components/AppHeader";
 import EvidencePhoneUploadModal, { type TransferredEvidenceFile } from "../components/EvidencePhoneUploadModal";
+import { UnifiedModal } from "../components/PopupSystem";
 import ReportShellHeader from "../components/ReportShellHeader";
+import StagePipelineRail from "../components/StagePipelineRail";
+import { SHS_STRAND_OPTIONS, isSeniorHighDepartment } from "../lib/shsStrands";
+import { TablePanelControls, useTableLayoutPrefs } from "../components/TableEnhancements";
 import UnifiedSelect from "../components/UnifiedSelect";
 import { UnifiedDatePicker, UnifiedTimePicker } from "../components/UnifiedDateTimePicker";
 import { useHandbookOffenseOptions } from "../lib/handbookOffensesClient";
@@ -41,8 +45,8 @@ import {
 
 type ComplaintStage = 1 | 2 | 3 | 4;
 import {
-  STUDENT_NUMBER_MAX,
   getStudentIdFieldLabel,
+  getStudentIdMaxLength,
   getStudentIdPlaceholder,
   isDepEdDepartment,
   sanitizeStudentNumber,
@@ -70,6 +74,7 @@ interface StudentOption {
   full_name: string;
   gender: string;
   department: string;
+  strand?: string;
   year_level: string;
   section: string;
   contactNo?: string;
@@ -84,6 +89,7 @@ interface Victim {
   studentNumber: string;
   gender: string;
   year_level: string;
+  strand: string;
   section: string;
   department: string;
   contactNumber: string;
@@ -96,6 +102,7 @@ interface Respondent {
   name: string;
   gender: string;
   year_level: string;
+  strand: string;
   section: string;
   department: string;
   investigationStatus: string;
@@ -112,15 +119,12 @@ interface Step1Data {
   contactNumber: string;
   email: string;
   year_level: string;
+  strand: string;
   section: string;
   department: string;
   victims: Victim[];
   respondents: Respondent[];
   witnesses: Witness[];
-  assignedOfficerName: string;
-  assignedOfficerStudentNumber: string;
-  assignedOfficerDepartment: string;
-  assignedOfficerStudentId?: number;
 }
 
 interface Step2Data {
@@ -180,7 +184,7 @@ const sanitizePhone = (value: string) => value.replace(/\D/g, "").slice(0, 11);
 const sanitizeEmail = (value: string) => value.replace(/\s/g, "");
 const isValidPhone = (value: string) => /^09\d{9}$/.test(value);
 const isValidGmail = (value: string) => /^[^\s@]+@gmail\.com$/.test(value);
-const isPhoneMode = (value: string) => value === "0" || value.startsWith("09");
+const isPhoneMode = (value: string) => value === "0" || value.startsWith("09") || /^\d+$/.test(value);
 const sanitizeWitnessContact = (value: string) =>
   isPhoneMode(value) ? value.replace(/\D/g, "").slice(0, 11) : value.slice(0, WITNESS_CONTACT_MAX);
 const isValidWitnessContact = (value: string) =>
@@ -213,6 +217,7 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
     contactNumber: "",
     email: "",
     year_level: "",
+    strand: "",
     section: "",
     department: fixedDepartment,
     victims: [],
@@ -224,6 +229,7 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
         name: "",
         gender: "",
         year_level: "",
+        strand: "",
         section: "",
         department: fixedDepartment,
         investigationStatus: "Under Investigation",
@@ -231,10 +237,6 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
       },
     ],
     witnesses: [],
-    assignedOfficerName: "",
-    assignedOfficerStudentNumber: "",
-    assignedOfficerDepartment: fixedDepartment,
-    assignedOfficerStudentId: undefined,
   });
 
   const emptyStep2 = (): Step2Data => ({
@@ -259,6 +261,7 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
   const [showImportModal, setShowImportModal] = useState(false);
   const [studentRefreshTick, setStudentRefreshTick] = useState(0);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const { railCollapsed, toggleRail } = useTableLayoutPrefs("complaints");
   const [statusMessage, setStatusMessage] = useState<StatusMessage | null>(null);
   const {
     commonTitles: commonNatureOptions,
@@ -373,11 +376,12 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
     const rawPhone = student.contactNo || student.contact_no || "";
     setStep1((prev) => ({
       ...prev,
-      studentNumber: sanitizeStudentNumber(student.student_number) || prev.studentNumber,
+      studentNumber: sanitizeStudentNumber(student.student_number, dept || prev.department) || prev.studentNumber,
       fullName: student.full_name || prev.fullName,
       gender: normalizeImportGender(student.gender) || prev.gender,
       department: dept || prev.department,
       year_level: yr || prev.year_level,
+      strand: student.strand || prev.strand,
       section: student.section || prev.section,
       contactNumber: rawPhone ? sanitizePhone(rawPhone) : prev.contactNumber,
       email: student.email ? sanitizeEmail(student.email) : prev.email,
@@ -385,7 +389,7 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
   };
 
   const selectComplainantByNumber = (raw: string) => {
-    const normalized = sanitizeStudentNumber(raw);
+    const normalized = sanitizeStudentNumber(raw, fixedDepartment || step1.department);
     const selected = findStudentByNumber(students, normalized);
     if (selected) {
       fillComplainant({ ...selected, student_number: normalized });
@@ -408,6 +412,7 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
           studentNumber: "",
           gender: "",
           year_level: "",
+          strand: "",
           section: "",
           department: fixedDepartment,
           contactNumber: "",
@@ -422,7 +427,7 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
         v.id === id
           ? {
             ...v,
-            ...(field === "department" ? { year_level: "" } : {}),
+            ...(field === "department" ? { year_level: "", strand: isSeniorHighDepartment(value) ? v.strand : "" } : {}),
             [field]: value,
           }
           : v,
@@ -440,11 +445,12 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
           ? {
             ...v,
             student_id: student.student_id,
-            studentNumber: sanitizeStudentNumber(student.student_number) || v.studentNumber,
+            studentNumber: sanitizeStudentNumber(student.student_number, dept || v.department) || v.studentNumber,
             name: student.full_name || v.name,
             gender: normalizeImportGender(student.gender) || v.gender,
             department: dept || v.department,
             year_level: yr || v.year_level,
+            strand: student.strand || v.strand,
             section: student.section || v.section,
             contactNumber: rawPhone ? sanitizePhone(rawPhone) : v.contactNumber,
           }
@@ -454,7 +460,8 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
   };
 
   const selectVictimByNumber = (id: string, raw: string) => {
-    const normalized = sanitizeStudentNumber(raw);
+    const target = step1.victims.find((v) => v.id === id);
+    const normalized = sanitizeStudentNumber(raw, fixedDepartment || target?.department);
     const selected = findStudentByNumber(students, normalized);
     if (selected) {
       fillVictim(id, { ...selected, student_number: normalized });
@@ -478,6 +485,7 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
           name: "",
           gender: "",
           year_level: "",
+          strand: "",
           section: "",
           department: fixedDepartment,
           investigationStatus: "Under Investigation",
@@ -494,7 +502,7 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
           ? {
             ...r,
             student_id: field === "name" ? undefined : r.student_id,
-            ...(field === "department" ? { year_level: "" } : {}),
+            ...(field === "department" ? { year_level: "", strand: isSeniorHighDepartment(value) ? r.strand : "" } : {}),
             [field]: value,
           }
           : r,
@@ -511,11 +519,12 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
           ? {
             ...r,
             student_id: student.student_id,
-            student_number: sanitizeStudentNumber(student.student_number) || r.student_number,
+            student_number: sanitizeStudentNumber(student.student_number, dept || r.department) || r.student_number,
             name: student.full_name || r.name,
             gender: normalizeImportGender(student.gender) || r.gender,
             department: dept || r.department,
             year_level: yr || r.year_level,
+            strand: student.strand || r.strand,
             section: student.section || r.section,
           }
           : r,
@@ -524,7 +533,8 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
   };
 
   const selectRespondentByNumber = (id: string, raw: string) => {
-    const normalized = sanitizeStudentNumber(raw);
+    const target = step1.respondents.find((r) => r.id === id);
+    const normalized = sanitizeStudentNumber(raw, fixedDepartment || target?.department);
     const selected = findStudentByNumber(students, normalized);
     if (selected) {
       fillRespondent(id, { ...selected, student_number: normalized });
@@ -777,6 +787,7 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
         complainant_contact: step1.contactNumber,
         complainant_email: step1.email,
         complainant_year_level: step1.year_level,
+        complainant_strand: isSeniorHighDepartment(complainantDept) ? step1.strand : "",
         complainant_section: step1.section,
         complainant_department: complainantDept,
         victims: step1.isAffected
@@ -788,6 +799,7 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
               gender: step1.gender,
               department: complainantDept,
               year_level: step1.year_level,
+              strand: isSeniorHighDepartment(complainantDept) ? step1.strand : "",
               section: step1.section,
               contact_number: step1.contactNumber,
             },
@@ -799,6 +811,7 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
             gender: v.gender,
             department: fixedDepartment || v.department,
             year_level: v.year_level,
+            strand: isSeniorHighDepartment(fixedDepartment || v.department) ? v.strand : "",
             section: v.section,
             contact_number: v.contactNumber,
           })),
@@ -811,6 +824,7 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
           name: r.name,
           gender: r.gender,
           year_level: r.year_level,
+          strand: isSeniorHighDepartment(fixedDepartment || r.department) ? r.strand : "",
           section: r.section,
           department: fixedDepartment || r.department,
           investigation_status: r.investigationStatus,
@@ -827,10 +841,6 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
         })),
         witness_names: step1.witnesses.map((w) => w.name).filter(Boolean).join(", "),
         witness_details: step1.witnesses.map((w) => w.contact).filter(Boolean).join(", "),
-        assigned_officer_student_id: step1.assignedOfficerStudentId,
-        assigned_officer_student_number: sanitizeStudentNumber(step1.assignedOfficerStudentNumber),
-        assigned_officer: step1.assignedOfficerName,
-        assigned_officer_department: fixedDepartment || step1.assignedOfficerDepartment,
         incident_date: step2.dateOfIncident,
         incident_time: step2.timeOfIncident,
         incident_location: step2.location,
@@ -909,77 +919,34 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
               }
             />
 
-            <div key={`${role}-complain`} className={`rpt-grid rpt-switch-stage ${subSwitch.switchDirClass}`}>
+            <div key={`${role}-complain`} className={`rpt-grid rpt-switch-stage ${subSwitch.switchDirClass}${railCollapsed ? " is-rail-collapsed" : ""}`}>
               {/* Primary 70% Two-Step Intake Form */}
               <section className="rpt-panel" aria-label="Complaint filing form">
                 <div className="rpt-panel-head">
                   <div className="rpt-panel-title-group">
                     <ClipboardCheck size={16} strokeWidth={1.75} color="#047857" aria-hidden="true" />
-                    <h2 className="rpt-panel-title">Complaint Dossier Intake</h2>
+                    <h2 className="rpt-panel-title">New Complaint Form</h2>
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                     <span className="rpt-panel-meta">
                       Stage {step} of {stages.length} • {students.length} students in DB
                     </span>
+                    <TablePanelControls railCollapsed={railCollapsed} onToggleRail={toggleRail} />
                   </div>
                 </div>
 
-                {/* Refactored 4-Stage Complaint Filing Rail */}
-                <div className="cf-stage-rail" aria-label="Complaint filing stages">
-                  <div className="cf-stage-summary">
-                    <div className="cf-stage-summary-left">
-                      <span className="cf-stage-eyebrow">
-                        Stage {step} of {stages.length}
-                      </span>
-                      <span className="cf-stage-active-desc">
-                        {stages[step - 1].label} — {stages[step - 1].subtitle}
-                      </span>
-                    </div>
-
-                    <div className="cf-stage-summary-right">
-                      <span className="cf-stage-progress-pill">
-                        {stages.filter((s) => s.done).length}/{stages.length} Ready
-                      </span>
-                      <div className="cf-stage-progress-bar" aria-hidden="true">
-                        <div
-                          className="cf-stage-progress-fill"
-                          style={{ width: `${(step / stages.length) * 100}%` }}
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="cf-stage-grid" role="tablist" aria-label="Complaint filing process steps">
-                    {stages.map((st) => {
-                      const isActive = step === st.num;
-                      const stateLabel = isActive
-                        ? "Active"
-                        : st.done
-                          ? "Complete"
-                          : `Step ${st.num}`;
-                      return (
-                        <button
-                          key={st.num}
-                          type="button"
-                          role="tab"
-                          aria-selected={isActive}
-                          className={`cf-stage-card ${isActive ? "is-active" : st.done ? "is-done" : ""}`}
-                          onClick={() => goToStep(st.num)}
-                        >
-                          <div className="cf-stage-node-row">
-                            <span className="cf-stage-node" aria-hidden="true">
-                              {st.done && !isActive ? <Check size={12} strokeWidth={2.75} /> : st.num}
-                            </span>
-                            <span className="cf-stage-line" aria-hidden="true" />
-                            <span className="cf-stage-status">{stateLabel}</span>
-                          </div>
-                          <span className="cf-stage-title">{st.label}</span>
-                          <span className="cf-stage-subtitle">{st.subtitle}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+                <StagePipelineRail
+                  ariaLabel="Complaint filing stages"
+                  activeStep={step}
+                  onSelectStep={(s) => goToStep(s as ComplaintStage)}
+                  stages={stages.map((st) => ({
+                    id: st.num,
+                    stepNumber: st.num,
+                    label: st.label,
+                    subtitle: st.subtitle,
+                    done: st.done,
+                  }))}
+                />
 
                 <div
                   key={`complaint-step-${step}`}
@@ -1065,7 +1032,7 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
                               <input
                                 className="rpt-input"
                                 inputMode={isDepEdDepartment(fixedDepartment || step1.department) ? "numeric" : "text"}
-                                maxLength={STUDENT_NUMBER_MAX}
+                                maxLength={getStudentIdMaxLength(fixedDepartment || step1.department)}
                                 placeholder={getStudentIdPlaceholder(fixedDepartment || step1.department)}
                                 value={step1.studentNumber}
                                 onChange={(e) => selectComplainantByNumber(e.target.value)}
@@ -1119,6 +1086,7 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
                                     ...prev,
                                     department: e.target.value,
                                     year_level: "",
+                                    strand: isSeniorHighDepartment(e.target.value) ? prev.strand : "",
                                   }))
                                 }
                               >
@@ -1130,6 +1098,24 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
                                 ))}
                               </UnifiedSelect>
                             </div>
+
+                            {isSeniorHighDepartment(fixedDepartment || step1.department) && (
+                              <div className="rpt-field">
+                                <label className="rpt-label">SHS Strand</label>
+                                <UnifiedSelect
+                                  className="rpt-select"
+                                  value={step1.strand}
+                                  onChange={(e) => setStep1((prev) => ({ ...prev, strand: e.target.value }))}
+                                >
+                                  <option value="">Select strand</option>
+                                  {SHS_STRAND_OPTIONS.map((opt) => (
+                                    <option key={opt.code} value={opt.code}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </UnifiedSelect>
+                              </div>
+                            )}
 
                             <div className="rpt-field">
                               <label className="rpt-label">
@@ -1261,7 +1247,7 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
                                       <input
                                         className="rpt-input"
                                         inputMode={isDepEdDepartment(v.department || fixedDepartment) ? "numeric" : "text"}
-                                        maxLength={STUDENT_NUMBER_MAX}
+                                        maxLength={getStudentIdMaxLength(v.department || fixedDepartment)}
                                         placeholder={`Auto-fill or ${getStudentIdPlaceholder(v.department || fixedDepartment)}`}
                                         value={v.studentNumber}
                                         onChange={(e) => selectVictimByNumber(v.id, e.target.value)}
@@ -1295,6 +1281,23 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
                                         ))}
                                       </UnifiedSelect>
                                     </div>
+                                    {isSeniorHighDepartment(fixedDepartment || v.department) && (
+                                      <div className="rpt-field">
+                                        <label className="rpt-label">SHS Strand</label>
+                                        <UnifiedSelect
+                                          className="rpt-select"
+                                          value={v.strand}
+                                          onChange={(e) => updateVictim(v.id, "strand", e.target.value)}
+                                        >
+                                          <option value="">Select strand</option>
+                                          {SHS_STRAND_OPTIONS.map((opt) => (
+                                            <option key={opt.code} value={opt.code}>
+                                              {opt.label}
+                                            </option>
+                                          ))}
+                                        </UnifiedSelect>
+                                      </div>
+                                    )}
                                     <div className="rpt-field">
                                       <label className="rpt-label">Year Level *</label>
                                       <UnifiedSelect
@@ -1375,7 +1378,7 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
                                   <input
                                     className="rpt-input"
                                     inputMode={isDepEdDepartment(r.department || fixedDepartment) ? "numeric" : "text"}
-                                    maxLength={STUDENT_NUMBER_MAX}
+                                    maxLength={getStudentIdMaxLength(r.department || fixedDepartment)}
                                     placeholder={`Auto-fill or ${getStudentIdPlaceholder(r.department || fixedDepartment)}`}
                                     value={r.student_number}
                                     onChange={(e) => selectRespondentByNumber(r.id, e.target.value)}
@@ -1409,6 +1412,23 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
                                     ))}
                                   </UnifiedSelect>
                                 </div>
+                                {isSeniorHighDepartment(fixedDepartment || r.department) && (
+                                  <div className="rpt-field">
+                                    <label className="rpt-label">SHS Strand</label>
+                                    <UnifiedSelect
+                                      className="rpt-select"
+                                      value={r.strand}
+                                      onChange={(e) => updateRespondent(r.id, "strand", e.target.value)}
+                                    >
+                                      <option value="">Select strand</option>
+                                      {SHS_STRAND_OPTIONS.map((opt) => (
+                                        <option key={opt.code} value={opt.code}>
+                                          {opt.label}
+                                        </option>
+                                      ))}
+                                    </UnifiedSelect>
+                                  </div>
+                                )}
                                 <div className="rpt-field">
                                   <label className="rpt-label">Year Level</label>
                                   <UnifiedSelect
@@ -1440,12 +1460,12 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
                         </div>
                       </div>
 
-                      {/* Witnesses & Assigned Officer */}
+                      {/* Witnesses */}
                       <div className="rpt-form-section">
                         <div className="rpt-form-section-head">
                           <h3 className="rpt-form-section-title">
                             <Users size={15} color="#047857" aria-hidden="true" />
-                            Witnesses &amp; Handling Officer (Optional)
+                            Witnesses (Optional)
                           </h3>
                           <button type="button" className="rpt-btn rpt-btn-secondary rpt-btn-sm" onClick={addWitness}>
                             <Plus size={14} aria-hidden="true" />
@@ -1453,6 +1473,11 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
                           </button>
                         </div>
                         <div className="rpt-form-section-body">
+                          {step1.witnesses.length === 0 && (
+                            <p className="rpt-hint" style={{ margin: 0 }}>
+                              No witnesses added yet. Click &ldquo;Add Witness&rdquo; if anyone observed the incident.
+                            </p>
+                          )}
                           {step1.witnesses.map((w, idx) => (
                             <div key={w.id} className="rpt-repeater-card">
                               <div className="rpt-repeater-head">
@@ -1510,7 +1535,7 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
                                   <input
                                     className="rpt-input"
                                     placeholder="09XXXXXXXXX or section"
-                                    maxLength={WITNESS_CONTACT_MAX}
+                                    maxLength={isPhoneMode(w.contact) ? 11 : WITNESS_CONTACT_MAX}
                                     value={w.contact}
                                     onChange={(e) =>
                                       updateWitness(w.id, "contact", sanitizeWitnessContact(e.target.value))
@@ -1520,53 +1545,6 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
                               </div>
                             </div>
                           ))}
-
-                          <div className="rpt-form-grid">
-                            <div className="rpt-field">
-                              <label className="rpt-label">Assigned Officer / Handler</label>
-                              <StudentNameInput
-                                value={step1.assignedOfficerName}
-                                students={students}
-                                onChange={(val) =>
-                                  setStep1((prev) => ({
-                                    ...prev,
-                                    assignedOfficerName: val,
-                                    assignedOfficerStudentId: undefined,
-                                  }))
-                                }
-                                onSelect={(s) =>
-                                  setStep1((prev) => ({
-                                    ...prev,
-                                    assignedOfficerStudentId: s.student_id,
-                                    assignedOfficerName: s.full_name,
-                                    assignedOfficerStudentNumber: sanitizeStudentNumber(s.student_number),
-                                    assignedOfficerDepartment: resolveComplaintDept(s.department, s.year_level),
-                                  }))
-                                }
-                              />
-                            </div>
-                            <div className="rpt-field">
-                              <label className="rpt-label">Officer Department</label>
-                              <UnifiedSelect
-                                className="rpt-select"
-                                value={step1.assignedOfficerDepartment}
-                                disabled={!isSuperAdmin}
-                                onChange={(e) =>
-                                  setStep1((prev) => ({
-                                    ...prev,
-                                    assignedOfficerDepartment: e.target.value,
-                                  }))
-                                }
-                              >
-                                <option value="">Unassigned</option>
-                                {DEPARTMENT_OPTIONS.map((d) => (
-                                  <option key={d} value={d}>
-                                    {d}
-                                  </option>
-                                ))}
-                              </UnifiedSelect>
-                            </div>
-                          </div>
                         </div>
                       </div>
                     </>
@@ -1898,7 +1876,7 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
                   <div className="rpt-panel-head">
                     <div className="rpt-panel-title-group">
                       <Layers size={16} strokeWidth={1.75} color="#047857" aria-hidden="true" />
-                      <h2 className="rpt-panel-title">Case Dossier Summary</h2>
+                      <h2 className="rpt-panel-title">Complaint Summary</h2>
                     </div>
                   </div>
                   <div className="rpt-stat-list">
@@ -1952,45 +1930,53 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
         }}
       />
 
-      {statusMessage && (
-        <div
-          className="rpt-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setStatusMessage(null);
-          }}
-        >
-          <div className={`rpt-modal ${statusMessage.type === "error" ? "rpt-modal--danger" : statusMessage.type === "warning" ? "rpt-modal--warning" : ""}`}>
-            <div className="rpt-modal-head">
-              <div className="rpt-modal-icon-head">
-                <span className={`rpt-modal-badge ${statusMessage.type === "error" ? "rpt-modal-badge--danger" : statusMessage.type === "warning" ? "rpt-modal-badge--warning" : ""}`}>
-                  {statusMessage.type === "success" ? (
-                    <CheckCircle2 size={19} aria-hidden="true" />
-                  ) : (
-                    <AlertCircle size={19} aria-hidden="true" />
-                  )}
-                </span>
-                <h2 className="rpt-modal-title">{statusMessage.title}</h2>
-              </div>
-            </div>
-            <div className="rpt-modal-body">
-              <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55, color: "#334155" }}>
-                {statusMessage.message}
-              </p>
-            </div>
-            <div className="rpt-modal-foot">
-              <button
-                type="button"
-                className="rpt-btn rpt-btn-primary"
-                onClick={() => setStatusMessage(null)}
-              >
-                OK
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <UnifiedModal
+        open={Boolean(statusMessage)}
+        onClose={() => setStatusMessage(null)}
+        size="sm"
+        tone={
+          statusMessage?.type === "error"
+            ? "danger"
+            : statusMessage?.type === "warning"
+              ? "warning"
+              : "emerald"
+        }
+        eyebrow={
+          statusMessage?.type === "error"
+            ? "Filing Blocked"
+            : statusMessage?.type === "warning"
+              ? "Attention Required"
+              : "Complaint Intake"
+        }
+        title={statusMessage?.title || ""}
+        icon={
+          statusMessage?.type === "success" ? (
+            <CheckCircle2 size={18} strokeWidth={2} />
+          ) : statusMessage?.type === "warning" ? (
+            <AlertTriangle size={18} strokeWidth={2} />
+          ) : (
+            <AlertCircle size={18} strokeWidth={2} />
+          )
+        }
+        footer={
+          <button
+            type="button"
+            className={`svms-popup-btn ${statusMessage?.type === "error"
+              ? "svms-popup-btn--danger"
+              : statusMessage?.type === "warning"
+                ? "svms-popup-btn--warning"
+                : "svms-popup-btn--primary"
+              }`}
+            onClick={() => setStatusMessage(null)}
+          >
+            OK
+          </button>
+        }
+      >
+        <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.6, color: "#334155" }}>
+          {statusMessage?.message}
+        </p>
+      </UnifiedModal>
     </div>
   );
 }

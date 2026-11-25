@@ -1,22 +1,28 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import {
+  Archive,
   Calendar,
   CalendarClock,
-  CheckCircle2,
   Database,
+  ExternalLink,
   RefreshCw,
   RotateCcw,
   Save,
   Upload,
-  X,
 } from "lucide-react";
 import AppHeader from "../components/AppHeader";
 import AdminSidebar, { type SidebarVariant } from "../components/AdminSidebar";
 import { useSettingsSubmoduleSwitch } from "../lib/settingsNavigation";
+import { SettingsBreadcrumb } from "../components/SettingsSubmoduleBar";
+import { PopupAlertBanner, UnifiedModal } from "../components/PopupSystem";
 import StudentDatabaseImportModal from "../components/StudentDatabaseImportModal";
 import UnifiedSelect, { type UnifiedSelectOption } from "../components/UnifiedSelect";
+import { broadcastAcademicYearRefresh } from "../components/AcademicYearSelectorBanner";
 import {
+  type AcademicYearArchiveSummaryItem,
   loadAcademicPeriod,
+  loadAcademicYearArchiveSummary,
   loadDepartmentAcademicPeriod,
   saveDepartmentAcademicPeriod,
 } from "../lib/academicPeriod";
@@ -70,7 +76,7 @@ interface ModeConfig {
   accent: string;
   sidebarVariant: SidebarVariant;
   departmentName?: string;
-  periodType?: "Quarter" | "Semester";
+  periodType?: "Trimester" | "Quarter" | "Semester";
   scopeBadge: string;
   subtitle: string;
 }
@@ -82,37 +88,37 @@ const MODE_CONFIGS: Record<AcademicSettingsMode, ModeConfig> = {
     sidebarVariant: "super-admin",
     scopeBadge: "System-Wide School Year",
     subtitle:
-      "Configures the active institutional school year applied across violation records, complaints, and analytics.",
+      "Configures the active school year applied across violation records, complaints, and reports.",
   },
   elementary: {
     moduleName: "Elementary - Academic Settings",
     accent: "#86efac",
     sidebarVariant: "elementary",
     departmentName: "Elementary",
-    periodType: "Quarter",
-    scopeBadge: "Elementary · Quarterly Period",
+    periodType: "Trimester",
+    scopeBadge: "Elementary · Three-Term (Trimester)",
     subtitle:
-      "Controls which grading quarter new Elementary department violation reports and records are filed under.",
+      "Controls which DepEd Three-Term (Trimester) grading period new Elementary violation reports and records are filed under.",
   },
   "junior-high": {
     moduleName: "Junior High School - Academic Settings",
     accent: "#5eead4",
     sidebarVariant: "junior-high",
     departmentName: "Junior High School",
-    periodType: "Quarter",
-    scopeBadge: "Junior High School · Quarterly Period",
+    periodType: "Trimester",
+    scopeBadge: "Junior High School · Three-Term (Trimester)",
     subtitle:
-      "Controls which grading quarter new Junior High School violation reports and records are filed under.",
+      "Controls which DepEd Three-Term (Trimester) grading period new Junior High School violation reports and records are filed under.",
   },
   "senior-high": {
     moduleName: "Senior High School - Academic Settings",
     accent: "#bef264",
     sidebarVariant: "senior-high",
     departmentName: "Senior High School",
-    periodType: "Semester",
-    scopeBadge: "Senior High School · Semestral Period",
+    periodType: "Trimester",
+    scopeBadge: "Senior High School · Three-Term (Trimester)",
     subtitle:
-      "Controls which semester new Senior High School violation reports and records are filed under.",
+      "Controls which DepEd Three-Term (Trimester) grading period new Senior High School violation reports and records are filed under.",
   },
   college: {
     moduleName: "College - Academic Settings",
@@ -125,6 +131,12 @@ const MODE_CONFIGS: Record<AcademicSettingsMode, ModeConfig> = {
       "Controls which semester new College department violation reports and records are filed under.",
   },
 };
+
+const TRIMESTERS = [
+  { code: "T1", label: "1st Term", fullName: "First Term (Jun–Sep · DepEd Three-Term Calendar)" },
+  { code: "T2", label: "2nd Term", fullName: "Second Term (Sep–Dec · DepEd Three-Term Calendar)" },
+  { code: "T3", label: "3rd Term", fullName: "Third Term (Jan–Apr · DepEd Three-Term Calendar)" },
+] as const;
 
 const QUARTERS = [
   { code: "Q1", label: "1st Quarter", fullName: "First Quarter Grading Period" },
@@ -139,9 +151,9 @@ const SEMESTERS = [
 ] as const;
 
 const DEPARTMENTS_ORDER = [
-  { name: "Elementary", scheme: "Quarterly (1–4)" },
-  { name: "Junior High School", scheme: "Quarterly (1–4)" },
-  { name: "Senior High School", scheme: "Semestral (1–2)" },
+  { name: "Elementary", scheme: "Trimester (1–3)" },
+  { name: "Junior High School", scheme: "Trimester (1–3)" },
+  { name: "Senior High School", scheme: "Trimester (1–3)" },
   { name: "College", scheme: "Semestral (1–2)" },
 ] as const;
 
@@ -190,6 +202,7 @@ export default function AcademicSettingsWorkspace({
 }: AcademicSettingsWorkspaceProps) {
   const cfg = MODE_CONFIGS[mode];
   const isSuperAdminMode = mode === "super-admin";
+  const isTrimesterMode = cfg.periodType === "Trimester";
   const isQuarterMode = cfg.periodType === "Quarter";
 
   const schoolYearOptions = useMemo(() => {
@@ -202,8 +215,8 @@ export default function AcademicSettingsWorkspace({
   }, []);
 
   const termOptions = useMemo(
-    () => (isQuarterMode ? QUARTERS : SEMESTERS),
-    [isQuarterMode]
+    () => (isTrimesterMode ? TRIMESTERS : isQuarterMode ? QUARTERS : SEMESTERS),
+    [isTrimesterMode, isQuarterMode]
   );
 
   // Super Admin state
@@ -216,11 +229,13 @@ export default function AcademicSettingsWorkspace({
   const [selectedEndMonth, setSelectedEndMonth] = useState("June");
   const [yearUpdatedAt, setYearUpdatedAt] = useState<string | null>(null);
   const [deptSnapshots, setDeptSnapshots] = useState<DepartmentTermSnapshot[]>([]);
+  const [archiveYears, setArchiveYears] = useState<AcademicYearArchiveSummaryItem[]>([]);
+  const [archiveLoading, setArchiveLoading] = useState(false);
 
   // Sub Admin period state
   const [currentPeriod, setCurrentPeriod] = useState("");
   const [selectedPeriod, setSelectedPeriod] = useState<string>(
-    isQuarterMode ? QUARTERS[0].label : SEMESTERS[0].label
+    isTrimesterMode ? TRIMESTERS[0].label : isQuarterMode ? QUARTERS[0].label : SEMESTERS[0].label
   );
   const [periodStartedAt, setPeriodStartedAt] = useState<string | null>(null);
 
@@ -230,6 +245,9 @@ export default function AcademicSettingsWorkspace({
   const [isSaving, setIsSaving] = useState(false);
   const [showModal, setShowModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
+  const [activeUnresolvedCasesCount, setActiveUnresolvedCasesCount] = useState<number>(0);
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [modalError, setModalError] = useState("");
   const [notice, setNotice] = useState<{ kind: "success" | "error"; text: string } | null>(
     null
   );
@@ -285,6 +303,7 @@ export default function AcademicSettingsWorkspace({
         setYearUpdatedAt(
           typeof payload.updatedAt === "string" ? payload.updatedAt : null
         );
+        setActiveUnresolvedCasesCount(Number(payload.activeUnresolvedCasesCount || 0));
 
         const deptResults = await Promise.allSettled(
           DEPARTMENTS_ORDER.map((dept) => loadAcademicPeriod(dept.name))
@@ -304,7 +323,12 @@ export default function AcademicSettingsWorkspace({
               };
             }
             const p = result.value.period;
-            const list = p.period_type === "Quarter" ? QUARTERS : SEMESTERS;
+            const list =
+              p.period_type === "Trimester"
+                ? TRIMESTERS
+                : p.period_type === "Quarter"
+                  ? QUARTERS
+                  : SEMESTERS;
             const matched = list[p.period_number - 1];
             return {
               department: dept.name,
@@ -318,6 +342,22 @@ export default function AcademicSettingsWorkspace({
           }
         );
         setDeptSnapshots(snapshots);
+
+        setArchiveLoading(true);
+        try {
+          const archiveRes = await loadAcademicYearArchiveSummary();
+          if (seq === loadSeqRef.current) {
+            setArchiveYears(archiveRes.years);
+          }
+        } catch {
+          if (seq === loadSeqRef.current) {
+            setArchiveYears([]);
+          }
+        } finally {
+          if (seq === loadSeqRef.current) {
+            setArchiveLoading(false);
+          }
+        }
       } else if (cfg.departmentName) {
         const data = await loadDepartmentAcademicPeriod(cfg.departmentName);
         if (seq !== loadSeqRef.current) return;
@@ -359,18 +399,6 @@ export default function AcademicSettingsWorkspace({
   useEffect(() => {
     fetchSettings();
   }, [fetchSettings]);
-
-  // Escape closes confirmation modal
-  useEffect(() => {
-    if (!showModal) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !isSaving) {
-        setShowModal(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [showModal, isSaving]);
 
   const yearInputValid = isValidSchoolYear(yearInput);
   const handleYearInputChange = (raw: string) => {
@@ -418,6 +446,13 @@ export default function AcademicSettingsWorkspace({
         "Unknown";
 
       if (isSuperAdminMode) {
+        const isSwitchingYear = selectedSchoolYear !== currentSchoolYear;
+        if (isSwitchingYear && !confirmPassword.trim()) {
+          setModalError("Please enter your Super Admin password to confirm switching the active school year.");
+          setIsSaving(false);
+          return;
+        }
+        setModalError("");
         const response = await fetch("/api/academic-period", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
@@ -425,12 +460,18 @@ export default function AcademicSettingsWorkspace({
             schoolYear: selectedSchoolYear,
             startMonth: selectedStartMonth,
             endMonth: selectedEndMonth,
+            confirmPassword: isSwitchingYear ? confirmPassword : "",
             role: sessionStorage.getItem("role") || localStorage.getItem("role") || "",
             username: actor,
           }),
         });
         const result = await response.json().catch(() => ({}));
         if (!response.ok) {
+          if (isSwitchingYear && (response.status === 400 || response.status === 401)) {
+            setModalError(result.error || "Password confirmation failed.");
+            setIsSaving(false);
+            return;
+          }
           throw new Error(result.error || "Failed to update school year.");
         }
 
@@ -450,11 +491,14 @@ export default function AcademicSettingsWorkspace({
         setCurrentSchoolYear(savedSchoolYear);
         setCurrentStartMonth(savedStartMonth);
         setCurrentEndMonth(savedEndMonth);
+        setConfirmPassword("");
+        setModalError("");
         setShowModal(false);
         pushNotice(
           "success",
           `Active academic calendar updated to ${savedSchoolYear} (${savedStartMonth} – ${savedEndMonth}).`
         );
+        broadcastAcademicYearRefresh();
         await fetchSettings();
       } else if (cfg.departmentName && cfg.periodType) {
         const idx = termOptions.findIndex((t) => t.label === selectedPeriod);
@@ -504,6 +548,7 @@ export default function AcademicSettingsWorkspace({
             {/* Compact Enterprise Header */}
             <header className="as-header-bar">
               <div className="as-header-title-group">
+                <SettingsBreadcrumb variant={cfg.sidebarVariant} currentLabel="Academic Period Settings" />
                 <div className="as-title-row">
                   <h1 className="as-title">Academic Period Settings</h1>
                   <span className="as-scope-indicator">{cfg.scopeBadge}</span>
@@ -511,7 +556,7 @@ export default function AcademicSettingsWorkspace({
                 <p className="as-subtitle">{cfg.subtitle}</p>
               </div>
 
-              <div className="as-header-actions">
+              <div className="as-header-actions svms-common-region" role="group" aria-label="Academic period actions">
                 {isSuperAdminMode && (
                   <button
                     type="button"
@@ -569,23 +614,12 @@ export default function AcademicSettingsWorkspace({
             </header>
 
             {notice && (
-              <div
-                className={`as-notice ${notice.kind === "error" ? "is-error" : "is-success"}`}
-                role="status"
-              >
-                <span className="as-notice-content">
-                  <CheckCircle2 size={16} strokeWidth={1.75} aria-hidden="true" />
-                  <span>{notice.text}</span>
-                </span>
-                <button
-                  type="button"
-                  className="as-notice-close"
-                  onClick={() => setNotice(null)}
-                  aria-label="Dismiss notification"
-                >
-                  <X size={16} strokeWidth={1.75} />
-                </button>
-              </div>
+              <PopupAlertBanner
+                kind={notice.kind}
+                compact
+                message={notice.text}
+                onDismiss={() => setNotice(null)}
+              />
             )}
 
             {/* Asymmetric 70% / 30% Workspace Split */}
@@ -609,13 +643,12 @@ export default function AcademicSettingsWorkspace({
                     </span>
                   </div>
                   <span
-                    className={`as-status-badge ${
-                      hasChanges
-                        ? "is-pending"
-                        : isSuperAdminMode || currentPeriod
-                          ? "is-active"
-                          : "is-unset"
-                    }`}
+                    className={`as-status-badge ${hasChanges
+                      ? "is-pending"
+                      : isSuperAdminMode || currentPeriod
+                        ? "is-active"
+                        : "is-unset"
+                      }`}
                   >
                     <span className="as-status-dot" aria-hidden="true" />
                     {hasChanges
@@ -666,7 +699,7 @@ export default function AcademicSettingsWorkspace({
                       <div className="as-section-header">
                         <label className="as-field-label">Select School Year Preset</label>
                         <span className="as-field-hint">
-                          Sequential institutional academic cycles
+                          Consecutive school year options
                         </span>
                       </div>
                       <div
@@ -786,7 +819,7 @@ export default function AcademicSettingsWorkspace({
                         </div>
                       </div>
                       <p className="as-validation-note">
-                        Sets the opening and closing calendar months displayed across the institutional academic cycle.
+                        Sets the opening and closing calendar months shown across the school year.
                       </p>
                     </div>
                   </div>
@@ -912,7 +945,7 @@ export default function AcademicSettingsWorkspace({
                       </span>
                     ) : (
                       <span className="as-synced-note">
-                        Synchronized with database configuration
+                        All changes saved
                       </span>
                     )}
                   </div>
@@ -945,13 +978,13 @@ export default function AcademicSettingsWorkspace({
                 {/* Panel 1: Effective Configuration Metadata */}
                 <section className="as-panel as-rail-panel">
                   <div className="as-panel-head">
-                    <h2 className="as-panel-title">Period Metadata</h2>
+                    <h2 className="as-panel-title">Period Summary</h2>
                     <span className="as-meta-caption is-mono">{currentSchoolYear}</span>
                   </div>
                   <hr className="as-divider" />
                   <dl className="as-kv-list">
                     <div className="as-kv-row">
-                      <dt>Authority</dt>
+                      <dt>Managed By</dt>
                       <dd>{isSuperAdminMode ? "Super Admin" : "Department Sub-Admin"}</dd>
                     </div>
                     <div className="as-kv-row">
@@ -1022,9 +1055,8 @@ export default function AcademicSettingsWorkspace({
                                   </td>
                                   <td className="is-right">
                                     <span
-                                      className={`as-status-badge ${
-                                        item.isConfigured ? "is-active" : "is-unset"
-                                      }`}
+                                      className={`as-status-badge ${item.isConfigured ? "is-active" : "is-unset"
+                                        }`}
                                     >
                                       <span className="as-status-dot" aria-hidden="true" />
                                       {item.termLabel}
@@ -1063,126 +1095,307 @@ export default function AcademicSettingsWorkspace({
                 ) : (
                   <section className="as-panel as-rail-panel">
                     <div className="as-panel-head">
-                      <h2 className="as-panel-title">Filing Governance</h2>
+                      <h2 className="as-panel-title">Filing Rules</h2>
                       <span className="as-meta-caption">{cfg.periodType}</span>
                     </div>
                     <hr className="as-divider" />
                     <dl className="as-kv-list">
                       <div className="as-kv-row">
                         <dt>Term Scheme</dt>
-                        <dd>{isQuarterMode ? "Quarterly (Q1–Q4)" : "Semestral (S1–S2)"}</dd>
+                        <dd>
+                          {isTrimesterMode
+                            ? "Three-Term / Trimester (T1–T3)"
+                            : isQuarterMode
+                              ? "Quarterly (Q1–Q4)"
+                              : "Semestral (S1–S2)"}
+                        </dd>
                       </div>
                       <div className="as-kv-row">
-                        <dt>SY Authority</dt>
-                        <dd>Super Admin Controlled</dd>
+                        <dt>School Year Set By</dt>
+                        <dd>Super Admin</dd>
                       </div>
                       <div className="as-kv-row">
-                        <dt>Target Binding</dt>
+                        <dt>Applies To</dt>
                         <dd className="is-mono">
                           {currentSchoolYear} · {selectedPeriod}
                         </dd>
                       </div>
                       <div className="as-kv-row">
-                        <dt>Audit Trail</dt>
-                        <dd>Auto-logged on commit</dd>
+                        <dt>Activity Log</dt>
+                        <dd>Saved automatically</dd>
                       </div>
                     </dl>
                   </section>
                 )}
               </aside>
             </div>
+
+            {isSuperAdminMode && (
+              <section
+                className="as-panel as-archive-section"
+                aria-label="Past Academic Years Archive Directory"
+              >
+                <div className="as-panel-head">
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <Archive size={16} strokeWidth={1.8} color="#047857" aria-hidden="true" />
+                    <h2 className="as-panel-title">Academic Years Archive Directory</h2>
+                  </div>
+                  <span className="as-meta-caption is-mono">
+                    {archiveLoading
+                      ? "Syncing records..."
+                      : `${archiveYears.length} academic year${archiveYears.length === 1 ? "" : "s"} indexed`}
+                  </span>
+                </div>
+                <hr className="as-divider" />
+                <div className="as-archive-table-wrap">
+                  <table className="as-archive-table">
+                    <thead>
+                      <tr>
+                        <th>Academic Year</th>
+                        <th>Calendar Window</th>
+                        <th>Violations</th>
+                        <th>Resolved Rate</th>
+                        <th>Grave Cases</th>
+                        <th>Complaints &amp; Inv.</th>
+                        <th>Resolutions</th>
+                        <th>Browse Historical Records</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {archiveYears.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} className="as-empty-td">
+                            {archiveLoading
+                              ? "Loading academic year directory..."
+                              : "No archived academic years recorded yet."}
+                          </td>
+                        </tr>
+                      ) : (
+                        archiveYears.map((item) => {
+                          const syQuery = `?school_year=${encodeURIComponent(item.schoolYear)}`;
+                          return (
+                            <tr key={item.schoolYear}>
+                              <td>
+                                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                                  <strong className="is-mono">{item.schoolYear}</strong>
+                                  <span
+                                    className={`as-status-badge ${item.isActive ? "is-active" : "is-passed"
+                                      }`}
+                                  >
+                                    <span className="as-status-dot" aria-hidden="true" />
+                                    {item.isActive ? "Active" : "Archived"}
+                                  </span>
+                                </div>
+                              </td>
+                              <td className="is-mono" style={{ color: "#475569", fontSize: 12 }}>
+                                {shortMonthLabel(item.startMonth)} – {shortMonthLabel(item.endMonth)}
+                              </td>
+                              <td className="is-mono">
+                                <strong>{item.violationsCount}</strong>
+                                <span style={{ color: "#64748b", fontSize: 11.5, marginLeft: 5 }}>
+                                  ({item.activeViolationsCount} open)
+                                </span>
+                              </td>
+                              <td className="is-mono">
+                                {item.resolutionRate}%{" "}
+                                <span style={{ color: "#64748b", fontSize: 11.5 }}>
+                                  ({item.resolvedViolationsCount}/{item.violationsCount})
+                                </span>
+                              </td>
+                              <td className="is-mono">{item.graveViolationsCount}</td>
+                              <td className="is-mono">
+                                {item.complaintsCount} comp · {item.investigationsCount} inv
+                              </td>
+                              <td className="is-mono">{item.resolutionsCount}</td>
+                              <td>
+                                <div className="as-archive-actions">
+                                  <Link
+                                    to={`/dash${item.isActive ? "" : syQuery}`}
+                                    className="as-archive-btn is-primary"
+                                  >
+                                    <ExternalLink size={12} aria-hidden="true" />
+                                    <span>View in Dashboard</span>
+                                  </Link>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
           </div>
         </main>
       </div>
 
       {/* Confirmation Modal */}
-      {showModal && (
-        <div
-          className="as-modal-overlay"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="as-modal-title"
-          onClick={() => !isSaving && setShowModal(false)}
-        >
-          <div className="as-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="as-modal-header">
-              <div className="as-modal-badge" aria-hidden="true">
-                <CalendarClock size={18} strokeWidth={1.75} />
-              </div>
-              <div>
-                <h2 id="as-modal-title" className="as-modal-title">
-                  {isSuperAdminMode
-                    ? "Confirm school year change"
-                    : `Confirm ${cfg.periodType?.toLowerCase()} change`}
-                </h2>
-                <p className="as-modal-desc">
-                  {isSuperAdminMode
-                    ? "Updates the active school year for new violation reports and system-wide academic period records."
-                    : `Updates the active filing ${cfg.periodType?.toLowerCase()} for ${cfg.departmentName} under SY ${currentSchoolYear}.`}
-                </p>
-              </div>
+      <UnifiedModal
+        open={showModal}
+        onClose={() => {
+          if (!isSaving) {
+            setShowModal(false);
+            setConfirmPassword("");
+            setModalError("");
+          }
+        }}
+        size="sm"
+        tone="emerald"
+        busy={isSaving}
+        eyebrow={isSuperAdminMode ? "System-Wide School Year" : cfg.departmentName}
+        title={
+          isSuperAdminMode
+            ? "Confirm school year change"
+            : `Confirm ${cfg.periodType?.toLowerCase()} change`
+        }
+        subtitle={
+          isSuperAdminMode
+            ? "Updates the active school year for new violation reports and system-wide academic period records."
+            : `Updates the active filing ${cfg.periodType?.toLowerCase()} for ${cfg.departmentName} under SY ${currentSchoolYear}.`
+        }
+        icon={<CalendarClock size={18} strokeWidth={1.75} />}
+        footer={
+          <>
+            <button
+              type="button"
+              className="svms-popup-btn svms-popup-btn--secondary"
+              onClick={() => {
+                setShowModal(false);
+                setConfirmPassword("");
+                setModalError("");
+              }}
+              disabled={isSaving}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="svms-popup-btn svms-popup-btn--primary"
+              onClick={handleConfirm}
+              disabled={
+                isSaving ||
+                (isSuperAdminMode &&
+                  selectedSchoolYear !== currentSchoolYear &&
+                  !confirmPassword.trim())
+              }
+            >
+              {isSaving ? "Saving..." : "Confirm Update"}
+            </button>
+          </>
+        }
+      >
+        <div className="as-modal-summary">
+          <div className="as-modal-row">
+            <span className="as-modal-label">
+              {isSuperAdminMode ? "School Year" : cfg.periodType}
+            </span>
+            <span className="as-modal-diff is-mono">
+              <span>
+                {isSuperAdminMode ? currentSchoolYear : currentPeriod || "Not Set"}
+              </span>
+              <span className="as-diff-arrow">→</span>
+              <strong>
+                {isSuperAdminMode ? selectedSchoolYear : selectedPeriod}
+              </strong>
+            </span>
+          </div>
+          {isSuperAdminMode && (
+            <div className="as-modal-row">
+              <span className="as-modal-label">Term Months</span>
+              <span className="as-modal-diff is-mono">
+                <span>
+                  {shortMonthLabel(currentStartMonth)} – {shortMonthLabel(currentEndMonth)}
+                </span>
+                <span className="as-diff-arrow">→</span>
+                <strong>
+                  {shortMonthLabel(selectedStartMonth)} – {shortMonthLabel(selectedEndMonth)}
+                </strong>
+              </span>
+            </div>
+          )}
+          {!isSuperAdminMode && (
+            <div className="as-modal-row">
+              <span className="as-modal-label">Department</span>
+              <span className="as-modal-val">{cfg.departmentName}</span>
+            </div>
+          )}
+        </div>
+
+        {isSuperAdminMode && selectedSchoolYear !== currentSchoolYear && (
+          <div style={{ marginTop: 14, display: "flex", flexDirection: "column", gap: 10 }}>
+            <div
+              role="note"
+              style={{
+                padding: "10px 12px",
+                borderRadius: 9,
+                background: activeUnresolvedCasesCount > 0 ? "#fffbeb" : "#f0fdf4",
+                border: `1px solid ${activeUnresolvedCasesCount > 0 ? "#fde68a" : "#bbf7d0"}`,
+                color: activeUnresolvedCasesCount > 0 ? "#92400e" : "#166534",
+                fontSize: 12.2,
+                lineHeight: 1.5,
+              }}
+            >
+              {activeUnresolvedCasesCount > 0 ? (
+                <>
+                  <strong>{activeUnresolvedCasesCount} unresolved active violation(s)</strong> currently exist in SY{" "}
+                  <strong>{currentSchoolYear}</strong>. Switching years will <strong>not</strong> delete historical records,
+                  and you can switch back anytime—but newly filed cases will be tagged under{" "}
+                  <strong>SY {selectedSchoolYear}</strong>.
+                </>
+              ) : (
+                <>
+                  Historical records from <strong>SY {currentSchoolYear}</strong> remain safely archived and readable.
+                  All newly filed incidents after confirming will be tagged under <strong>SY {selectedSchoolYear}</strong>.
+                </>
+              )}
             </div>
 
-            <hr className="as-divider" />
-
-            <div className="as-modal-summary">
-              <div className="as-modal-row">
-                <span className="as-modal-label">
-                  {isSuperAdminMode ? "School Year" : cfg.periodType}
-                </span>
-                <span className="as-modal-diff is-mono">
-                  <span>
-                    {isSuperAdminMode ? currentSchoolYear : currentPeriod || "Not Set"}
-                  </span>
-                  <span className="as-diff-arrow">→</span>
-                  <strong>
-                    {isSuperAdminMode ? selectedSchoolYear : selectedPeriod}
-                  </strong>
-                </span>
-              </div>
-              {isSuperAdminMode && (
-                <div className="as-modal-row">
-                  <span className="as-modal-label">Term Months</span>
-                  <span className="as-modal-diff is-mono">
-                    <span>
-                      {shortMonthLabel(currentStartMonth)} – {shortMonthLabel(currentEndMonth)}
-                    </span>
-                    <span className="as-diff-arrow">→</span>
-                    <strong>
-                      {shortMonthLabel(selectedStartMonth)} – {shortMonthLabel(selectedEndMonth)}
-                    </strong>
-                  </span>
+            <div className="svms-popup-field" style={{ margin: 0 }}>
+              <label
+                htmlFor="as-confirm-sy-password"
+                style={{ display: "block", fontSize: 12, fontWeight: 700, color: "#334155", marginBottom: 5 }}
+              >
+                Super Admin Password (Required to switch Academic Year)
+              </label>
+              <input
+                id="as-confirm-sy-password"
+                type="password"
+                autoComplete="current-password"
+                placeholder="Enter your Super Admin password"
+                value={confirmPassword}
+                onChange={(e) => {
+                  setConfirmPassword(e.target.value);
+                  if (modalError) setModalError("");
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && confirmPassword.trim() && !isSaving) {
+                    e.preventDefault();
+                    void handleConfirm();
+                  }
+                }}
+                style={{
+                  width: "100%",
+                  height: 36,
+                  padding: "0 11px",
+                  borderRadius: 8,
+                  border: modalError ? "1.5px solid #dc2626" : "1px solid #cbd5e1",
+                  fontSize: 13,
+                  color: "#0f172a",
+                  background: "#ffffff",
+                  boxSizing: "border-box",
+                }}
+              />
+              {modalError && (
+                <div style={{ marginTop: 5, fontSize: 12, fontWeight: 600, color: "#dc2626" }}>
+                  {modalError}
                 </div>
               )}
-              {!isSuperAdminMode && (
-                <div className="as-modal-row">
-                  <span className="as-modal-label">Department</span>
-                  <span className="as-modal-val">{cfg.departmentName}</span>
-                </div>
-              )}
-            </div>
-
-            <div className="as-modal-actions">
-              <button
-                type="button"
-                className="as-btn as-btn-secondary"
-                onClick={() => setShowModal(false)}
-                disabled={isSaving}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="as-btn as-btn-primary"
-                onClick={handleConfirm}
-                disabled={isSaving}
-              >
-                {isSaving ? "Saving..." : "Confirm Update"}
-              </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </UnifiedModal>
 
       {isSuperAdminMode && (
         <StudentDatabaseImportModal

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
+import { X } from "lucide-react";
 import {
   downloadDisciplinaryResolutionPdf,
   type DisciplinaryResolutionRecord,
@@ -12,6 +13,7 @@ import {
 } from "./RichResolutionEditor";
 import { logActivity } from "../lib/logActivity";
 import { UnifiedDatePicker } from "./UnifiedDateTimePicker";
+import { PopupAlertBanner } from "./PopupSystem";
 
 export interface ResolutionModalTarget {
   student_id?: number | null;
@@ -295,6 +297,8 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
 
   useEffect(() => {
     if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -302,7 +306,10 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, [open, handleAnimatedClose]);
 
   const selectedStudent = useMemo(
@@ -429,19 +436,24 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
   return createPortal(
     <div
       className={`res-modal-backdrop${isClosing ? " is-closing" : ""}`}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="res-modal-heading"
-      onClick={(e) => {
+      role="presentation"
+      onMouseDown={(e) => {
         if (e.target === e.currentTarget) handleAnimatedClose();
       }}
     >
-      <div className={`res-modal-shell${isClosing ? " is-closing" : ""}`}>
+      <div
+        className={`res-modal-shell${isClosing ? " is-closing" : ""}`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="res-modal-heading"
+        aria-describedby="res-modal-subtitle"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
         <div className="res-modal-header">
           <div>
             <div className="res-modal-eyebrow">SUPER ADMIN DISCIPLINARY ACTION CENTER</div>
             <h2 id="res-modal-heading">3+ Offenses Disciplinary Resolution Generator</h2>
-            <p className="res-modal-subtitle">
+            <p id="res-modal-subtitle" className="res-modal-subtitle">
               Flag students with 3 or more recorded offenses, issue a formal board resolution, and
               export an official Super Admin signed PDF.
             </p>
@@ -449,16 +461,20 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
           <button
             type="button"
             className="res-modal-close"
+            style={{ display: "inline-flex", alignItems: "center", justifyContent: "center" }}
             onClick={handleAnimatedClose}
+            disabled={submitting}
             aria-label="Close resolution generator"
           >
-            &times;
+            <X size={17} aria-hidden="true" />
           </button>
         </div>
 
-        <div className="res-modal-tabs">
+        <div className="res-modal-tabs" role="tablist" aria-label="Resolution workspace views">
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === "issue"}
             className={`res-modal-tab${activeTab === "issue" ? " is-active" : ""}`}
             onClick={() => setActiveTab("issue")}
           >
@@ -466,6 +482,8 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === "archive"}
             className={`res-modal-tab${activeTab === "archive" ? " is-active" : ""}`}
             onClick={() => setActiveTab("archive")}
           >
@@ -474,8 +492,16 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
         </div>
 
         {(errorMsg || successMsg) && (
-          <div className={`res-modal-banner ${errorMsg ? "is-error" : "is-success"}`}>
-            {errorMsg || successMsg}
+          <div style={{ margin: "10px 22px 0", flexShrink: 0 }}>
+            <PopupAlertBanner
+              kind={errorMsg ? "error" : "success"}
+              compact
+              message={errorMsg || successMsg}
+              onDismiss={() => {
+                setErrorMsg("");
+                setSuccessMsg("");
+              }}
+            />
           </div>
         )}
 
@@ -490,6 +516,7 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
               <input
                 type="search"
                 className="res-search-input"
+                aria-label="Search flagged student or ID"
                 placeholder="Search student or ID..."
                 value={studentQuery}
                 onChange={(e) => setStudentQuery(e.target.value)}
@@ -755,6 +782,7 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
               <input
                 type="search"
                 className="res-search-input"
+                aria-label="Search issued resolutions archive"
                 placeholder="Search by resolution number, student name, ID, or sanction..."
                 value={archiveQuery}
                 onChange={(e) => setArchiveQuery(e.target.value)}

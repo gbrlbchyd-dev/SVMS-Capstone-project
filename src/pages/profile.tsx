@@ -1,16 +1,17 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import marcellinoLogo from "../assets/marcellino.svg";
-import alaminosLogo from "../assets/alaminos.png";
+import marcellinoLogo from "../assets/marcellino.png";
 import AppHeader from "../components/AppHeader";
+import TablePagination from "../components/TablePagination";
 import UnifiedSelect from "../components/UnifiedSelect";
 import { UnifiedDatePicker } from "../components/UnifiedDateTimePicker";
-import autoTable from "jspdf-autotable";
+import { FloatingPopupToast, PopupAlertBanner, UnifiedModal } from "../components/PopupSystem";
+import { useModalClosing } from "../lib/useModalClosing";
 import {
   AlertTriangle,
   ArrowLeft,
-  Building2,
-  Calendar,
+  Award,
+  Camera,
   CheckCircle2,
   ChevronDown,
   Clock,
@@ -19,16 +20,12 @@ import {
   Eye,
   FileCheck2,
   FileText,
-  GraduationCap,
-  Hash,
-  Mail,
-  Phone,
   Save,
   Search,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
   User,
-  X,
 } from "lucide-react";
 import {
   CASE_OFFENSE_THEMES,
@@ -37,15 +34,12 @@ import {
   formatCaseReference,
 } from "../lib/caseSeverity";
 import { getStudentIdFieldLabel } from "../lib/studentNumber";
-import {
-  appendMaximizedEvidenceImageCard,
-  createOfficialPdfDocument,
-  downloadPdf,
-  fetchEvidenceImageDataUrl,
-  isPdfRenderableImageMime,
-  OFFICIAL_PDF_COLORS,
-  type SignatoryDetails,
-} from "../lib/pdfBranding";
+import { inferStrandFromSection, isSeniorHighDepartment } from "../lib/shsStrands";
+import { resizeStudentPhotoThumbnail } from "../lib/studentPhotoResize";
+import type { SignatoryDetails } from "../lib/pdfBranding";
+import { loadAcademicPeriod } from "../lib/academicPeriod";
+import { logActivity } from "../lib/logActivity";
+import type { GoodMoralStudentRecord } from "../lib/goodMoralPdf";
 
 /* -------------------------------------------------------------------------
    DATA ARCHITECTURE & INTERFACES
@@ -57,10 +51,14 @@ interface StudentDbRecord {
   gender: string;
   department: string;
   year_level: string;
+  strand?: string | null;
   section: string;
   contactNo?: string | null;
   contact_number?: string;
   email?: string;
+  profile_photo?: string | null;
+  photo_url?: string | null;
+  has_cases?: boolean;
   created_at: string;
 }
 
@@ -111,16 +109,18 @@ const getTodayDateInputValue = () => {
   return localDate.toISOString().slice(0, 10);
 };
 
-const isPendingViolation = (status?: string | null) =>
-  !["resolved", "closed"].includes(String(status || "").trim().toLowerCase());
+const RESOLVED_STATUS_VALUES = new Set(["resolved", "closed", "dismissed", "completed"]);
 
 const isResolvedViolation = (status?: string | null) =>
-  ["resolved", "closed"].includes(String(status || "").trim().toLowerCase());
+  RESOLVED_STATUS_VALUES.has(String(status || "").trim().toLowerCase());
 
 const getCurrentViolationStatus = (status?: string | null) => {
   const normalizedStatus = String(status || "").trim().toLowerCase();
   if (["under monitoring", "monitored", "active"].includes(normalizedStatus)) return "Monitored";
-  if (["resolved", "closed"].includes(normalizedStatus)) return "Resolved";
+  if (["under investigation", "for hearing", "ongoing", "in progress"].includes(normalizedStatus)) {
+    return "Under Review";
+  }
+  if (RESOLVED_STATUS_VALUES.has(normalizedStatus)) return "Resolved";
   return "Pending";
 };
 
@@ -150,15 +150,40 @@ const downloadStudentViolationPdf = async (
     linkedCaseRef,
   );
 
+  const [
+    { default: autoTable },
+    {
+      appendMaximizedEvidenceImageCard,
+      createOfficialPdfDocument,
+      downloadPdf,
+      fetchEvidenceImageDataUrl,
+      isPdfRenderableImageMime,
+      OFFICIAL_PDF_COLORS,
+    },
+  ] = await Promise.all([
+    import("jspdf-autotable"),
+    import("../lib/pdfBranding"),
+  ]);
+
   const doc = await createOfficialPdfDocument({
     eyebrow: "Individual Student Violation Dossier",
     title: `Student Violation Record — ${safeVal(student.full_name, "Student")}`,
+    department: student.department || undefined,
     statusBadge: safeVal(record.status, "Recorded"),
     offenseTheme,
     metadata: [
       { label: getStudentIdFieldLabel(student.department), value: safeVal(student.student_number, "—") },
       { label: "Department", value: safeVal(student.department, "—") },
-      { label: "Level & Section", value: `${student.year_level || "—"} / ${student.section || "—"}` },
+      {
+        label: isSeniorHighDepartment(student.department) ? "Grade, Strand & Section" : "Level & Section",
+        value: [
+          student.year_level || "—",
+          isSeniorHighDepartment(student.department) ? inferStrandFromSection(student.section, student.strand) : "",
+          student.section || "—",
+        ]
+          .filter(Boolean)
+          .join(" / "),
+      },
       {
         label: linkedCaseRef ? "Case Reference" : "Offense Classification",
         value: linkedCaseRef
@@ -186,8 +211,14 @@ const downloadStudentViolationPdf = async (
         ["Full Name", safeVal(student.full_name), getStudentIdFieldLabel(student.department), safeVal(student.student_number)],
         ["Sex / Gender", safeVal(student.gender), "Department", safeVal(student.department)],
         [
-          "Year / Section",
-          `${student.year_level || "—"} / ${student.section || "—"}`,
+          isSeniorHighDepartment(student.department) ? "Grade / Strand / Section" : "Year / Section",
+          [
+            student.year_level || "—",
+            isSeniorHighDepartment(student.department) ? inferStrandFromSection(student.section, student.strand) : "",
+            student.section || "—",
+          ]
+            .filter(Boolean)
+            .join(" / "),
           "Contact No.",
           safeVal(student.contact_number),
         ],
@@ -368,7 +399,7 @@ const downloadStudentViolationPdf = async (
 
   doc.finalize({
     classification: "Confidential Student Record",
-    secondarySignatory: signatory,
+    secondarySignatory: doc.secondarySignatory ?? signatory,
   });
 
   const filename = `${student.student_number || `student-${student.student_id}`}-violation-${record.recordId || record.attempt}`
@@ -458,6 +489,7 @@ interface ViolationEditDraft {
 
 interface StudentProfileResponse {
   student?: StudentDbRecord | null;
+  has_cases?: boolean;
   violations?: StudentViolationDbRecord[];
   complaints?: ComplaintDbRecord[];
   investigations?: InvestigationDbRecord[];
@@ -469,8 +501,8 @@ const getStudentInitials = (fullName?: string | null) => {
     .trim()
     .split(/\s+/)
     .filter(Boolean);
-  if (words.length === 0) return "ST";
-  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+  if (words.length === 0) return "?";
+  if (words.length === 1) return words[0][0].toUpperCase();
   return `${words[0][0]}${words[words.length - 1][0]}`.toUpperCase();
 };
 
@@ -549,6 +581,7 @@ export default function ViolationProfile() {
   const [statusFilter, setStatusFilter] = useState<"all" | "Pending" | "Resolved">("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [editingViolationId, setEditingViolationId] = useState<number | null>(null);
+  const [editingViolationRecord, setEditingViolationRecord] = useState<ViolationRecord | null>(null);
   const [violationDraft, setViolationDraft] = useState<ViolationEditDraft | null>(null);
   const [savingRecord, setSavingRecord] = useState(false);
   const [downloadingRecordId, setDownloadingRecordId] = useState<string | null>(null);
@@ -565,6 +598,12 @@ export default function ViolationProfile() {
   const [previewEvidenceError, setPreviewEvidenceError] = useState<string | null>(null);
   const [loadingEvidence, setLoadingEvidence] = useState(false);
   const [currentSignatory, setCurrentSignatory] = useState<SignatoryDetails | null>(null);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const [photoBroken, setPhotoBroken] = useState(false);
+  const [previewPhotoOpen, setPreviewPhotoOpen] = useState(false);
+  const [issuingGoodMoral, setIssuingGoodMoral] = useState(false);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     fetch("/api/profile")
@@ -644,10 +683,13 @@ export default function ViolationProfile() {
         setStudent(data.student
           ? {
             ...data.student,
+            has_cases: Boolean(data.has_cases ?? data.student.has_cases),
             contact_number: data.student.contact_number || data.student.contactNo || violationContactNumber || "",
             email: data.student.email || investigationEmail || "",
           }
           : null);
+        setPhotoBroken(false);
+        setPhotoError(null);
         setFetchError(null);
       } catch (error) {
         if (!cancelled) {
@@ -659,8 +701,13 @@ export default function ViolationProfile() {
     };
 
     void fetchProfile();
+    const handleIncidentUpdated = () => {
+      void fetchProfile();
+    };
+    window.addEventListener("svms_incident_updated", handleIncidentUpdated);
     return () => {
       cancelled = true;
+      window.removeEventListener("svms_incident_updated", handleIncidentUpdated);
     };
   }, [params.studentId]);
 
@@ -679,16 +726,20 @@ export default function ViolationProfile() {
       const investigationRecord = complaintId
         ? investigationRecords.find((record) => Number(record.complaint_id) === complaintId) || null
         : null;
+      const effectiveResolved =
+        isResolvedViolation(v.status) || isResolvedViolation(investigationRecord?.current_status);
 
       return {
         recordId: Number(v.violation_id || v.id) || null,
         attempt: String(index + 1) + (index === 0 ? "st" : index === 1 ? "nd" : index === 2 ? "rd" : "th"),
         violation: v.violation_type || v.violation || "—",
         sanction: v.sanction?.trim() || investigationRecord?.recommended_action?.trim() || "—",
-        resolvedDate: isResolvedViolation(v.status)
-          ? formatDisplayDate(v.date_resolved || investigationRecord?.date_resolved)
+        resolvedDate: effectiveResolved
+          ? formatDisplayDate(
+            v.date_resolved || investigationRecord?.date_resolved || investigationRecord?.date_filed,
+          )
           : "—",
-        status: isPendingViolation(v.status) ? "Pending" : "Resolved",
+        status: effectiveResolved ? "Resolved" : "Pending",
         complaintRecord,
         investigationRecord,
         complaint: {
@@ -712,19 +763,23 @@ export default function ViolationProfile() {
     complaints,
     investigations,
   );
-  const currentViolationStatus = violations.length > 0
-    ? getCurrentViolationStatus(violations[0]?.status)
-    : "—";
   const representedComplaintIds = new Set(
     violations.flatMap((record) => record.complaint_id ? [Number(record.complaint_id)] : []),
   );
   const complaintOnlyRows: StudentViolationDbRecord[] = complaints
     .filter((complaint) => !representedComplaintIds.has(complaint.complaint_id))
-    .map((complaint) => ({
-      complaint_id: complaint.complaint_id,
-      violation_type: complaint.violation_type || "Complaint on file",
-      status: "Pending",
-    }));
+    .map((complaint) => {
+      const inv = investigations.find(
+        (record) => Number(record.complaint_id) === Number(complaint.complaint_id),
+      );
+      return {
+        complaint_id: complaint.complaint_id,
+        violation_type: complaint.violation_type || "Complaint on file",
+        sanction: inv?.recommended_action?.trim() || undefined,
+        status: inv?.current_status || "Pending",
+        date_resolved: inv?.date_resolved || undefined,
+      };
+    });
   const displayViolations = [
     ...violationBackedRecords,
     ...convertToDisplayViolations(
@@ -734,6 +789,34 @@ export default function ViolationProfile() {
       violationBackedRecords.length,
     ),
   ];
+  const currentViolationStatus = displayViolations.length > 0
+    ? (displayViolations.some((item) => item.status === "Pending")
+      ? getCurrentViolationStatus(
+        violations[0]?.status || investigations[0]?.current_status || "Pending",
+      )
+      : "Resolved")
+    : "—";
+  const closeViolationEditModal = () => {
+    setEditingViolationId(null);
+    setEditingViolationRecord(null);
+    setViolationDraft(null);
+    setSaveError(null);
+  };
+
+  const editModal = useModalClosing(
+    Boolean(editingViolationId && violationDraft),
+    closeViolationEditModal,
+    !savingRecord,
+    200,
+  );
+
+  const evidenceModal = useModalClosing(
+    Boolean(previewEvidence),
+    () => setPreviewEvidence(null),
+    true,
+    200,
+  );
+
   const startViolationEdit = (record: ViolationRecord) => {
     const rawRecord = violations.find((item) => Number(item.violation_id || item.id) === record.recordId);
     if (!rawRecord || !record.recordId) return;
@@ -741,6 +824,7 @@ export default function ViolationProfile() {
       (item) => Number(item.complaint_id) === Number(rawRecord.complaint_id),
     );
     setEditingViolationId(record.recordId);
+    setEditingViolationRecord(record);
     setViolationDraft({
       violation_type: String(rawRecord.violation_type || rawRecord.violation || record.violation || ""),
       sanction: String(rawRecord.sanction || ""),
@@ -770,8 +854,9 @@ export default function ViolationProfile() {
         Number(item.violation_id || item.id) === result.violation_id ? result : item,
       ));
       setEditingViolationId(null);
+      setEditingViolationRecord(null);
       setViolationDraft(null);
-      setSaveNotice("Violation updated successfully.");
+      setSaveNotice("Violation record updated successfully.");
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : "Failed to update violation.");
     } finally {
@@ -827,6 +912,64 @@ export default function ViolationProfile() {
     [displayViolations],
   );
 
+  const isGoodMoralEligible = Boolean(student) && pendingCount === 0;
+
+  const getGoodMoralModuleRoute = () => {
+    if (currentRole === "elementary") return "/elem_good_moral";
+    if (currentRole === "junior_high") return "/jh_good_moral";
+    if (currentRole === "senior_high") return "/sh_good_moral";
+    if (currentRole === "college") return "/c_good_moral";
+    return "/good-moral";
+  };
+
+  const handleIssueGoodMoral = async () => {
+    if (!student || !isGoodMoralEligible) return;
+    setIssuingGoodMoral(true);
+    setSaveError(null);
+    try {
+      const acad = await loadAcademicPeriod(student.department).catch(() => null);
+      const schoolYear = acad?.schoolYear?.trim() || "2026-2027";
+      const gmRecord: GoodMoralStudentRecord = {
+        student_id: student.student_id,
+        student_number: student.student_number || "",
+        full_name: student.full_name,
+        gender: student.gender || "",
+        department: student.department || "",
+        year_level: student.year_level || "",
+        strand: inferStrandFromSection(student.section, student.strand),
+        section: student.section || "",
+        photo_url: student.photo_url || null,
+        activeViolationCount: pendingCount,
+        activeInvestigationCount: 0,
+        resolvedCaseCount: resolvedCount,
+        totalHistoryCount: displayViolations.length,
+        clearanceState: displayViolations.length === 0 ? "cleared_clean" : "cleared_resolved",
+        clearanceReason:
+          displayViolations.length === 0
+            ? "No disciplinary record on file"
+            : `${resolvedCount} resolved case(s) · 0 active`,
+        created_at: student.created_at,
+      };
+      const { generateGoodMoralCertificatePdf } = await import("../lib/goodMoralPdf");
+      const controlNo = await generateGoodMoralCertificatePdf({
+        student: gmRecord,
+        purpose: "Official / Transfer / Admission",
+        schoolYear,
+      });
+      await logActivity({
+        action: "download",
+        performed_by: currentSignatory?.signatoryName || sessionStorage.getItem("username") || "Administrator",
+        affected: `Good Moral Certificate: ${student.full_name} (${student.student_number || "N/A"})`,
+        detail: `Issued Certificate of Good Moral Character (${controlNo}) directly from student profile · SY ${schoolYear}`,
+      }).catch(() => { });
+      setSaveNotice(`Good Moral Certificate (${controlNo}) downloaded for ${student.full_name}.`);
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : "Unable to generate Good Moral Certificate PDF.");
+    } finally {
+      setIssuingGoodMoral(false);
+    }
+  };
+
   const filteredViolations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return displayViolations.filter((v) => {
@@ -848,6 +991,34 @@ export default function ViolationProfile() {
       );
     });
   }, [displayViolations, statusFilter, searchQuery]);
+
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const tableScrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [params.studentId, statusFilter, searchQuery, pageSize]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredViolations.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedViolations = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return filteredViolations.slice(start, start + pageSize);
+  }, [filteredViolations, safePage, pageSize]);
+
+  const handlePageChange = (nextPage: number) => {
+    setCurrentPage(Math.min(Math.max(1, nextPage), totalPages));
+    setExpandedRecordKey(null);
+    tableScrollRef.current?.scrollTo({ top: 0 });
+  };
+
+  const handlePageSizeChange = (nextSize: number) => {
+    setPageSize(nextSize);
+    setCurrentPage(1);
+    setExpandedRecordKey(null);
+    tableScrollRef.current?.scrollTo({ top: 0 });
+  };
 
   const standingInfo = useMemo(() => {
     if (displayViolations.length === 0) {
@@ -885,13 +1056,12 @@ export default function ViolationProfile() {
       font-size: 13.5px;
       color: var(--svms-text-primary, #0f172a);
       line-height: 1.5;
-      background: var(--svms-module-gradient, linear-gradient(138deg, #f1faf5 0%, #e0f2e8 48%, #d1ebdd 100%));
-      background-attachment: fixed;
+      background: var(--svms-canvas, #f6f7f9);
       min-height: 100vh;
       height: 100vh;
       overflow-y: auto;
       overflow-x: hidden;
-      padding: 80px clamp(18px, 3vw, 34px) 48px calc(72px + clamp(18px, 3vw, 34px));
+      padding: 74px clamp(18px, 3vw, 34px) 48px calc(72px + clamp(18px, 3vw, 34px));
     }
     .vp-shell {
       width: min(1240px, 100%);
@@ -899,10 +1069,9 @@ export default function ViolationProfile() {
       display: flex;
       flex-direction: column;
       gap: 16px;
-      animation: svms-page-enter 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
     }
 
-    /* Card 1: Top Action & Institutional Bar */
+    /* Card 1: Clean Archival Topbar */
     .vp-topbar {
       display: flex;
       align-items: center;
@@ -910,11 +1079,10 @@ export default function ViolationProfile() {
       flex-wrap: wrap;
       gap: 14px;
       padding: 12px 18px;
-      background: rgba(255, 255, 255, 0.96);
-      border: 1px solid var(--svms-border, #e2e8f0);
-      border-radius: 13px;
-      box-shadow: 0 3px 12px rgba(15, 23, 42, 0.04);
-      animation: svmsDashReveal 260ms cubic-bezier(0.22, 1, 0.36, 1) 15ms both;
+      background: #ffffff;
+      border: 1px solid #d5e1da;
+      border-radius: 10px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
     }
     .vp-topbar-left {
       display: flex;
@@ -927,39 +1095,36 @@ export default function ViolationProfile() {
       display: inline-flex;
       align-items: center;
       gap: 7px;
-      padding: 5px 11px;
-      border-radius: 999px;
-      background: #ecfdf5;
-      border: 1px solid #bbf7d0;
-      color: #14532d;
-      font-size: 12px;
+      font-size: 12.5px;
       font-weight: 600;
+      color: #475569;
     }
     .vp-breadcrumb-pill code {
       font-family: var(--font-mono, 'JetBrains Mono', monospace);
-      font-size: 11.5px;
+      font-size: 12px;
       font-weight: 700;
-      color: #065f46;
+      color: #12472d;
     }
     .vp-topbar-right {
       display: flex;
       align-items: center;
       flex-wrap: wrap;
-      gap: 12px;
+      gap: 8px;
     }
     .vp-seal-strip {
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      padding: 5px 11px;
-      border-radius: 10px;
-      background: #f8fafc;
-      border: 1px solid #e2e8f0;
+      padding-right: 12px;
+      margin-right: 4px;
+      border-right: 1px solid #e2e8f0;
     }
     .vp-seal-strip img {
       width: 24px;
       height: 24px;
       object-fit: contain;
+      border-radius: 999px;
+      background: #ffffff;
       flex-shrink: 0;
     }
     .vp-seal-copy {
@@ -970,7 +1135,7 @@ export default function ViolationProfile() {
     .vp-seal-copy strong {
       font-size: 11.5px;
       font-weight: 700;
-      color: #14532d;
+      color: #0f172a;
     }
     .vp-seal-copy span {
       font-size: 10px;
@@ -1006,17 +1171,9 @@ export default function ViolationProfile() {
       position: relative;
       overflow: hidden;
       background: #ffffff;
-      border: 1px solid var(--svms-border, #e2e8f0);
-      border-radius: 15px;
-      box-shadow: 0 6px 20px rgba(15, 23, 42, 0.045);
-      animation: svmsDashReveal 280ms cubic-bezier(0.22, 1, 0.36, 1) 45ms both;
-    }
-    .vp-hero-card::before {
-      content: "";
-      position: absolute;
-      inset: 0 0 auto 0;
-      height: 4px;
-      background: linear-gradient(90deg, #14532d 0%, #16a34a 52%, #0d9488 100%);
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
     }
     .vp-hero-top {
       position: relative;
@@ -1025,9 +1182,9 @@ export default function ViolationProfile() {
       justify-content: space-between;
       flex-wrap: wrap;
       gap: 18px;
-      padding: 24px 26px 20px;
-      background: linear-gradient(135deg, rgba(236, 253, 245, 0.72) 0%, rgba(255, 255, 255, 0.96) 58%, #ffffff 100%);
-      border-bottom: 1px solid #e8eef2;
+      padding: 22px 24px 18px;
+      background: #ffffff;
+      border-bottom: 1px solid #e2e8f0;
     }
     .vp-hero-identity {
       display: flex;
@@ -1036,21 +1193,76 @@ export default function ViolationProfile() {
       min-width: 0;
       flex: 1 1 360px;
     }
+    .vp-avatar-stack {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 7px;
+      flex-shrink: 0;
+    }
     .vp-avatar {
-      width: 64px;
-      height: 64px;
-      border-radius: 16px;
-      background: linear-gradient(145deg, #14532d 0%, #15803d 100%);
+      position: relative;
+      width: 68px;
+      height: 68px;
+      border-radius: 8px;
+      background: #12472d;
       color: #ffffff;
       display: grid;
       place-items: center;
       font-family: var(--font-heading, 'Plus Jakarta Sans', sans-serif);
       font-size: 22px;
-      font-weight: 800;
+      font-weight: 700;
       letter-spacing: -0.02em;
       flex-shrink: 0;
-      box-shadow: 0 8px 18px rgba(20, 83, 45, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.24);
-      border: 2px solid #bbf7d0;
+      overflow: hidden;
+      border: 1px solid #cbd5e1;
+    }
+    .vp-avatar.is-clickable {
+      cursor: pointer;
+    }
+    .vp-avatar-img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .vp-avatar-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .vp-avatar-btn,
+    .vp-avatar-remove {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px;
+      border-radius: 7px;
+      border: 1px solid #cbded1;
+      background: #ffffff;
+      color: #14532d;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+    }
+    .vp-avatar-btn:hover:not(:disabled) {
+      background: #ecfdf5;
+      border-color: #86efac;
+    }
+    .vp-avatar-remove {
+      padding: 3px 6px;
+      color: #b91c1c;
+      border-color: #fecaca;
+    }
+    .vp-avatar-remove:hover:not(:disabled) {
+      background: #fef2f2;
+      border-color: #fca5a5;
+    }
+    .vp-avatar-btn:disabled,
+    .vp-avatar-remove:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
     }
     .vp-hero-title-group {
       min-width: 0;
@@ -1066,31 +1278,25 @@ export default function ViolationProfile() {
       color: #0f172a;
       letter-spacing: -0.025em;
       line-height: 1.15;
+      text-transform: capitalize;
     }
-    .vp-identity-chips {
+    .vp-identity-subline {
       display: flex;
       align-items: center;
       flex-wrap: wrap;
-      gap: 7px;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 500;
+      color: #475569;
     }
-    .vp-id-chip {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      padding: 4px 10px;
-      border-radius: 999px;
-      background: #ffffff;
-      border: 1px solid #dbe4ea;
-      color: #334155;
-      font-size: 12px;
-      font-weight: 600;
-    }
-    .vp-id-chip.is-mono {
+    .vp-identity-subline code {
       font-family: var(--font-mono, 'JetBrains Mono', monospace);
-      background: #f0fdf4;
-      border-color: #bbf7d0;
-      color: #14532d;
+      font-size: 12.5px;
       font-weight: 700;
+      color: #12472d;
+    }
+    .vp-identity-sep {
+      color: #cbd5e1;
     }
     .vp-standing-badge {
       display: inline-flex;
@@ -1126,8 +1332,7 @@ export default function ViolationProfile() {
     .vp-info-grid {
       display: grid;
       grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 12px;
-      padding: 18px 26px 22px;
+      gap: 0;
       background: #ffffff;
     }
     .vp-info-cell {
@@ -1135,25 +1340,23 @@ export default function ViolationProfile() {
       flex-direction: column;
       gap: 4px;
       min-width: 0;
-      padding: 10px 12px;
-      border-radius: 10px;
-      border: 1px solid #e2e8f0;
-      background: #f8fafc;
-      transition: border-color 150ms ease, background 150ms ease;
-    }
-    .vp-info-cell:hover {
-      border-color: #cbd5e1;
+      padding: 14px 18px;
+      border-right: 1px solid #e2e8f0;
+      border-bottom: 1px solid #e2e8f0;
       background: #ffffff;
     }
+    .vp-info-cell:nth-child(4n) {
+      border-right: none;
+    }
+    .vp-info-cell:nth-last-child(-n+4) {
+      border-bottom: none;
+    }
     .vp-info-label {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
       color: #64748b;
       font-size: 10.5px;
       font-weight: 700;
       text-transform: uppercase;
-      letter-spacing: 0.045em;
+      letter-spacing: 0.05em;
     }
     .vp-info-value {
       color: #0f172a;
@@ -1170,31 +1373,29 @@ export default function ViolationProfile() {
       font-weight: 500;
     }
 
-    /* Card 3: 4-Card Disciplinary KPI Strip */
+    /* Card 3: Unified Hairline 4-Cell Disciplinary Summary Strip */
     .vp-kpi-grid {
       display: grid;
       grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 14px;
+      gap: 0;
+      background: #ffffff;
+      border: 1px solid #d5e1da;
+      border-radius: 10px;
+      overflow: hidden;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
     }
     .vp-kpi-card {
       background: #ffffff;
-      border: 1px solid var(--svms-border, #e2e8f0);
-      border-radius: 13px;
-      padding: 16px 18px;
+      border: none;
+      border-right: 1px solid #e2e8f0;
+      padding: 16px 20px;
       display: flex;
       flex-direction: column;
+      justify-content: space-between;
       gap: 8px;
-      box-shadow: 0 3px 12px rgba(15, 23, 42, 0.035);
-      animation: svmsDashReveal 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
-      transition: transform 160ms ease, box-shadow 160ms ease;
     }
-    .vp-kpi-card:nth-child(1) { animation-delay: 65ms; }
-    .vp-kpi-card:nth-child(2) { animation-delay: 95ms; }
-    .vp-kpi-card:nth-child(3) { animation-delay: 125ms; }
-    .vp-kpi-card:nth-child(4) { animation-delay: 155ms; }
-    .vp-kpi-card:hover {
-      transform: translateY(-2px);
-      box-shadow: 0 8px 20px rgba(15, 23, 42, 0.06);
+    .vp-kpi-card:last-child {
+      border-right: none;
     }
     .vp-kpi-head {
       display: flex;
@@ -1203,41 +1404,36 @@ export default function ViolationProfile() {
       gap: 8px;
     }
     .vp-kpi-label {
-      font-size: 11.5px;
+      font-size: 11px;
       font-weight: 700;
       color: #64748b;
       text-transform: uppercase;
-      letter-spacing: 0.04em;
+      letter-spacing: 0.05em;
     }
     .vp-kpi-icon {
-      width: 32px;
-      height: 32px;
-      border-radius: 9px;
-      display: grid;
-      place-items: center;
+      color: #64748b;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       flex-shrink: 0;
     }
-    .vp-kpi-icon.emerald { background: #ecfdf5; color: #059669; }
-    .vp-kpi-icon.amber { background: #fffbeb; color: #d97706; }
-    .vp-kpi-icon.teal { background: #f0fdfa; color: #0d9488; }
-    .vp-kpi-icon.slate { background: #f1f5f9; color: #334155; }
     .vp-kpi-value {
       font-family: var(--font-heading, 'Plus Jakarta Sans', sans-serif);
       font-size: 26px;
-      font-weight: 800;
+      font-weight: 700;
       color: #0f172a;
       line-height: 1.1;
       font-variant-numeric: tabular-nums;
     }
     .vp-kpi-value.is-status {
-      font-size: 20px;
-      padding-top: 4px;
+      font-size: 18px;
+      padding-top: 2px;
     }
     .vp-kpi-sub {
       display: flex;
       align-items: center;
       flex-wrap: wrap;
-      gap: 6px;
+      gap: 8px;
       font-size: 11.5px;
       color: #64748b;
       font-weight: 500;
@@ -1246,21 +1442,18 @@ export default function ViolationProfile() {
       display: inline-flex;
       align-items: center;
       gap: 4px;
-      padding: 1px 7px;
-      border-radius: 999px;
-      font-size: 11px;
-      font-weight: 700;
-      border: 1px solid transparent;
+      font-size: 11.5px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
     }
 
     /* Card 4: Violation & Case Ledger */
     .vp-ledger-card {
       background: #ffffff;
-      border: 1px solid var(--svms-border, #e2e8f0);
-      border-radius: 15px;
-      box-shadow: 0 5px 18px rgba(15, 23, 42, 0.04);
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
       overflow: hidden;
-      animation: svmsDashReveal 320ms cubic-bezier(0.22, 1, 0.36, 1) 140ms both;
     }
     .vp-ledger-header {
       display: flex;
@@ -1268,9 +1461,9 @@ export default function ViolationProfile() {
       justify-content: space-between;
       flex-wrap: wrap;
       gap: 14px;
-      padding: 18px 22px;
+      padding: 16px 20px;
       border-bottom: 1px solid #e2e8f0;
-      background: #ffffff;
+      background: #f8fafc;
     }
     .vp-ledger-title-wrap {
       display: flex;
@@ -1372,21 +1565,48 @@ export default function ViolationProfile() {
     }
     .vp-table {
       width: 100%;
-      min-width: 820px;
+      min-width: 760px;
       border-collapse: separate;
       border-spacing: 0;
     }
     .vp-table th {
       color: #475569;
       background: #f8fafc;
-      border-bottom: 1px solid #e2e8f0;
+      border-bottom: 1px solid #cbd5e1;
       font-size: 11px;
       font-weight: 700;
       text-transform: uppercase;
-      letter-spacing: 0.045em;
-      padding: 11px 14px;
+      letter-spacing: 0.05em;
+      padding: 12px 16px;
       text-align: left;
       white-space: nowrap;
+    }
+    @media (max-width: 1180px) {
+      .vp-table {
+        min-width: 0;
+        font-size: 12px;
+      }
+      .vp-table th {
+        white-space: normal;
+        line-height: 1.25;
+        padding: 9px 8px;
+        font-size: 10.5px;
+      }
+      .vp-vio-row td {
+        padding: 10px 8px;
+      }
+      .vp-table th:nth-child(5),
+      .vp-table td:nth-child(5),
+      .vp-table th:nth-child(7),
+      .vp-table td:nth-child(7) {
+        display: none;
+      }
+    }
+    @media (max-width: 820px) {
+      .vp-table th:nth-child(6),
+      .vp-table td:nth-child(6) {
+        display: none;
+      }
     }
     .vp-table th:first-child,
     .vp-table td:first-child,
@@ -1401,8 +1621,9 @@ export default function ViolationProfile() {
       cursor: pointer;
     }
     .vp-vio-row td {
-      padding: 13px 14px;
-      font-size: 12.5px;
+      padding: 14px 16px;
+      font-size: 13px;
+      line-height: 1.45;
       color: #1e293b;
       border-bottom: 1px solid #f1f5f9;
       vertical-align: middle;
@@ -1413,6 +1634,12 @@ export default function ViolationProfile() {
     .vp-vio-row.open td {
       background: #f0fdf4;
       border-bottom-color: #bbf7d0;
+    }
+    .vp-attempt-badge svg {
+      transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .vp-attempt-badge[aria-expanded="true"] svg {
+      transform: rotate(180deg);
     }
     .vp-attempt-badge {
       display: inline-flex;
@@ -1427,7 +1654,7 @@ export default function ViolationProfile() {
       font-size: 11.5px;
       font-weight: 700;
       cursor: pointer;
-      transition: background 140ms ease, border-color 140ms ease;
+      transition: background 150ms ease, border-color 150ms ease, transform 150ms ease;
     }
     .vp-attempt-badge:hover {
       background: #dcfce7;
@@ -1614,27 +1841,47 @@ export default function ViolationProfile() {
       color: #64748b;
     }
 
-    /* Inline Edit Panel */
-    .vp-inline-edit {
+    /* Popup Edit Modal Form */
+    .vp-modal-summary {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 11px 14px;
+      margin-bottom: 16px;
+      border-radius: 10px;
+      border: 1px solid #e2e8f0;
+      background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%);
+    }
+    .vp-modal-summary-meta {
       display: flex;
       flex-direction: column;
-      gap: 12px;
-      margin: 14px 20px;
-      padding: 16px 18px;
-      border: 1px solid #cbd5e1;
-      border-radius: 11px;
-      background: #ffffff;
+      gap: 2px;
+      min-width: 0;
     }
-    .vp-inline-edit-grid {
+    .vp-modal-summary-meta strong {
+      font-size: 13px;
+      font-weight: 700;
+      color: #0f172a;
+    }
+    .vp-modal-summary-meta span {
+      font-size: 11.5px;
+      color: #64748b;
+    }
+    .vp-modal-form-grid {
       display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 12px;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .vp-field--full {
+      grid-column: 1 / -1;
     }
     .vp-edit-field {
       display: flex;
       min-width: 0;
       flex-direction: column;
-      gap: 5px;
+      gap: 6px;
     }
     .vp-edit-field label {
       color: #475569;
@@ -1648,26 +1895,26 @@ export default function ViolationProfile() {
     .vp-edit-field textarea {
       box-sizing: border-box;
       width: 100%;
-      min-height: 38px;
-      padding: 8px 10px;
+      min-height: 40px;
+      padding: 8px 11px;
       border: 1px solid #cbd5e1;
-      border-radius: 8px;
+      border-radius: 9px;
       background: #f8fafc;
       color: #0f172a;
       font: inherit;
-      font-size: 12.5px;
+      font-size: 13px;
+      transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
     }
     .vp-edit-field input:focus,
     .vp-edit-field select:focus,
     .vp-edit-field textarea:focus {
       background: #ffffff;
-      outline: 2px solid rgba(22, 101, 52, 0.18);
+      outline: none;
       border-color: #166534;
+      box-shadow: 0 0 0 3px rgba(22, 101, 52, 0.14);
     }
-    .vp-edit-actions {
-      display: flex;
-      justify-content: flex-end;
-      gap: 8px;
+    .vp-modal-body .vp-record-error {
+      margin: 14px 0 0;
     }
     .vp-action-btn {
       display: inline-flex;
@@ -1765,71 +2012,27 @@ export default function ViolationProfile() {
       color: #64748b;
       font-size: 10.5px;
     }
-    .vp-evidence-preview-backdrop {
-      position: fixed;
-      inset: 0;
-      z-index: 1200;
-      display: grid;
-      place-items: center;
-      padding: 20px;
-      background: rgba(15, 23, 42, 0.64);
-      backdrop-filter: blur(3px);
-    }
-    .vp-evidence-preview {
-      display: flex;
-      flex-direction: column;
-      width: min(100%, 1000px);
-      height: min(90vh, 780px);
-      padding: 16px;
-      border: 1px solid #e2e8f0;
-      border-radius: 14px;
-      background: #ffffff;
-      box-shadow: 0 24px 70px rgba(15, 23, 42, 0.3);
-    }
-    .vp-evidence-preview-header {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding-bottom: 12px;
-    }
-    .vp-evidence-preview-header strong {
-      flex: 1;
-      overflow: hidden;
-      color: #0f172a;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
     .vp-evidence-preview-content {
       display: grid;
       flex: 1;
-      min-height: 0;
+      min-height: min(62vh, 560px);
       place-items: center;
       overflow: auto;
-      border-radius: 9px;
+      border-radius: 10px;
+      border: 1px solid #e2e8f0;
       background: #f1f5f9;
     }
     .vp-evidence-preview-content img,
     .vp-evidence-preview-content video {
       display: block;
       max-width: 100%;
-      max-height: 100%;
+      max-height: min(66vh, 600px);
     }
     .vp-evidence-preview-content iframe {
       width: 100%;
-      height: 100%;
+      height: min(66vh, 600px);
       border: 0;
       background: #ffffff;
-    }
-    .vp-edit-dialog-close {
-      display: grid;
-      place-items: center;
-      flex: 0 0 34px;
-      height: 34px;
-      border: 1px solid #cbd5e1;
-      border-radius: 9px;
-      color: #475569;
-      background: #ffffff;
-      cursor: pointer;
     }
 
     /* Card 5: Governance Footer */
@@ -1905,8 +2108,7 @@ export default function ViolationProfile() {
       .vp-kpi-grid {
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
-      .vp-panel-grid,
-      .vp-inline-edit-grid {
+      .vp-panel-grid {
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
     }
@@ -1923,12 +2125,28 @@ export default function ViolationProfile() {
       .vp-info-grid,
       .vp-kpi-grid,
       .vp-panel-grid,
-      .vp-inline-edit-grid {
+      .vp-modal-form-grid {
         grid-template-columns: minmax(0, 1fr);
       }
       .vp-search-box {
         min-width: 0;
         width: 100%;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .vp-hero-card,
+      .vp-kpi-card,
+      .vp-ledger-card,
+      .vp-governance-card,
+      .vp-dossier-drawer {
+        animation: none !important;
+      }
+      .vp-action-btn,
+      .vp-attempt-badge svg,
+      .vp-edit-field input,
+      .vp-edit-field select,
+      .vp-edit-field textarea {
+        transition: none !important;
       }
     }
   `;
@@ -1987,7 +2205,7 @@ export default function ViolationProfile() {
               <ProfileBackButton onClick={handleBackAction} />
               <span className="vp-breadcrumb-pill">
                 <User size={13} aria-hidden="true" />
-                <span>Student Conduct Dossier</span>
+                <span>Student Conduct Record</span>
                 <code>{student.student_number || `ID-${student.student_id}`}</code>
               </span>
             </div>
@@ -1997,10 +2215,33 @@ export default function ViolationProfile() {
                 <img src={marcellinoLogo} alt="Marcelino Fule Memorial College" />
                 <div className="vp-seal-copy">
                   <strong>Marcelino Fule Memorial College</strong>
-                  <span>Guidance &amp; Discipline Office • Alaminos, Laguna</span>
+                  <span>Guidance &amp; Discipline Office</span>
                 </div>
-                <img src={alaminosLogo} alt="Alaminos, Laguna" />
               </div>
+
+              <button
+                type="button"
+                className="vp-action-btn"
+                style={{ background: "#ffffff", color: "#1e293b", border: "1px solid #cbd5e1" }}
+                onClick={() => navigate(getGoodMoralModuleRoute())}
+                title="Open Good Moral Clearance Desk"
+              >
+                <FileCheck2 size={14} aria-hidden="true" />
+                <span>Good Moral Desk</span>
+              </button>
+
+              {isGoodMoralEligible && (
+                <button
+                  type="button"
+                  className="vp-action-btn"
+                  disabled={issuingGoodMoral}
+                  onClick={() => void handleIssueGoodMoral()}
+                  title="Issue Official Good Moral Certificate PDF for this student"
+                >
+                  <Award size={14} aria-hidden="true" />
+                  <span>{issuingGoodMoral ? "Generating Good Moral…" : "Issue Good Moral PDF"}</span>
+                </button>
+              )}
 
               {displayViolations.length > 0 && (
                 <button
@@ -2015,7 +2256,7 @@ export default function ViolationProfile() {
                   <Download size={14} aria-hidden="true" />
                   <span>
                     {downloadingRecordId ===
-                    String(displayViolations[0].recordId ?? displayViolations[0].attempt)
+                      String(displayViolations[0].recordId ?? displayViolations[0].attempt)
                       ? "Generating PDF…"
                       : "Export Latest Record PDF"}
                   </span>
@@ -2028,30 +2269,173 @@ export default function ViolationProfile() {
           <section className="vp-hero-card" aria-label="Student Identity Summary">
             <div className="vp-hero-top">
               <div className="vp-hero-identity">
-                <div className="vp-avatar" aria-hidden="true">
-                  {getStudentInitials(student.full_name)}
-                </div>
+                {(() => {
+                  const hasStudentCases = Boolean(
+                    student.has_cases ||
+                    violations.length > 0 ||
+                    complaints.length > 0 ||
+                    investigations.length > 0,
+                  );
+                  const canManagePhoto = canEditStudentRecords && hasStudentCases;
+                  const showPhoto = Boolean(student.photo_url && !photoBroken);
+
+                  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+                    const selected = e.target.files?.[0];
+                    e.target.value = "";
+                    if (!selected || !student) return;
+                    if (selected.size > 5 * 1024 * 1024) {
+                      setPhotoError("Photo must be 5 MB or smaller.");
+                      return;
+                    }
+                    setPhotoBusy(true);
+                    setPhotoError(null);
+                    try {
+                      const optimizedPhoto = await resizeStudentPhotoThumbnail(selected, 96, 15 * 1024);
+                      const fd = new FormData();
+                      fd.append("photo", optimizedPhoto);
+                      const res = await fetch(`/api/students/${student.student_id}/photo`, {
+                        method: "POST",
+                        body: fd,
+                      });
+                      const payload = (await res.json().catch(() => ({}))) as {
+                        photo_url?: string;
+                        profile_photo?: string;
+                        error?: string;
+                      };
+                      if (!res.ok) {
+                        throw new Error(payload.error || "Failed to upload student photo.");
+                      }
+                      setPhotoBroken(false);
+                      setStudent((prev) =>
+                        prev
+                          ? {
+                            ...prev,
+                            profile_photo: payload.profile_photo ?? prev.profile_photo,
+                            photo_url: payload.photo_url ?? prev.photo_url,
+                          }
+                          : prev,
+                      );
+                      setSaveNotice("Student profile photo updated.");
+                    } catch (err) {
+                      setPhotoError(err instanceof Error ? err.message : "Failed to upload student photo.");
+                    } finally {
+                      setPhotoBusy(false);
+                    }
+                  };
+
+                  const handlePhotoRemove = async () => {
+                    if (!student || photoBusy) return;
+                    setPhotoBusy(true);
+                    setPhotoError(null);
+                    try {
+                      const res = await fetch(`/api/students/${student.student_id}/photo`, {
+                        method: "DELETE",
+                      });
+                      const payload = (await res.json().catch(() => ({}))) as { error?: string };
+                      if (!res.ok) {
+                        throw new Error(payload.error || "Failed to remove student photo.");
+                      }
+                      setPreviewPhotoOpen(false);
+                      setStudent((prev) =>
+                        prev ? { ...prev, profile_photo: null, photo_url: null } : prev,
+                      );
+                      setSaveNotice("Student profile photo removed.");
+                    } catch (err) {
+                      setPhotoError(err instanceof Error ? err.message : "Failed to remove student photo.");
+                    } finally {
+                      setPhotoBusy(false);
+                    }
+                  };
+
+                  return (
+                    <div className="vp-avatar-stack">
+                      <div
+                        className={`vp-avatar${showPhoto ? " is-clickable" : ""}`}
+                        onClick={() => {
+                          if (showPhoto) setPreviewPhotoOpen(true);
+                        }}
+                        title={showPhoto ? "Click to enlarge student photo" : undefined}
+                        role={showPhoto ? "button" : undefined}
+                        tabIndex={showPhoto ? 0 : undefined}
+                        onKeyDown={(ev) => {
+                          if (showPhoto && (ev.key === "Enter" || ev.key === " ")) {
+                            ev.preventDefault();
+                            setPreviewPhotoOpen(true);
+                          }
+                        }}
+                      >
+                        {showPhoto ? (
+                          <img
+                            src={student.photo_url || ""}
+                            alt={`${student.full_name} photo`}
+                            className="vp-avatar-img"
+                            onError={() => setPhotoBroken(true)}
+                          />
+                        ) : (
+                          getStudentInitials(student.full_name)
+                        )}
+                      </div>
+                      {canManagePhoto && (
+                        <>
+                          <input
+                            ref={photoInputRef}
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp,image/gif"
+                            style={{ display: "none" }}
+                            onChange={(ev) => void handlePhotoUpload(ev)}
+                          />
+                          <div className="vp-avatar-actions">
+                            <button
+                              type="button"
+                              className="vp-avatar-btn"
+                              disabled={photoBusy}
+                              onClick={() => photoInputRef.current?.click()}
+                              title={showPhoto ? "Change student photo" : "Upload student photo"}
+                            >
+                              <Camera size={12} aria-hidden="true" />
+                              <span>{photoBusy ? "Uploading..." : showPhoto ? "Change" : "Upload"}</span>
+                            </button>
+                            {showPhoto && (
+                              <button
+                                type="button"
+                                className="vp-avatar-remove"
+                                disabled={photoBusy}
+                                onClick={() => void handlePhotoRemove()}
+                                title="Remove student photo"
+                                aria-label="Remove student photo"
+                              >
+                                <Trash2 size={11} aria-hidden="true" />
+                              </button>
+                            )}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })()}
                 <div className="vp-hero-title-group">
                   <h1 className="vp-student-name">{formatStudentName(student)}</h1>
-                  <div className="vp-identity-chips">
-                    <span className="vp-id-chip is-mono">
-                      <Hash size={12} aria-hidden="true" />
-                      {student.student_number || `No ${getStudentIdFieldLabel(student.department, { short: true })}`}
-                    </span>
-                    <span className="vp-id-chip">
-                      <Building2 size={12} aria-hidden="true" />
-                      {student.department || "Unassigned Dept."}
-                    </span>
-                    <span className="vp-id-chip">
-                      <GraduationCap size={12} aria-hidden="true" />
-                      {student.year_level || "—"}
-                      {student.section ? ` · Sec. ${student.section}` : ""}
+                  <div className="vp-identity-subline">
+                    <code>{student.student_number || `No ${getStudentIdFieldLabel(student.department, { short: true })}`}</code>
+                    <span className="vp-identity-sep" aria-hidden="true">·</span>
+                    <span>{student.department || "Unassigned Dept."}</span>
+                    <span className="vp-identity-sep" aria-hidden="true">·</span>
+                    <span>
+                      {[
+                        student.year_level || "—",
+                        isSeniorHighDepartment(student.department)
+                          ? inferStrandFromSection(student.section, student.strand)
+                          : "",
+                        student.section ? `Sec. ${student.section}` : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
                     </span>
                     {student.gender && (
-                      <span className="vp-id-chip">
-                        <User size={12} aria-hidden="true" />
-                        {student.gender}
-                      </span>
+                      <>
+                        <span className="vp-identity-sep" aria-hidden="true">·</span>
+                        <span>{student.gender}</span>
+                      </>
                     )}
                   </div>
                 </div>
@@ -2066,61 +2450,53 @@ export default function ViolationProfile() {
               </div>
             </div>
 
-            {fetchError && (
+            {(fetchError || photoError) && (
               <div className="vp-record-error" role="alert">
-                {fetchError}
+                {photoError || fetchError}
               </div>
             )}
 
             <div className="vp-info-grid">
               <div className="vp-info-cell">
-                <span className="vp-info-label">
-                  <Hash size={11} aria-hidden="true" /> {getStudentIdFieldLabel(student.department)}
-                </span>
-                <span className="vp-info-value is-mono">
-                  {student.student_number || "—"}
-                </span>
+                <span className="vp-info-label">{getStudentIdFieldLabel(student.department)}</span>
+                <span className="vp-info-value is-mono">{student.student_number || "—"}</span>
               </div>
               <div className="vp-info-cell">
-                <span className="vp-info-label">
-                  <Building2 size={11} aria-hidden="true" /> Department
-                </span>
+                <span className="vp-info-label">Department</span>
                 <span className="vp-info-value">{student.department || "—"}</span>
               </div>
               <div className="vp-info-cell">
                 <span className="vp-info-label">
-                  <GraduationCap size={11} aria-hidden="true" /> Year &amp; Section
+                  {isSeniorHighDepartment(student.department) ? "Grade, Strand & Section" : "Year & Section"}
                 </span>
                 <span className="vp-info-value">
-                  {student.year_level || "—"} {student.section ? `· Sec. ${student.section}` : ""}
+                  {[
+                    student.year_level || "—",
+                    isSeniorHighDepartment(student.department) ? inferStrandFromSection(student.section, student.strand) : "",
+                    student.section ? `Sec. ${student.section}` : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                 </span>
               </div>
               <div className="vp-info-cell">
-                <span className="vp-info-label">
-                  <User size={11} aria-hidden="true" /> Gender
-                </span>
+                <span className="vp-info-label">Gender</span>
                 <span className="vp-info-value">{student.gender || "—"}</span>
               </div>
               <div className="vp-info-cell">
-                <span className="vp-info-label">
-                  <Phone size={11} aria-hidden="true" /> Contact Number
-                </span>
+                <span className="vp-info-label">Contact Number</span>
                 <span className={`vp-info-value${student.contact_number ? "" : " is-muted"}`}>
                   {student.contact_number || "Not provided"}
                 </span>
               </div>
               <div className="vp-info-cell">
-                <span className="vp-info-label">
-                  <Mail size={11} aria-hidden="true" /> Email Address
-                </span>
+                <span className="vp-info-label">Email Address</span>
                 <span className={`vp-info-value${student.email ? "" : " is-muted"}`}>
                   {student.email || "Not provided"}
                 </span>
               </div>
               <div className="vp-info-cell">
-                <span className="vp-info-label">
-                  <Calendar size={11} aria-hidden="true" /> First Recorded
-                </span>
+                <span className="vp-info-label">First Recorded</span>
                 <span className="vp-info-value">
                   {student.created_at
                     ? new Date(student.created_at).toLocaleDateString()
@@ -2128,9 +2504,7 @@ export default function ViolationProfile() {
                 </span>
               </div>
               <div className="vp-info-cell">
-                <span className="vp-info-label">
-                  <FileText size={11} aria-hidden="true" /> Linked Dossiers
-                </span>
+                <span className="vp-info-label">Linked Cases</span>
                 <span className="vp-info-value">
                   {violations.length} Violation{violations.length === 1 ? "" : "s"} ·{" "}
                   {complaints.length} Complaint{complaints.length === 1 ? "" : "s"}
@@ -2144,8 +2518,8 @@ export default function ViolationProfile() {
             <div className="vp-kpi-card">
               <div className="vp-kpi-head">
                 <span className="vp-kpi-label">Total Offenses</span>
-                <span className="vp-kpi-icon emerald" aria-hidden="true">
-                  <AlertTriangle size={16} />
+                <span className="vp-kpi-icon" aria-hidden="true">
+                  <AlertTriangle size={15} />
                 </span>
               </div>
               <div className="vp-kpi-value">{displayViolations.length}</div>
@@ -2153,15 +2527,7 @@ export default function ViolationProfile() {
                 {(["LO", "MO", "GO"] as const).map((code) => {
                   const t = CASE_OFFENSE_THEMES[code];
                   return (
-                    <span
-                      key={code}
-                      className="vp-tier-mini"
-                      style={{
-                        background: t.ui.bg,
-                        color: t.ui.text,
-                        borderColor: t.ui.border,
-                      }}
-                    >
+                    <span key={code} className="vp-tier-mini" style={{ color: t.ui.text }}>
                       {t.shortLabel}: {severityCounts[code]}
                     </span>
                   );
@@ -2172,8 +2538,8 @@ export default function ViolationProfile() {
             <div className="vp-kpi-card">
               <div className="vp-kpi-head">
                 <span className="vp-kpi-label">Pending Cases</span>
-                <span className="vp-kpi-icon amber" aria-hidden="true">
-                  <Clock size={16} />
+                <span className="vp-kpi-icon" aria-hidden="true">
+                  <Clock size={15} />
                 </span>
               </div>
               <div className="vp-kpi-value">{pendingCount}</div>
@@ -2189,8 +2555,8 @@ export default function ViolationProfile() {
             <div className="vp-kpi-card">
               <div className="vp-kpi-head">
                 <span className="vp-kpi-label">Resolved Cases</span>
-                <span className="vp-kpi-icon teal" aria-hidden="true">
-                  <FileCheck2 size={16} />
+                <span className="vp-kpi-icon" aria-hidden="true">
+                  <FileCheck2 size={15} />
                 </span>
               </div>
               <div className="vp-kpi-value">{resolvedCount}</div>
@@ -2206,8 +2572,8 @@ export default function ViolationProfile() {
             <div className="vp-kpi-card">
               <div className="vp-kpi-head">
                 <span className="vp-kpi-label">Current Standing</span>
-                <span className="vp-kpi-icon slate" aria-hidden="true">
-                  <ShieldCheck size={16} />
+                <span className="vp-kpi-icon" aria-hidden="true">
+                  <ShieldCheck size={15} />
                 </span>
               </div>
               <div className="vp-kpi-value is-status">{standingInfo.summaryValue}</div>
@@ -2273,18 +2639,18 @@ export default function ViolationProfile() {
               </div>
             </div>
 
-            {saveNotice && (
-              <div className="vp-record-notice" role="status">
-                {saveNotice}
-              </div>
-            )}
-            {saveError && (
-              <div className="vp-record-error" role="alert">
-                {saveError}
+            {saveError && !editingViolationId && (
+              <div style={{ margin: "12px 22px 0" }}>
+                <PopupAlertBanner
+                  kind="error"
+                  compact
+                  message={saveError}
+                  onDismiss={() => setSaveError(null)}
+                />
               </div>
             )}
 
-            <div className="vp-table-wrapper">
+            <div ref={tableScrollRef} className="vp-table-wrapper">
               <table className="vp-table">
                 <thead>
                   <tr>
@@ -2313,7 +2679,7 @@ export default function ViolationProfile() {
                       </td>
                     </tr>
                   ) : (
-                    filteredViolations.map((v, i) => {
+                    paginatedViolations.map((v, i) => {
                       const rowKey = `${v.recordId ?? "cmp"}-${v.complaintRecord?.complaint_id ?? i}`;
                       const isExpanded = expandedRecordKey === rowKey;
                       const linkedRef = v.complaintRecord?.complaint_id
@@ -2348,9 +2714,8 @@ export default function ViolationProfile() {
                       return (
                         <React.Fragment key={rowKey}>
                           <tr
-                            className={`vp-vio-row${v.complaintRecord ? " has-complaint" : ""}${
-                              isExpanded ? " open" : ""
-                            }`}
+                            className={`vp-vio-row${v.complaintRecord ? " has-complaint" : ""}${isExpanded ? " open" : ""
+                              }`}
                             onClick={v.complaintRecord ? toggleRowExpand : undefined}
                           >
                             <td>
@@ -2418,11 +2783,32 @@ export default function ViolationProfile() {
                               </div>
                             </td>
 
-                            <td>{v.sanction}</td>
+                            <td>
+                              <span>{v.sanction}</span>
+                              {v.investigationRecord?.action_matrix?.trim() &&
+                                v.investigationRecord.action_matrix.trim().toLowerCase() !==
+                                v.sanction.trim().toLowerCase() && (
+                                  <span
+                                    style={{
+                                      display: "block",
+                                      fontSize: 11,
+                                      color: "#64748b",
+                                      marginTop: 2,
+                                    }}
+                                  >
+                                    {v.investigationRecord.action_matrix.trim()}
+                                  </span>
+                                )}
+                            </td>
 
                             <td>
                               <span
                                 className={`vp-status ${v.status === "Pending" ? "pending" : "resolved"}`}
+                                title={
+                                  v.investigationRecord?.current_status
+                                    ? `Investigation: ${v.investigationRecord.current_status}`
+                                    : v.status
+                                }
                               >
                                 {v.status}
                               </span>
@@ -2442,13 +2828,13 @@ export default function ViolationProfile() {
                                     type="button"
                                     className={`vp-dossier-btn${isExpanded ? " is-open" : ""}`}
                                     aria-expanded={isExpanded}
-                                    title={isExpanded ? "Collapse case dossier" : "View case dossier"}
+                                    title={isExpanded ? "Hide case details" : "View case details"}
                                     onClick={(event) => {
                                       event.stopPropagation();
                                       toggleRowExpand();
                                     }}
                                   >
-                                    <span>Dossier</span>
+                                    <span>Details</span>
                                     <ChevronDown size={13} aria-hidden="true" />
                                   </button>
                                 )}
@@ -2473,12 +2859,7 @@ export default function ViolationProfile() {
                                     title="Edit violation record"
                                     onClick={(event) => {
                                       event.stopPropagation();
-                                      if (editingViolationId === v.recordId) {
-                                        setEditingViolationId(null);
-                                        setViolationDraft(null);
-                                      } else {
-                                        startViolationEdit(v);
-                                      }
+                                      startViolationEdit(v);
                                     }}
                                   >
                                     <Edit2 size={15} aria-hidden="true" />
@@ -2501,21 +2882,19 @@ export default function ViolationProfile() {
                                       type="button"
                                       role="tab"
                                       aria-selected={activeDetailPanel === "complaint"}
-                                      className={`vp-choice-btn${
-                                        activeDetailPanel === "complaint" ? " selected" : ""
-                                      }`}
+                                      className={`vp-choice-btn${activeDetailPanel === "complaint" ? " selected" : ""
+                                        }`}
                                       onClick={() => setActiveDetailPanel("complaint")}
                                     >
                                       <FileText size={14} aria-hidden="true" />
-                                      <span>Complaint Dossier &amp; Evidence</span>
+                                      <span>Complaint Details &amp; Evidence</span>
                                     </button>
                                     <button
                                       type="button"
                                       role="tab"
                                       aria-selected={activeDetailPanel === "investigation"}
-                                      className={`vp-choice-btn${
-                                        activeDetailPanel === "investigation" ? " selected" : ""
-                                      }`}
+                                      className={`vp-choice-btn${activeDetailPanel === "investigation" ? " selected" : ""
+                                        }`}
                                       onClick={() => setActiveDetailPanel("investigation")}
                                     >
                                       <ShieldAlert size={14} aria-hidden="true" />
@@ -2709,131 +3088,6 @@ export default function ViolationProfile() {
                               </td>
                             </tr>
                           )}
-
-                          {editingViolationId === v.recordId && violationDraft && (
-                            <tr>
-                              <td colSpan={8} className="vp-expand-cell">
-                                <div className="vp-inline-edit">
-                                  <div className="vp-inline-edit-grid">
-                                    <div className="vp-edit-field">
-                                      <label htmlFor={`violation-type-${v.recordId}`}>Violation</label>
-                                      <input
-                                        id={`violation-type-${v.recordId}`}
-                                        value={violationDraft.violation_type}
-                                        onChange={(event) =>
-                                          setViolationDraft({
-                                            ...violationDraft,
-                                            violation_type: event.target.value,
-                                          })
-                                        }
-                                      />
-                                    </div>
-                                    <div className="vp-edit-field">
-                                      <label htmlFor={`violation-sanction-${v.recordId}`}>
-                                        Sanction
-                                      </label>
-                                      <input
-                                        id={`violation-sanction-${v.recordId}`}
-                                        value={violationDraft.sanction}
-                                        onChange={(event) =>
-                                          setViolationDraft({
-                                            ...violationDraft,
-                                            sanction: event.target.value,
-                                          })
-                                        }
-                                      />
-                                    </div>
-                                    <div className="vp-edit-field">
-                                      <label htmlFor={`violation-status-${v.recordId}`}>Status</label>
-                                      <UnifiedSelect
-                                        id={`violation-status-${v.recordId}`}
-                                        value={violationDraft.status}
-                                        onChange={(event) => {
-                                          const status = event.target.value;
-                                          setViolationDraft({
-                                            ...violationDraft,
-                                            status,
-                                            date_resolved: isResolvedViolation(status)
-                                              ? violationDraft.date_resolved ||
-                                                getTodayDateInputValue()
-                                              : "",
-                                          });
-                                        }}
-                                      >
-                                        <option value="Pending">Pending</option>
-                                        <option value="Under Monitoring">Under Monitoring</option>
-                                        <option value="Resolved">Resolved</option>
-                                      </UnifiedSelect>
-                                    </div>
-                                    <div className="vp-edit-field">
-                                      <label htmlFor={`violation-date-${v.recordId}`}>
-                                        Incident date
-                                      </label>
-                                      <UnifiedDatePicker
-                                        id={`violation-date-${v.recordId}`}
-                                        value={violationDraft.date_of_incident}
-                                        onChange={(event) =>
-                                          setViolationDraft({
-                                            ...violationDraft,
-                                            date_of_incident: event.target.value,
-                                          })
-                                        }
-                                      />
-                                    </div>
-                                    {isResolvedViolation(violationDraft.status) && (
-                                      <div className="vp-edit-field">
-                                        <label htmlFor={`violation-resolved-${v.recordId}`}>
-                                          Date resolved
-                                        </label>
-                                        <UnifiedDatePicker
-                                          id={`violation-resolved-${v.recordId}`}
-                                          value={violationDraft.date_resolved}
-                                          onChange={(event) =>
-                                            setViolationDraft({
-                                              ...violationDraft,
-                                              date_resolved: event.target.value,
-                                            })
-                                          }
-                                        />
-                                      </div>
-                                    )}
-                                  </div>
-                                  <div className="vp-edit-actions">
-                                    <button
-                                      type="button"
-                                      className="vp-action-btn secondary"
-                                      onClick={() => {
-                                        setEditingViolationId(null);
-                                        setViolationDraft(null);
-                                        setSaveError(null);
-                                      }}
-                                    >
-                                      Cancel
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="vp-action-btn"
-                                      disabled={savingRecord}
-                                      onClick={() =>
-                                        void saveRecord(
-                                          `/api/violations/${v.recordId}`,
-                                          violationDraft,
-                                        )
-                                      }
-                                    >
-                                      <Save size={15} aria-hidden="true" />{" "}
-                                      {savingRecord ? "Saving…" : "Save changes"}
-                                    </button>
-                                  </div>
-                                  {saveError && (
-                                    <div className="vp-record-error" role="alert">
-                                      {saveError}
-                                    </div>
-                                  )}
-                                </div>
-                              </td>
-                            </tr>
-                          )}
                         </React.Fragment>
                       );
                     })
@@ -2841,6 +3095,17 @@ export default function ViolationProfile() {
                 </tbody>
               </table>
             </div>
+
+            {filteredViolations.length > 0 && (
+              <TablePagination
+                currentPage={safePage}
+                totalItems={filteredViolations.length}
+                pageSize={pageSize}
+                itemLabel="records"
+                onPageChange={handlePageChange}
+                onPageSizeChange={handlePageSizeChange}
+              />
+            )}
           </section>
 
           {/* Card 5: Institutional Governance & Confidentiality Footer */}
@@ -2864,72 +3129,274 @@ export default function ViolationProfile() {
         </div>
       </div>
 
-      {previewEvidence && (
-        <div
-          className="vp-evidence-preview-backdrop"
-          role="presentation"
-          onClick={() => setPreviewEvidence(null)}
-        >
-          <section
-            className="vp-evidence-preview"
-            role="dialog"
-            aria-modal="true"
-            aria-label={`Evidence preview: ${previewEvidence.file_name}`}
-            onClick={(event) => event.stopPropagation()}
-          >
-            <header className="vp-evidence-preview-header">
-              <strong>{previewEvidence.file_name}</strong>
-              <a
-                className="vp-action-btn secondary"
-                href={getEvidenceUrl(previewEvidence.evidence_id, student.student_id)}
-                target="_blank"
-                rel="noreferrer"
-                download={previewEvidence.file_name}
-              >
-                <Download size={15} aria-hidden="true" /> Download
-              </a>
-              <button
-                type="button"
-                className="vp-edit-dialog-close"
-                aria-label="Close evidence preview"
-                onClick={() => setPreviewEvidence(null)}
-              >
-                <X size={18} aria-hidden="true" />
-              </button>
-            </header>
-            <div className="vp-evidence-preview-content">
-              {loadingEvidence && <p role="status">Loading evidence…</p>}
-              {previewEvidenceError && (
-                <p className="vp-record-error" role="alert">
-                  {previewEvidenceError}
-                </p>
-              )}
-              {previewEvidenceUrl && previewEvidence.mime_type.startsWith("image/") && (
-                <img src={previewEvidenceUrl} alt={previewEvidence.file_name} />
-              )}
-              {previewEvidenceUrl && previewEvidence.mime_type === "application/pdf" && (
-                <iframe src={previewEvidenceUrl} title={previewEvidence.file_name} />
-              )}
-              {previewEvidenceUrl && previewEvidence.mime_type.startsWith("video/") && (
-                <video src={previewEvidenceUrl} controls aria-label={previewEvidence.file_name} />
-              )}
-              {previewEvidenceUrl &&
-                !previewEvidence.mime_type.startsWith("image/") &&
-                previewEvidence.mime_type !== "application/pdf" &&
-                !previewEvidence.mime_type.startsWith("video/") && (
-                  <a
-                    className="vp-action-btn"
-                    href={previewEvidenceUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Open evidence file
-                  </a>
-                )}
+      <UnifiedModal
+        open={Boolean(editingViolationId && violationDraft)}
+        isClosing={editModal.isClosing}
+        onClose={editModal.requestClose}
+        busy={savingRecord}
+        size="lg"
+        tone="emerald"
+        eyebrow="Student Conduct Record"
+        title="Edit Violation Record"
+        subtitle={`${student.full_name}${editingViolationRecord?.attempt ? ` · ${editingViolationRecord.attempt} offense` : ""}`}
+        icon={<Edit2 size={17} />}
+        closeLabel="Close edit violation dialog"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!editingViolationId || !violationDraft) return;
+          void saveRecord(`/api/violations/${editingViolationId}`, violationDraft);
+        }}
+        footer={
+          <>
+            <button
+              type="button"
+              className="svms-popup-btn svms-popup-btn--secondary"
+              disabled={savingRecord}
+              onClick={editModal.requestClose}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="svms-popup-btn svms-popup-btn--primary"
+              disabled={savingRecord}
+            >
+              <Save size={15} aria-hidden="true" />
+              <span>{savingRecord ? "Saving…" : "Save Changes"}</span>
+            </button>
+          </>
+        }
+      >
+        {editingViolationRecord && (
+          <div className="vp-modal-summary" style={{ marginBottom: 0 }}>
+            <div className="vp-modal-summary-meta">
+              <strong>{editingViolationRecord.violation}</strong>
+              <span>
+                Incident date: {editingViolationRecord.complaint.dateInc} · Current status:{" "}
+                {editingViolationRecord.status}
+              </span>
             </div>
-          </section>
-        </div>
+          </div>
+        )}
+
+        {violationDraft && (
+          <div className="svms-popup-grid">
+            <div className="svms-popup-field svms-popup-span-full">
+              <label className="svms-popup-label" htmlFor={`violation-type-${editingViolationId}`}>
+                Violation
+              </label>
+              <input
+                id={`violation-type-${editingViolationId}`}
+                className="svms-popup-input"
+                value={violationDraft.violation_type}
+                onChange={(event) =>
+                  setViolationDraft({
+                    ...violationDraft,
+                    violation_type: event.target.value,
+                  })
+                }
+                required
+              />
+            </div>
+
+            <div className="svms-popup-field svms-popup-span-full">
+              <label className="svms-popup-label" htmlFor={`violation-sanction-${editingViolationId}`}>
+                Sanction
+              </label>
+              <input
+                id={`violation-sanction-${editingViolationId}`}
+                className="svms-popup-input"
+                value={violationDraft.sanction}
+                onChange={(event) =>
+                  setViolationDraft({
+                    ...violationDraft,
+                    sanction: event.target.value,
+                  })
+                }
+              />
+            </div>
+
+            <div className="svms-popup-field">
+              <label className="svms-popup-label" htmlFor={`violation-status-${editingViolationId}`}>
+                Status
+              </label>
+              <UnifiedSelect
+                id={`violation-status-${editingViolationId}`}
+                value={violationDraft.status}
+                onChange={(event) => {
+                  const status = event.target.value;
+                  setViolationDraft({
+                    ...violationDraft,
+                    status,
+                    date_resolved: isResolvedViolation(status)
+                      ? violationDraft.date_resolved || getTodayDateInputValue()
+                      : "",
+                  });
+                }}
+              >
+                <option value="Pending">Pending</option>
+                <option value="Under Monitoring">Under Monitoring</option>
+                <option value="Resolved">Resolved</option>
+              </UnifiedSelect>
+            </div>
+
+            <div className="svms-popup-field">
+              <label className="svms-popup-label" htmlFor={`violation-date-${editingViolationId}`}>
+                Incident date
+              </label>
+              <UnifiedDatePicker
+                id={`violation-date-${editingViolationId}`}
+                value={violationDraft.date_of_incident}
+                onChange={(event) =>
+                  setViolationDraft({
+                    ...violationDraft,
+                    date_of_incident: event.target.value,
+                  })
+                }
+              />
+            </div>
+
+            {isResolvedViolation(violationDraft.status) && (
+              <div className="svms-popup-field svms-popup-span-full">
+                <label className="svms-popup-label" htmlFor={`violation-resolved-${editingViolationId}`}>
+                  Date resolved
+                </label>
+                <UnifiedDatePicker
+                  id={`violation-resolved-${editingViolationId}`}
+                  value={violationDraft.date_resolved}
+                  onChange={(event) =>
+                    setViolationDraft({
+                      ...violationDraft,
+                      date_resolved: event.target.value,
+                    })
+                  }
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {saveError && (
+          <PopupAlertBanner
+            kind="error"
+            compact
+            message={saveError}
+            onDismiss={() => setSaveError(null)}
+          />
+        )}
+      </UnifiedModal>
+
+      <UnifiedModal
+        open={Boolean(previewEvidence)}
+        isClosing={evidenceModal.isClosing}
+        onClose={evidenceModal.requestClose}
+        size="xl"
+        tone="emerald"
+        eyebrow="Supporting Evidence Preview"
+        title={previewEvidence?.file_name || "Evidence Preview"}
+        subtitle={
+          previewEvidence
+            ? `${previewEvidence.mime_type || "Attachment"}${previewEvidence.file_size ? ` · ${formatFileSizeShort(previewEvidence.file_size)}` : ""}`
+            : undefined
+        }
+        icon={<Eye size={18} />}
+        zIndex={1200}
+        closeLabel="Close evidence preview"
+        headerRight={
+          previewEvidence ? (
+            <a
+              className="svms-popup-btn svms-popup-btn--secondary svms-popup-btn--sm"
+              href={getEvidenceUrl(previewEvidence.evidence_id, student.student_id)}
+              target="_blank"
+              rel="noreferrer"
+              download={previewEvidence.file_name}
+            >
+              <Download size={14} aria-hidden="true" />
+              <span>Download</span>
+            </a>
+          ) : undefined
+        }
+      >
+        {previewEvidence && (
+          <div className="vp-evidence-preview-content">
+            {loadingEvidence && <p role="status">Loading evidence…</p>}
+            {previewEvidenceError && (
+              <div style={{ width: "min(480px, 90%)" }}>
+                <PopupAlertBanner kind="error" compact message={previewEvidenceError} />
+              </div>
+            )}
+            {previewEvidenceUrl && previewEvidence.mime_type.startsWith("image/") && (
+              <img src={previewEvidenceUrl} alt={previewEvidence.file_name} />
+            )}
+            {previewEvidenceUrl && previewEvidence.mime_type === "application/pdf" && (
+              <iframe src={previewEvidenceUrl} title={previewEvidence.file_name} />
+            )}
+            {previewEvidenceUrl && previewEvidence.mime_type.startsWith("video/") && (
+              <video src={previewEvidenceUrl} controls aria-label={previewEvidence.file_name} />
+            )}
+            {previewEvidenceUrl &&
+              !previewEvidence.mime_type.startsWith("image/") &&
+              previewEvidence.mime_type !== "application/pdf" &&
+              !previewEvidence.mime_type.startsWith("video/") && (
+                <a
+                  className="svms-popup-btn svms-popup-btn--primary"
+                  href={previewEvidenceUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Open evidence file
+                </a>
+              )}
+          </div>
+        )}
+      </UnifiedModal>
+
+      {saveNotice && (
+        <FloatingPopupToast
+          kind="success"
+          title="Record Updated"
+          message={saveNotice}
+          onDismiss={() => setSaveNotice("")}
+        />
       )}
+
+      <UnifiedModal
+        open={Boolean(previewPhotoOpen && student?.photo_url && !photoBroken)}
+        onClose={() => setPreviewPhotoOpen(false)}
+        size="sm"
+        tone="emerald"
+        eyebrow="Student Identification Photo"
+        title={student ? formatStudentName(student) : "Student Photo"}
+        subtitle={`${student?.student_number || "No ID"} · ${student?.department || ""}`}
+        icon={<Camera size={18} />}
+        footer={
+          <>
+            <button
+              type="button"
+              className="svms-popup-btn svms-popup-btn--secondary"
+              onClick={() => setPreviewPhotoOpen(false)}
+            >
+              Close
+            </button>
+          </>
+        }
+      >
+        {student?.photo_url && (
+          <div style={{ display: "flex", justifyContent: "center" }}>
+            <img
+              src={student.photo_url}
+              alt={`${student.full_name} identification photo`}
+              style={{
+                maxWidth: "100%",
+                maxHeight: "60vh",
+                borderRadius: 12,
+                objectFit: "contain",
+                border: "1px solid #d5e3da",
+              }}
+            />
+          </div>
+        )}
+      </UnifiedModal>
     </>
   );
 }

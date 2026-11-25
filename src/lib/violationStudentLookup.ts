@@ -4,6 +4,7 @@ export interface ViolationStudentOption {
   full_name?: string | null;
   gender?: string | null;
   year_level?: string | null;
+  strand?: string | null;
   section?: string | null;
   department?: string | null;
   contactNo?: string | null;

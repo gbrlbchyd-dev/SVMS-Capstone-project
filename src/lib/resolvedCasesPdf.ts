@@ -9,207 +9,25 @@ import {
   fileToPdfImageDataUrl,
   isPdfRenderableImageMime,
 } from "./pdfBranding";
+import {
+  isResolvedCaseStatus,
+  mapComplaintToResolvedDossier,
+  mapViolationToResolvedDossier,
+  type ResolvedCaseDossier,
+  type ResolvedCaseEvidence,
+  type ResolvedCaseParty,
+  type ResolvedViolationSummary,
+} from "./resolvedCaseMappers";
 
-export interface ResolvedCaseParty {
-  roleLabel: string;
-  name: string;
-  studentNumber?: string;
-  department?: string;
-  yearSection?: string;
-  contact?: string;
-}
-
-export interface ResolvedCaseEvidence {
-  evidenceId?: number;
-  name: string;
-  mimeType?: string;
-  fileSize?: number;
-  url?: string;
-  file?: File;
-}
-
-export interface ResolvedCaseDossier {
-  complaintId: number;
-  caseRef: string;
-  department: string;
-  status: string;
-  dateFiled: string;
-  dateResolved: string;
-  incidentDate: string;
-  incidentTime: string;
-  incidentLocation: string;
-  category: string;
-  complaintDetails: string;
-  additionalRemarks: string;
-  complainantName: string;
-  complainantStudentNumber: string;
-  complainantDepartment: string;
-  complainantContact: string;
-  respondentSummary: string;
-  respondentDetails: string;
-  complainantStatement: string;
-  respondentStatement: string;
-  evidenceSummary: string;
-  recommendedAction: string;
-  actionMatrix: string;
-  caseNote: string;
-  assignedOfficer: string;
-  encodedBy: string;
-  parties: ResolvedCaseParty[];
-  evidenceFiles: ResolvedCaseEvidence[];
-}
-
-export interface ResolvedViolationSummary {
-  violationId: number | string;
-  studentNumber: string;
-  name: string;
-  department: string;
-  yearLevel: string;
-  section: string;
-  violation: string;
-  date: string;
-  status: string;
-}
-
-export function isResolvedCaseStatus(status?: string | null): boolean {
-  const s = String(status || "").trim().toLowerCase();
-  return s === "resolved" || s === "closed" || s === "dismissed";
-}
-
-export function mapComplaintToResolvedDossier(raw: Record<string, unknown>): ResolvedCaseDossier {
-  const str = (v: unknown) => (typeof v === "string" ? v.trim() : v != null ? String(v) : "");
-  const complaintId = Number(raw.complaint_id) || 0;
-  const inv = (raw.investigation && typeof raw.investigation === "object"
-    ? raw.investigation
-    : {}) as Record<string, unknown>;
-  const victims = Array.isArray(raw.victims) ? (raw.victims as Record<string, unknown>[]) : [];
-  const respondents = Array.isArray(raw.respondents) ? (raw.respondents as Record<string, unknown>[]) : [];
-  const witnesses = Array.isArray(raw.witnesses) ? (raw.witnesses as Record<string, unknown>[]) : [];
-  const evidence = Array.isArray(raw.evidence_files) ? (raw.evidence_files as Record<string, unknown>[]) : [];
-  const officer = (raw.assigned_officer_details && typeof raw.assigned_officer_details === "object"
-    ? raw.assigned_officer_details
-    : {}) as Record<string, unknown>;
-
-  const respondentNames = respondents
-    .map((r) => str(r.name))
-    .filter(Boolean);
-  const respondentDepartments = Array.from(
-    new Set(respondents.map((r) => str(r.department)).filter(Boolean)),
-  );
-  const department =
-    respondentDepartments.join(", ") ||
-    str(raw.complainant_department) ||
-    str(officer.department) ||
-    "General";
-
-  const parties: ResolvedCaseParty[] = [];
-  const complainantName = str(raw.complainant_name);
-  if (complainantName) {
-    parties.push({
-      roleLabel: "Complainant",
-      name: complainantName,
-      studentNumber: str(raw.complainant_student_number),
-      department: str(raw.complainant_department),
-      yearSection: [str(raw.complainant_year_level), str(raw.complainant_section)]
-        .filter(Boolean)
-        .join(" / "),
-      contact: str(raw.complainant_contact) || str(raw.complainant_email),
-    });
-  }
-  victims.forEach((v) => {
-    const name = str(v.name);
-    if (!name) return;
-    parties.push({
-      roleLabel: "Victim",
-      name,
-      studentNumber: str(v.student_number),
-      department: str(v.department),
-      yearSection: [str(v.year_level), str(v.section)].filter(Boolean).join(" / "),
-      contact: str(v.contact_number),
-    });
-  });
-  respondents.forEach((r) => {
-    const name = str(r.name);
-    if (!name) return;
-    parties.push({
-      roleLabel: "Respondent",
-      name,
-      studentNumber: str(r.student_number),
-      department: str(r.department),
-      yearSection: [str(r.year_level), str(r.section)].filter(Boolean).join(" / "),
-      contact: str(r.contact_number),
-    });
-  });
-  witnesses.forEach((w) => {
-    const name = str(w.name);
-    if (!name) return;
-    parties.push({
-      roleLabel: str(w.witness_role) ? `Witness (${str(w.witness_role)})` : "Witness",
-      name,
-      studentNumber: str(w.student_number),
-      department: str(w.department),
-      contact: str(w.contact) || str(w.contact_info),
-    });
-  });
-  const notifiedName = str(inv.personinvolved_name);
-  if (notifiedName) {
-    parties.push({
-      roleLabel: str(inv.personinvolved_role) || "Person Notified",
-      name: notifiedName,
-      contact: str(inv.personinvolved_contact),
-    });
-  }
-
-  const evidenceFiles: ResolvedCaseEvidence[] = evidence.map((f) => {
-    const evidenceId = typeof f.evidence_id === "number" ? f.evidence_id : Number(f.evidence_id) || undefined;
-    return {
-      evidenceId,
-      name: str(f.file_name) || str(f.name) || "Attachment",
-      mimeType: str(f.mime_type) || str(f.type),
-      fileSize: typeof f.file_size === "number" ? f.file_size : undefined,
-      url: evidenceId
-        ? `/api/complaint-evidence/${evidenceId}`
-        : str(f.url) || str(f.file_path) || str(f.path) || undefined,
-    };
-  });
-
-  const category = str(raw.violation_type) || "General Complaint";
-  const complaintDetails = str(raw.complaint_details);
-
-  return {
-    complaintId,
-    caseRef: formatCaseReference(complaintId, category, complaintDetails, str(raw.case_reference_no)),
-    department,
-    status: str(inv.current_status) || str(raw.investigation_status) || "Resolved",
-    dateFiled: str(raw.date_filed) || str(inv.date_filed),
-    dateResolved: str(inv.date_resolved) || str(inv.date_filed) || str(raw.date_filed),
-    incidentDate: str(raw.date_of_incident),
-    incidentTime: str(raw.incident_time),
-    incidentLocation: str(raw.incident_location),
-    category,
-    complaintDetails,
-    additionalRemarks: str(raw.additional_remarks),
-    complainantName,
-    complainantStudentNumber: str(raw.complainant_student_number),
-    complainantDepartment: str(raw.complainant_department),
-    complainantContact: str(raw.complainant_contact) || str(raw.complainant_email),
-    respondentSummary: respondentNames.join(", ") || "Respondent on file",
-    respondentDetails: respondents
-      .map((r) => [str(r.name), str(r.year_level), str(r.section)].filter(Boolean).join(" • "))
-      .filter(Boolean)
-      .join(" | "),
-    complainantStatement: str(inv.summary_complainant),
-    respondentStatement: str(inv.summary_respondent),
-    evidenceSummary: str(inv.summary_evidence_witness),
-    recommendedAction: str(inv.recommended_action),
-    actionMatrix: str(inv.action_matrix),
-    caseNote: str(inv.case_note),
-    assignedOfficer: str(officer.officer_name) || str(raw.assigned_officer),
-    encodedBy: str(raw.encoded_by),
-    parties,
-    evidenceFiles,
-  };
-}
+export {
+  isResolvedCaseStatus,
+  mapComplaintToResolvedDossier,
+  mapViolationToResolvedDossier,
+  type ResolvedCaseDossier,
+  type ResolvedCaseEvidence,
+  type ResolvedCaseParty,
+  type ResolvedViolationSummary,
+};
 
 const formatDisplayDate = (raw?: string | null): string => {
   const val = String(raw || "").trim();
@@ -252,8 +70,10 @@ export async function exportResolvedCaseSoftCopyPdf(
   );
 
   const doc = await createOfficialPdfDocument({
+    layoutMode: "formal",
     eyebrow: "Resolved Case Soft Copy Dossier",
-    title: `Case Dossier: ${formattedCaseRef}`,
+    title: `Case File: ${formattedCaseRef}`,
+    department: dossier.department,
     statusBadge: safeText(dossier.status, "Resolved"),
     offenseTheme,
     metadata: [
@@ -261,12 +81,6 @@ export async function exportResolvedCaseSoftCopyPdf(
       { label: "Respondent(s)", value: safeText(dossier.respondentSummary) },
       { label: "Offense Classification", value: `${offenseTheme.label} (${offenseTheme.code})` },
       { label: "Date Resolved", value: formatDisplayDate(dossier.dateResolved) },
-    ],
-    kpis: [
-      { label: "Resolution Status", value: safeText(dossier.status, "Resolved") },
-      { label: "Parties Recorded", value: String(Math.max(2, dossier.parties.length)) },
-      { label: "Evidence Files", value: String(dossier.evidenceFiles.length) },
-      { label: "Sanction / Action", value: safeText(dossier.recommendedAction, "Closed") },
     ],
     footerTitle: `Official Resolved Case Soft Copy (${formattedCaseRef})`,
   });
@@ -298,8 +112,8 @@ export async function exportResolvedCaseSoftCopyPdf(
           safeText(dossier.incidentLocation),
         ],
         [
-          "Handling Officer",
-          safeText(dossier.assignedOfficer, "Unassigned"),
+          "Date Resolved",
+          formatDisplayDate(dossier.dateResolved || dossier.dateFiled),
           "Encoded By",
           safeText(dossier.encodedBy),
         ],
@@ -387,6 +201,23 @@ export async function exportResolvedCaseSoftCopyPdf(
         ["Evidence & Witness Evaluation", safeText(dossier.evidenceSummary)],
         ["Recommended Action / Sanction", safeText(dossier.recommendedAction, "No punitive sanction recorded")],
         ["Action Matrix / Specifics", safeText(dossier.actionMatrix, "None")],
+        ["Governing Due Process Policy", safeText(dossier.statutoryFramework, "Standard School Code")],
+        [
+          "Parent / Guardian Notification",
+          dossier.guardianNotified || dossier.guardianName
+            ? `Notified (${safeText(dossier.guardianName, "Guardian")} — ${safeText(dossier.guardianContact, "On file")})${dossier.guardianNotifiedDate ? ` on ${formatDisplayDate(dossier.guardianNotifiedDate)}` : ""}`
+            : "Not flagged",
+        ],
+        [
+          "Investigator & Approving Authority",
+          `Investigating Officer: ${safeText(dossier.investigatingOfficer || dossier.encodedBy)} | Decision Authority: ${safeText(dossier.approvingAuthority, "School Head / Discipline Committee")}`,
+        ],
+        [
+          "Appellate Status",
+          dossier.appealStatus && dossier.appealStatus !== "None"
+            ? `${dossier.appealStatus}${dossier.appealBody ? ` (${dossier.appealBody})` : ""}${dossier.appealNotes ? ` — ${dossier.appealNotes}` : ""}`
+            : "No appeal filed",
+        ],
         ["Final Resolution Notes", safeText(dossier.caseNote, "Case closed and documented.")],
       ],
       columnStyles: {
@@ -468,8 +299,10 @@ export async function exportResolvedCasesArchivePdf(
   const withSanctions = dossiers.filter((d) => Boolean(d.recommendedAction.trim())).length;
 
   const doc = await createOfficialPdfDocument({
+    layoutMode: "analytics",
     eyebrow: "Resolved Cases Soft Copy Registry",
     title: "Resolved Investigation Cases Archive",
+    department: scopeLabel,
     statusBadge: `${dossiers.length} Resolved`,
     metadata: [
       { label: "Department Scope", value: scopeLabel },
@@ -550,8 +383,10 @@ export async function exportResolvedViolationsSoftCopyPdf(
   const uniqueDepts = new Set(records.map((r) => r.department).filter(Boolean)).size;
 
   const doc = await createOfficialPdfDocument({
+    layoutMode: "analytics",
     eyebrow: "Resolved Student Violations Soft Copy",
     title: "Resolved Student Violations Registry",
+    department: scopeLabel,
     statusBadge: `${records.length} Resolved`,
     metadata: [
       { label: "Department Scope", value: scopeLabel },
