@@ -263,7 +263,7 @@ export default function DepartmentRosterWorkspace({
   accent,
   sidebarVariant = "super-admin",
   roleScope = "super-admin",
-  scopeLabel,
+  scopeLabel: _scopeLabel,
   profilePathPrefix = "/profile",
   sourceMode = "students",
   relatedLinks = DEFAULT_SUPER_ADMIN_LINKS,
@@ -743,11 +743,6 @@ export default function DepartmentRosterWorkspace({
     return chips;
   }, [selectedSeverity, yearLevelFilter, search]);
   const totalRoster = Math.max(students.length, 1);
-  const resolvedScopeLabel =
-    scopeLabel ||
-    (roleScope === "super-admin"
-      ? "Super Admin · Department Oversight"
-      : `${department} Admin · Department Oversight`);
 
   return (
     <div className="sve-app dm-shell-root">
@@ -760,32 +755,6 @@ export default function DepartmentRosterWorkspace({
           <div className="dm-workspace">
             <header className="dm-header-bar">
               <div key={`title-${department}`} className={`dm-header-title-group dm-switch-stage ${switchDirClass}`}>
-                {/* Jakob's Law: Familiar Interactive Breadcrumb Navigation */}
-                <nav className="svms-ux-breadcrumb" aria-label={`${department} roster breadcrumb`}>
-                  <Link
-                    to={
-                      roleScope === "super-admin"
-                        ? "/dash"
-                        : department === "Elementary"
-                          ? "/elemdash"
-                          : department === "Junior High School"
-                            ? "/jhdash"
-                            : department === "Senior High School"
-                              ? "/shdash"
-                              : "/collegedash"
-                    }
-                    className="svms-ux-crumb"
-                  >
-                    {roleScope === "super-admin" ? "Super Admin Dashboard" : `${department} Dashboard`}
-                  </Link>
-                  <span className="svms-ux-crumb-sep" aria-hidden="true">/</span>
-                  <span className="svms-ux-crumb">Academic Departments</span>
-                  <span className="svms-ux-crumb-sep" aria-hidden="true">/</span>
-                  <span className="svms-ux-crumb is-current">{title}</span>
-                </nav>
-                <div className="dm-title-row">
-                  <span className="dm-scope-indicator">{resolvedScopeLabel}</span>
-                </div>
                 <h1 className="dm-title">{title}</h1>
                 <p className="dm-subtitle">
                   Review recorded student violations, ongoing action monitoring, and department PDF exports.

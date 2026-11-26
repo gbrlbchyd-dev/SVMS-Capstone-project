@@ -527,6 +527,42 @@ const SHARED_DEPT_CSS = `
   font-variant-numeric: tabular-nums;
   color: #64748b;
 }
+.dept-chart-legend {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding-top: 10px;
+  margin-top: 8px;
+  border-top: 1px solid #f1f5f9;
+  flex-shrink: 0;
+}
+.dept-chart-legend__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+  background: none;
+  border: none;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.dept-chart-legend__item:hover {
+  background: #f8fafc;
+  color: #0f172a;
+}
+.dept-chart-legend__dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
 .dept-legend-inline {
   display: flex;
   align-items: center;
@@ -1130,20 +1166,6 @@ export default function DepartmentDashboardShell({
           <main className="dept-shell-main" style={{ marginLeft: sidebarWidth }}>
             <div className="dept-shell-header-row">
               <div className="dept-shell-title-wrap">
-                {/* Jakob's Law: Familiar Interactive Breadcrumb Navigation */}
-                <nav className="svms-ux-breadcrumb" aria-label={`${deptTitle} breadcrumb`}>
-                  <button
-                    type="button"
-                    className={`svms-ux-crumb ${activePeriod === "All" ? "is-current" : ""}`}
-                    onClick={() => setActivePeriod("All")}
-                  >
-                    {deptTitle} Dashboard
-                  </button>
-                  <span className="svms-ux-crumb-sep" aria-hidden="true">/</span>
-                  <span className="svms-ux-crumb is-current">
-                    {activePeriod === "All" ? "All Academic Terms" : activePeriod}
-                  </span>
-                </nav>
                 <div className="dept-shell-badge-row">
                   <span
                     className="dept-shell-badge"
@@ -1509,7 +1531,10 @@ export default function DepartmentDashboardShell({
                           dataKey="count"
                           barSize={40}
                           radius={[3, 3, 0, 0]}
-                          isAnimationActive={false}
+                          isAnimationActive
+                          animationDuration={500}
+                          animationEasing="ease-out"
+                          animationBegin={60}
                           onClick={(entry: any) => {
                             if (entry?.key) {
                               handleOpenDrillDown({
@@ -1572,7 +1597,10 @@ export default function DepartmentDashboardShell({
                           dataKey="count"
                           barSize={44}
                           radius={[3, 3, 0, 0]}
-                          isAnimationActive={false}
+                          isAnimationActive
+                          animationDuration={540}
+                          animationEasing="ease-out"
+                          animationBegin={100}
                           onClick={(entry: any) => {
                             if (entry?.label) {
                               handleOpenDrillDown({
@@ -1597,6 +1625,36 @@ export default function DepartmentDashboardShell({
                       </BarChart>
                     </ResponsiveContainer>
                   )}
+                </div>
+                <div className="dept-chart-legend" role="list" aria-label="Severity distribution legend">
+                  {(["Minor", "Major", "Grave"] as const).map((tierLabel) => {
+                    const count = severityData?.find((d) => d.label === tierLabel)?.count ?? 0;
+                    const display = tierLabel === "Minor" ? "Light" : tierLabel;
+                    return (
+                      <button
+                        key={tierLabel}
+                        type="button"
+                        role="listitem"
+                        className="dept-chart-legend__item"
+                        onClick={() =>
+                          handleOpenDrillDown({
+                            scope: "severity",
+                            value: tierLabel,
+                            department: apiDepartment,
+                            title: `${deptTitle} — ${tierLabel} Violations`,
+                            subtitle: `Students categorized under ${tierLabel} offense frequency`,
+                          })
+                        }
+                      >
+                        <span
+                          className="dept-chart-legend__dot"
+                          style={{ backgroundColor: SEVERITY_COLOR_MAP[tierLabel] }}
+                          aria-hidden="true"
+                        />
+                        <span>{display} ({count})</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </div>

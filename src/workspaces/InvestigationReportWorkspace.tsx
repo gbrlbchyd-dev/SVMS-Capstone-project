@@ -2047,7 +2047,7 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
                 </div>
 
                 <div className="rpt-wizard-footer">
-                  <div style={{ display: "flex", gap: 10 }}>
+                  <div className="rpt-wizard-footer-group">
                     <button
                       type="button"
                       className="rpt-btn rpt-btn-secondary"
@@ -2067,7 +2067,7 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
                     </button>
                   </div>
 
-                  <div style={{ display: "flex", gap: 10 }}>
+                  <div className="rpt-wizard-footer-group rpt-wizard-footer-group--primary">
                     {formData.currentStatus === "Resolved" && currentStep === 2 ? (
                       <button
                         type="button"

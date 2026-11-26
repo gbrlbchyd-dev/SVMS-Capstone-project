@@ -1,5 +1,4 @@
 import { type ReactNode } from "react";
-import { Link } from "react-router-dom";
 import { ShieldCheck } from "lucide-react";
 import {
   REPORT_ROLE_CONFIG,
@@ -19,42 +18,18 @@ interface ReportShellHeaderProps {
   actions?: ReactNode;
 }
 
-const ROLE_DASHBOARD_ROUTE: Record<ReportRole, { label: string; path: string }> = {
-  "super-admin": { label: "Super Admin Dashboard", path: "/dash" },
-  elementary: { label: "Elementary Dashboard", path: "/elemdash" },
-  "junior-high": { label: "Junior High Dashboard", path: "/jhdash" },
-  "senior-high": { label: "Senior High Dashboard", path: "/shdash" },
-  college: { label: "College Dashboard", path: "/collegedash" },
-};
-
 export default function ReportShellHeader({
   role,
-  eyebrow = "Reports & Case Operations",
   title,
   titleBadge,
   subtitle,
   actions,
 }: ReportShellHeaderProps) {
   const config = REPORT_ROLE_CONFIG[role];
-  const dashMeta = ROLE_DASHBOARD_ROUTE[role] || ROLE_DASHBOARD_ROUTE["super-admin"];
 
   return (
     <header className="rpt-header-bar">
       <div className="rpt-header-left">
-        {/* Jakob's Law: Familiar Interactive Breadcrumb Navigation */}
-        <nav className="svms-ux-breadcrumb" aria-label="Reports module breadcrumb">
-          <Link to={dashMeta.path} className="svms-ux-crumb">
-            {dashMeta.label}
-          </Link>
-          <span className="svms-ux-crumb-sep" aria-hidden="true">
-            /
-          </span>
-          <span className="svms-ux-crumb">{eyebrow}</span>
-          <span className="svms-ux-crumb-sep" aria-hidden="true">
-            /
-          </span>
-          <span className="svms-ux-crumb is-current">{title}</span>
-        </nav>
         <div className="rpt-title-row">
           <h1 className="rpt-title">{title}</h1>
           {titleBadge}

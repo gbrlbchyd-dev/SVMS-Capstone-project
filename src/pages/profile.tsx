@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import marcellinoLogo from "../assets/marcellino.png";
 import AppHeader from "../components/AppHeader";
 import TablePagination from "../components/TablePagination";
 import UnifiedSelect from "../components/UnifiedSelect";
@@ -576,8 +575,9 @@ const EvidenceAttachmentList = ({
    PRIMARY PROFILE ELEMENT CONTAINER WITH MOST-LEFT SIDEBAR & ACTIONS
    ------------------------------------------------------------------------- */
 export default function ViolationProfile() {
-  const [expandedRecordKey, setExpandedRecordKey] = useState<string | null>(null);
-  const [activeDetailPanel, setActiveDetailPanel] = useState<"complaint" | "investigation">("complaint");
+  const [selectedDossierKey, setSelectedDossierKey] = useState<string | null>(null);
+  const [complaintOpen, setComplaintOpen] = useState(true);
+  const [investigationOpen, setInvestigationOpen] = useState(true);
   const [statusFilter, setStatusFilter] = useState<"all" | "Pending" | "Resolved">("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [editingViolationId, setEditingViolationId] = useState<number | null>(null);
@@ -1007,16 +1007,34 @@ export default function ViolationProfile() {
     return filteredViolations.slice(start, start + pageSize);
   }, [filteredViolations, safePage, pageSize]);
 
+  const linkedDossierEntries = useMemo(() => {
+    return displayViolations
+      .map((v, i) => ({
+        rowKey: `${v.recordId ?? "cmp"}-${v.complaintRecord?.complaint_id ?? i}`,
+        v,
+      }))
+      .filter((entry) => Boolean(entry.v.complaintRecord || entry.v.investigationRecord));
+  }, [displayViolations]);
+
+  const activeDossierEntry = useMemo(() => {
+    if (linkedDossierEntries.length === 0) return null;
+    if (selectedDossierKey) {
+      const matched = linkedDossierEntries.find((e) => e.rowKey === selectedDossierKey);
+      if (matched) return matched;
+    }
+    return linkedDossierEntries[0];
+  }, [linkedDossierEntries, selectedDossierKey]);
+
+  const activeDossierRowKey = activeDossierEntry?.rowKey ?? null;
+
   const handlePageChange = (nextPage: number) => {
     setCurrentPage(Math.min(Math.max(1, nextPage), totalPages));
-    setExpandedRecordKey(null);
     tableScrollRef.current?.scrollTo({ top: 0 });
   };
 
   const handlePageSizeChange = (nextSize: number) => {
     setPageSize(nextSize);
     setCurrentPage(1);
-    setExpandedRecordKey(null);
     tableScrollRef.current?.scrollTo({ top: 0 });
   };
 
@@ -1110,37 +1128,6 @@ export default function ViolationProfile() {
       align-items: center;
       flex-wrap: wrap;
       gap: 8px;
-    }
-    .vp-seal-strip {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding-right: 12px;
-      margin-right: 4px;
-      border-right: 1px solid #e2e8f0;
-    }
-    .vp-seal-strip img {
-      width: 24px;
-      height: 24px;
-      object-fit: contain;
-      border-radius: 999px;
-      background: #ffffff;
-      flex-shrink: 0;
-    }
-    .vp-seal-copy {
-      display: flex;
-      flex-direction: column;
-      line-height: 1.15;
-    }
-    .vp-seal-copy strong {
-      font-size: 11.5px;
-      font-weight: 700;
-      color: #0f172a;
-    }
-    .vp-seal-copy span {
-      font-size: 10px;
-      color: #64748b;
-      font-weight: 500;
     }
     .vp-back-btn {
       display: inline-flex;
@@ -1708,33 +1695,103 @@ export default function ViolationProfile() {
       justify-content: center;
       gap: 6px;
     }
-    .vp-dossier-btn {
+    .vp-dossier-card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+      overflow: hidden;
+    }
+    .vp-dossier-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 16px 22px;
+      background: #f8fafc;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    .vp-dossier-title-wrap h3 {
+      margin: 0;
+      font-size: 14.5px;
+      font-weight: 700;
+      color: #0f172a;
+    }
+    .vp-dossier-title-wrap p {
+      margin: 2px 0 0;
+      font-size: 12px;
+      color: #64748b;
+    }
+    .vp-dossier-select-wrap {
       display: inline-flex;
       align-items: center;
-      gap: 4px;
-      height: 32px;
-      padding: 0 10px;
-      border: 1px solid #cbd5e1;
-      border-radius: 8px;
-      background: #ffffff;
-      color: #0f172a;
-      font: inherit;
+      gap: 8px;
+      min-width: 290px;
+      max-width: 100%;
+    }
+    .vp-dossier-select-label {
       font-size: 11.5px;
       font-weight: 600;
+      color: #475569;
+      white-space: nowrap;
+    }
+    .vp-dossier-sections {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 18px 22px 22px;
+    }
+    .vp-accordion-item {
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      background: #ffffff;
+      overflow: hidden;
+    }
+    .vp-accordion-trigger {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      border: none;
+      background: #f8fafc;
+      color: #0f172a;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 700;
       cursor: pointer;
-      transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+      text-align: left;
+      transition: background 140ms ease;
     }
-    .vp-dossier-btn:hover,
-    .vp-dossier-btn.is-open {
-      background: #ecfdf5;
-      border-color: #6ee7b7;
-      color: #14532d;
+    .vp-accordion-trigger:hover {
+      background: #f1f5f9;
     }
-    .vp-dossier-btn svg {
+    .vp-accordion-trigger__left {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .vp-accordion-trigger__right {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      color: #64748b;
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+    .vp-accordion-trigger svg.vp-accordion-chev {
       transition: transform 180ms ease;
     }
-    .vp-dossier-btn.is-open svg {
+    .vp-accordion-trigger[aria-expanded="true"] svg.vp-accordion-chev {
       transform: rotate(180deg);
+    }
+    .vp-accordion-body {
+      padding: 16px 18px;
+      border-top: 1px solid #e2e8f0;
+      background: #ffffff;
     }
     .vp-icon-btn {
       display: grid;
@@ -2070,25 +2127,7 @@ export default function ViolationProfile() {
       color: #64748b;
       line-height: 1.55;
     }
-    .vp-gov-signoff {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 8px 14px;
-      border-radius: 10px;
-      background: #f0fdf4;
-      border: 1px solid #bbf7d0;
-    }
-    .vp-gov-signoff img {
-      width: 28px;
-      height: 28px;
-      object-fit: contain;
-    }
-    .vp-gov-signoff span {
-      font-size: 12px;
-      font-weight: 700;
-      color: #14532d;
-    }
+
 
     /* Loading / Error State Card */
     .vp-state-card {
@@ -2211,14 +2250,6 @@ export default function ViolationProfile() {
             </div>
 
             <div className="vp-topbar-right">
-              <div className="vp-seal-strip">
-                <img src={marcellinoLogo} alt="Marcelino Fule Memorial College" />
-                <div className="vp-seal-copy">
-                  <strong>Marcelino Fule Memorial College</strong>
-                  <span>Guidance &amp; Discipline Office</span>
-                </div>
-              </div>
-
               <button
                 type="button"
                 className="vp-action-btn"
@@ -2600,7 +2631,7 @@ export default function ViolationProfile() {
                   </span>
                 </div>
                 <p className="vp-ledger-sub">
-                  Click any linked case row or dossier button to inspect complaint evidence and investigation findings.
+                  Click any linked case row or choose a record below to view complaint details and investigation findings.
                 </p>
               </div>
 
@@ -2681,7 +2712,8 @@ export default function ViolationProfile() {
                   ) : (
                     paginatedViolations.map((v, i) => {
                       const rowKey = `${v.recordId ?? "cmp"}-${v.complaintRecord?.complaint_id ?? i}`;
-                      const isExpanded = expandedRecordKey === rowKey;
+                      const hasDossier = Boolean(v.complaintRecord || v.investigationRecord);
+                      const isExpanded = hasDossier && activeDossierRowKey === rowKey;
                       const linkedRef = v.complaintRecord?.complaint_id
                         ? formatCaseReference(
                           v.complaintRecord.complaint_id,
@@ -2702,42 +2734,24 @@ export default function ViolationProfile() {
                           .join(", ")}`
                         : `${linkedRef ? `${linkedRef} • ` : ""}${v.violation} (${theme.label})`;
 
-                      const toggleRowExpand = () => {
-                        if (!v.complaintRecord) return;
-                        setExpandedRecordKey((current) => {
-                          if (current === rowKey) return null;
-                          setActiveDetailPanel("complaint");
-                          return rowKey;
-                        });
+                      const selectRowDossier = () => {
+                        if (!v.complaintRecord && !v.investigationRecord) return;
+                        setSelectedDossierKey(rowKey);
+                        setComplaintOpen(true);
+                        setInvestigationOpen(true);
                       };
 
                       return (
                         <React.Fragment key={rowKey}>
                           <tr
-                            className={`vp-vio-row${v.complaintRecord ? " has-complaint" : ""}${isExpanded ? " open" : ""
+                            className={`vp-vio-row${v.complaintRecord || v.investigationRecord ? " has-complaint" : ""}${isExpanded ? " open" : ""
                               }`}
-                            onClick={v.complaintRecord ? toggleRowExpand : undefined}
+                            onClick={v.complaintRecord || v.investigationRecord ? selectRowDossier : undefined}
                           >
                             <td>
-                              {v.complaintRecord ? (
-                                <button
-                                  type="button"
-                                  className="vp-attempt-badge"
-                                  aria-expanded={isExpanded}
-                                  aria-label={`${isExpanded ? "Hide" : "Show"} details for ${v.attempt} violation`}
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    toggleRowExpand();
-                                  }}
-                                >
-                                  <span>{v.attempt}</span>
-                                  <ChevronDown size={13} aria-hidden="true" />
-                                </button>
-                              ) : (
-                                <span className="vp-attempt-badge">
-                                  <span>{v.attempt}</span>
-                                </span>
-                              )}
+                              <span className="vp-attempt-badge">
+                                <span>{v.attempt}</span>
+                              </span>
                             </td>
 
                             <td>
@@ -2823,21 +2837,6 @@ export default function ViolationProfile() {
 
                             <td>
                               <div className="vp-row-actions">
-                                {v.complaintRecord && (
-                                  <button
-                                    type="button"
-                                    className={`vp-dossier-btn${isExpanded ? " is-open" : ""}`}
-                                    aria-expanded={isExpanded}
-                                    title={isExpanded ? "Hide case details" : "View case details"}
-                                    onClick={(event) => {
-                                      event.stopPropagation();
-                                      toggleRowExpand();
-                                    }}
-                                  >
-                                    <span>Details</span>
-                                    <ChevronDown size={13} aria-hidden="true" />
-                                  </button>
-                                )}
                                 <button
                                   type="button"
                                   className="vp-icon-btn"
@@ -2869,225 +2868,7 @@ export default function ViolationProfile() {
                             </td>
                           </tr>
 
-                          {isExpanded && v.complaintRecord && (
-                            <tr>
-                              <td colSpan={8} className="vp-expand-cell">
-                                <div className="vp-dossier-drawer">
-                                  <div
-                                    className="vp-choice-bar"
-                                    role="tablist"
-                                    aria-label="Case Dossier Sections"
-                                  >
-                                    <button
-                                      type="button"
-                                      role="tab"
-                                      aria-selected={activeDetailPanel === "complaint"}
-                                      className={`vp-choice-btn${activeDetailPanel === "complaint" ? " selected" : ""
-                                        }`}
-                                      onClick={() => setActiveDetailPanel("complaint")}
-                                    >
-                                      <FileText size={14} aria-hidden="true" />
-                                      <span>Complaint Details &amp; Evidence</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      role="tab"
-                                      aria-selected={activeDetailPanel === "investigation"}
-                                      className={`vp-choice-btn${activeDetailPanel === "investigation" ? " selected" : ""
-                                        }`}
-                                      onClick={() => setActiveDetailPanel("investigation")}
-                                    >
-                                      <ShieldAlert size={14} aria-hidden="true" />
-                                      <span>Investigation Findings &amp; Resolution</span>
-                                    </button>
-                                  </div>
 
-                                  {activeDetailPanel === "complaint" && (
-                                    <div className="vp-data-panel">
-                                      <div className="vp-panel-grid">
-                                        <ProfileDetailField
-                                          label="Complainant"
-                                          value={v.complaintRecord.complainant_name}
-                                        />
-                                        <ProfileDetailField
-                                          label="Complainant role"
-                                          value={v.complaintRecord.complainant_role}
-                                        />
-                                        <ProfileDetailField
-                                          label="Contact number"
-                                          value={v.complaintRecord.complainant_contact}
-                                        />
-                                        <ProfileDetailField
-                                          label="Email"
-                                          value={v.complaintRecord.complainant_email}
-                                        />
-                                        <ProfileDetailField
-                                          label="Date filed"
-                                          value={v.complaintRecord.date_filed}
-                                        />
-                                        <ProfileDetailField
-                                          label="Incident date and time"
-                                          value={[
-                                            v.complaintRecord.date_of_incident,
-                                            v.complaintRecord.incident_time,
-                                          ]
-                                            .filter(Boolean)
-                                            .join(" · ")}
-                                        />
-                                        <ProfileDetailField
-                                          label="Incident location"
-                                          value={v.complaintRecord.incident_location}
-                                        />
-                                        <ProfileDetailField
-                                          label="Violation type"
-                                          value={v.complaintRecord.violation_type}
-                                        />
-                                        <ProfileDetailField
-                                          label="Complaint status"
-                                          value={v.complaintRecord.status}
-                                        />
-                                        <ProfileDetailField
-                                          label="Complaint details / Narrative"
-                                          value={v.complaintRecord.complaint_details}
-                                          fullWidth
-                                        />
-                                        {v.complaintRecord.additional_remarks?.trim() && (
-                                          <ProfileDetailField
-                                            label="Additional remarks"
-                                            value={v.complaintRecord.additional_remarks}
-                                            fullWidth
-                                          />
-                                        )}
-                                        <EvidenceAttachmentList
-                                          files={v.complaint.evidenceFiles}
-                                          onPreview={setPreviewEvidence}
-                                        />
-                                      </div>
-                                    </div>
-                                  )}
-
-                                  {activeDetailPanel === "investigation" && (
-                                    <div className="vp-data-panel">
-                                      {v.investigationRecord ? (
-                                        <div className="vp-panel-grid">
-                                          {linkedRef && (
-                                            <div className="vp-panel-section">
-                                              <div className="vp-panel-label">Case reference</div>
-                                              <div
-                                                style={{
-                                                  marginTop: 4,
-                                                  display: "inline-flex",
-                                                  alignItems: "center",
-                                                  gap: 6,
-                                                  flexWrap: "wrap",
-                                                }}
-                                              >
-                                                <span
-                                                  className={`rpt-case-pill rpt-case-pill--${theme.code.toLowerCase()}`}
-                                                  title={refTooltip}
-                                                >
-                                                  <span className="rpt-case-dot" />
-                                                  {linkedRef} · {theme.shortLabel}
-                                                </span>
-                                                {extraTiers.map((code) => {
-                                                  const extra = CASE_OFFENSE_THEMES[code];
-                                                  return (
-                                                    <span
-                                                      key={code}
-                                                      className={`rpt-case-pill rpt-case-pill--${code.toLowerCase()}`}
-                                                      style={{
-                                                        fontSize: 10,
-                                                        padding: "1px 6px",
-                                                        fontWeight: 700,
-                                                      }}
-                                                    >
-                                                      <span className="rpt-case-dot" />+{extra.shortLabel}
-                                                    </span>
-                                                  );
-                                                })}
-                                              </div>
-                                            </div>
-                                          )}
-                                          <ProfileDetailField
-                                            label="Investigation status"
-                                            value={v.investigationRecord.current_status}
-                                          />
-                                          <ProfileDetailField
-                                            label="Recommended action"
-                                            value={v.investigationRecord.recommended_action}
-                                          />
-                                          <ProfileDetailField
-                                            label="Date filed"
-                                            value={v.investigationRecord.date_filed}
-                                          />
-                                          <ProfileDetailField
-                                            label="Date resolved"
-                                            value={v.investigationRecord.date_resolved}
-                                          />
-                                          <ProfileDetailField
-                                            label="Action matrix"
-                                            value={v.investigationRecord.action_matrix}
-                                          />
-                                          <ProfileDetailField
-                                            label="Person involved"
-                                            value={v.investigationRecord.personinvolved_name}
-                                          />
-                                          <ProfileDetailField
-                                            label="Person involved role"
-                                            value={v.investigationRecord.personinvolved_role}
-                                          />
-                                          <ProfileDetailField
-                                            label="Person involved contact"
-                                            value={v.investigationRecord.personinvolved_contact}
-                                          />
-                                          <ProfileDetailField
-                                            label="Respondent summary"
-                                            value={v.investigationRecord.summary_respondent}
-                                            fullWidth
-                                          />
-                                          <ProfileDetailField
-                                            label="Complainant summary"
-                                            value={v.investigationRecord.summary_complainant}
-                                            fullWidth
-                                          />
-                                          <ProfileDetailField
-                                            label="Evidence and witness summary"
-                                            value={v.investigationRecord.summary_evidence_witness}
-                                            fullWidth
-                                          />
-                                          <ProfileDetailField
-                                            label="Case note"
-                                            value={v.investigationRecord.case_note}
-                                            fullWidth
-                                          />
-                                          <EvidenceAttachmentList
-                                            files={
-                                              v.investigationRecord?.evidence_files ||
-                                              v.complaint.evidenceFiles
-                                            }
-                                            onPreview={setPreviewEvidence}
-                                          />
-                                        </div>
-                                      ) : (
-                                        <div className="vp-panel-grid">
-                                          <div className="vp-panel-section full">
-                                            <div className="vp-panel-label">Investigation status</div>
-                                            <div className="vp-panel-value vp-muted-text">
-                                              No formal investigation findings have been recorded yet for this case.
-                                            </div>
-                                          </div>
-                                          <EvidenceAttachmentList
-                                            files={v.complaint.evidenceFiles}
-                                            onPreview={setPreviewEvidence}
-                                          />
-                                        </div>
-                                      )}
-                                    </div>
-                                  )}
-                                </div>
-                              </td>
-                            </tr>
-                          )}
                         </React.Fragment>
                       );
                     })
@@ -3108,7 +2889,225 @@ export default function ViolationProfile() {
             )}
           </section>
 
-          {/* Card 5: Institutional Governance & Confidentiality Footer */}
+          {/* Card 4b: Relocated Case Complaint Details & Investigation Findings Dropdowns */}
+          {activeDossierEntry && (() => {
+            const v = activeDossierEntry.v;
+            const dossierRef = v.complaintRecord?.complaint_id
+              ? formatCaseReference(
+                v.complaintRecord.complaint_id,
+                v.complaintRecord.violation_type || v.violation,
+                v.complaintRecord.complaint_details,
+              )
+              : null;
+            const dossierBreakdown = classifyCaseOffenseBreakdown(
+              v.violation,
+              v.complaintRecord?.complaint_details || v.complaint.details,
+              dossierRef,
+            );
+            const dossierTheme = dossierBreakdown.primary;
+            const dossierExtraTiers = dossierBreakdown.tierCodes.filter((code) => code !== dossierTheme.code);
+            return (
+              <section className="vp-dossier-card" aria-label="Complaint Details and Investigation Findings">
+                <div className="vp-dossier-head">
+                  <div className="vp-dossier-title-wrap">
+                    <h3>Complaint Details &amp; Investigation Findings</h3>
+                    <p>Switch between linked violation records or expand complaint and investigation reports below.</p>
+                  </div>
+
+                  <div className="vp-dossier-select-wrap">
+                    <span className="vp-dossier-select-label">Inspect Record:</span>
+                    <UnifiedSelect
+                      aria-label="Select violation record to inspect complaint details and investigation findings"
+                      value={activeDossierEntry.rowKey}
+                      onValueChange={(nextKey) => setSelectedDossierKey(nextKey)}
+                      options={linkedDossierEntries.map((entry) => {
+                        const refText = entry.v.complaintRecord?.complaint_id
+                          ? formatCaseReference(
+                            entry.v.complaintRecord.complaint_id,
+                            entry.v.complaintRecord.violation_type || entry.v.violation,
+                            entry.v.complaintRecord.complaint_details,
+                          )
+                          : "";
+                        return {
+                          value: entry.rowKey,
+                          label: [`${entry.v.attempt} Offense`, refText, entry.v.violation]
+                            .filter(Boolean)
+                            .join(" · "),
+                        };
+                      })}
+                    />
+                  </div>
+                </div>
+
+                <div className="vp-dossier-sections">
+                  {v.complaintRecord && (
+                    <div className="vp-accordion-item">
+                      <button
+                        type="button"
+                        className="vp-accordion-trigger"
+                        aria-expanded={complaintOpen}
+                        onClick={() => setComplaintOpen((prev) => !prev)}
+                      >
+                        <span className="vp-accordion-trigger__left">
+                          <FileText size={15} color="#12472d" aria-hidden="true" />
+                          <span>Complaint Details &amp; Evidence</span>
+                        </span>
+                        <span className="vp-accordion-trigger__right">
+                          <span>{v.complaintRecord.status || "Logged"} · {v.complaint.evidenceFiles.length} file(s)</span>
+                          <ChevronDown size={15} className="vp-accordion-chev" aria-hidden="true" />
+                        </span>
+                      </button>
+
+                      {complaintOpen && (
+                        <div className="vp-accordion-body">
+                          <div className="vp-panel-grid">
+                            <ProfileDetailField label="Complainant" value={v.complaintRecord.complainant_name} />
+                            <ProfileDetailField label="Complainant role" value={v.complaintRecord.complainant_role} />
+                            <ProfileDetailField label="Contact number" value={v.complaintRecord.complainant_contact} />
+                            <ProfileDetailField label="Email" value={v.complaintRecord.complainant_email} />
+                            <ProfileDetailField label="Date filed" value={v.complaintRecord.date_filed} />
+                            <ProfileDetailField
+                              label="Incident date and time"
+                              value={[v.complaintRecord.date_of_incident, v.complaintRecord.incident_time]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            />
+                            <ProfileDetailField label="Incident location" value={v.complaintRecord.incident_location} />
+                            <ProfileDetailField label="Violation type" value={v.complaintRecord.violation_type} />
+                            <ProfileDetailField label="Complaint status" value={v.complaintRecord.status} />
+                            <ProfileDetailField
+                              label="Complaint details / Narrative"
+                              value={v.complaintRecord.complaint_details}
+                              fullWidth
+                            />
+                            {v.complaintRecord.additional_remarks?.trim() && (
+                              <ProfileDetailField
+                                label="Additional remarks"
+                                value={v.complaintRecord.additional_remarks}
+                                fullWidth
+                              />
+                            )}
+                            <EvidenceAttachmentList
+                              files={v.complaint.evidenceFiles}
+                              onPreview={setPreviewEvidence}
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="vp-accordion-item">
+                    <button
+                      type="button"
+                      className="vp-accordion-trigger"
+                      aria-expanded={investigationOpen}
+                      onClick={() => setInvestigationOpen((prev) => !prev)}
+                    >
+                      <span className="vp-accordion-trigger__left">
+                        <ShieldAlert size={15} color="#12472d" aria-hidden="true" />
+                        <span>Investigation Findings &amp; Resolution</span>
+                      </span>
+                      <span className="vp-accordion-trigger__right">
+                        <span>{v.investigationRecord?.current_status || "Pending Investigation"}</span>
+                        <ChevronDown size={15} className="vp-accordion-chev" aria-hidden="true" />
+                      </span>
+                    </button>
+
+                    {investigationOpen && (
+                      <div className="vp-accordion-body">
+                        {v.investigationRecord ? (
+                          <div className="vp-panel-grid">
+                            {dossierRef && (
+                              <div className="vp-panel-section">
+                                <div className="vp-panel-label">Case reference</div>
+                                <div
+                                  style={{
+                                    marginTop: 4,
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    gap: 6,
+                                    flexWrap: "wrap",
+                                  }}
+                                >
+                                  <span
+                                    className={`rpt-case-pill rpt-case-pill--${dossierTheme.code.toLowerCase()}`}
+                                    title={dossierBreakdown.isMixed ? dossierBreakdown.items.map((i) => i.label).join(", ") : dossierTheme.label}
+                                  >
+                                    <span className="rpt-case-dot" />
+                                    {dossierRef} · {dossierTheme.shortLabel}
+                                  </span>
+                                  {dossierExtraTiers.map((code) => {
+                                    const extra = CASE_OFFENSE_THEMES[code];
+                                    return (
+                                      <span
+                                        key={code}
+                                        className={`rpt-case-pill rpt-case-pill--${code.toLowerCase()}`}
+                                        style={{ fontSize: 10, padding: "1px 6px", fontWeight: 700 }}
+                                      >
+                                        <span className="rpt-case-dot" />+{extra.shortLabel}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+                            <ProfileDetailField label="Investigation status" value={v.investigationRecord.current_status} />
+                            <ProfileDetailField label="Recommended action" value={v.investigationRecord.recommended_action} />
+                            <ProfileDetailField label="Date filed" value={v.investigationRecord.date_filed} />
+                            <ProfileDetailField label="Date resolved" value={v.investigationRecord.date_resolved} />
+                            <ProfileDetailField label="Action matrix" value={v.investigationRecord.action_matrix} />
+                            <ProfileDetailField label="Person involved" value={v.investigationRecord.personinvolved_name} />
+                            <ProfileDetailField label="Person involved role" value={v.investigationRecord.personinvolved_role} />
+                            <ProfileDetailField label="Person involved contact" value={v.investigationRecord.personinvolved_contact} />
+                            <ProfileDetailField
+                              label="Respondent summary"
+                              value={v.investigationRecord.summary_respondent}
+                              fullWidth
+                            />
+                            <ProfileDetailField
+                              label="Complainant summary"
+                              value={v.investigationRecord.summary_complainant}
+                              fullWidth
+                            />
+                            <ProfileDetailField
+                              label="Evidence and witness summary"
+                              value={v.investigationRecord.summary_evidence_witness}
+                              fullWidth
+                            />
+                            <ProfileDetailField
+                              label="Case note"
+                              value={v.investigationRecord.case_note}
+                              fullWidth
+                            />
+                            <EvidenceAttachmentList
+                              files={v.investigationRecord?.evidence_files || v.complaint.evidenceFiles}
+                              onPreview={setPreviewEvidence}
+                            />
+                          </div>
+                        ) : (
+                          <div className="vp-panel-grid">
+                            <div className="vp-panel-section full">
+                              <div className="vp-panel-label">Investigation status</div>
+                              <div className="vp-panel-value vp-muted-text">
+                                No formal investigation findings have been recorded yet for this case.
+                              </div>
+                            </div>
+                            <EvidenceAttachmentList
+                              files={v.complaint.evidenceFiles}
+                              onPreview={setPreviewEvidence}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </section>
+            );
+          })()}
+
+          {/* Card 5: Confidentiality Notice */}
           <footer className="vp-governance-card">
             <div className="vp-gov-copy">
               <span className="vp-gov-title">
@@ -3116,14 +3115,10 @@ export default function ViolationProfile() {
               </span>
               <p>
                 All student conduct records in SVMS are handled with strict confidentiality and are
-                accessible solely to authorized Marcelino Fule Memorial College personnel under RA
+                accessible solely to authorized institutional Guidance &amp; Discipline personnel under RA
                 10173 &amp; institutional policy. Unauthorized disclosure or alteration is strictly
                 prohibited.
               </p>
-            </div>
-            <div className="vp-gov-signoff">
-              <img src={marcellinoLogo} alt="MFMC Official Seal" />
-              <span>Approved by the Office of the President</span>
             </div>
           </footer>
         </div>

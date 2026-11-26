@@ -532,29 +532,6 @@ export default function HandbookManager({
       {/* Clean Header */}
       <header className="shb-header">
         <div className="shb-header-copy">
-          {/* Jakob's Law: Familiar Interactive Breadcrumb Navigation */}
-          <nav className="svms-ux-breadcrumb" aria-label="Student handbook breadcrumb">
-            <a
-              href={
-                !departmentLabel
-                  ? "/dash"
-                  : departmentLabel.toLowerCase().includes("elementary")
-                    ? "/elemdash"
-                    : departmentLabel.toLowerCase().includes("junior")
-                      ? "/jhdash"
-                      : departmentLabel.toLowerCase().includes("senior")
-                        ? "/shdash"
-                        : "/collegedash"
-              }
-              className="svms-ux-crumb"
-            >
-              {departmentLabel ? `${departmentLabel} Dashboard` : "Super Admin Dashboard"}
-            </a>
-            <span className="svms-ux-crumb-sep" aria-hidden="true">/</span>
-            <span className="svms-ux-crumb">School Records</span>
-            <span className="svms-ux-crumb-sep" aria-hidden="true">/</span>
-            <span className="svms-ux-crumb is-current">Student Handbook</span>
-          </nav>
           <div className="shb-title-wrap">
             <BookOpen size={20} className="shb-title-icon" />
             <h1>{departmentLabel ? `${departmentLabel} · Student Handbook` : "Student Handbook"}</h1>

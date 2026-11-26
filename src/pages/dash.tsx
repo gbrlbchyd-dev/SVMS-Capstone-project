@@ -519,9 +519,9 @@ body{ background: var(--bg); color:var(--text); font-family:'Inter',sans-serif; 
 .dept-charts{ display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-bottom:20px; }
 @media(max-width:768px){ .dept-charts{ grid-template-columns:1fr; } }
 
-.chart-box{ display:flex; flex-direction:column; height:260px; min-height:260px; min-width:0; background:#ffffff; border:1px solid #e2e8f0; border-radius:10px; padding:20px; box-shadow:0 1px 2px rgba(15, 23, 42, 0.04); transition: border-color 150ms ease; }
+.chart-box{ display:flex; flex-direction:column; height:auto; min-height:276px; min-width:0; background:#ffffff; border:1px solid #e2e8f0; border-radius:10px; padding:20px; box-shadow:0 1px 2px rgba(15, 23, 42, 0.04); transition: border-color 150ms ease; }
 .chart-box:hover{ border-color:#cbd5e1; }
-.chart-box > .chart-inner{ flex:1; min-height:180px; height:180px; min-width:0; width:100%; }
+.chart-box > .chart-inner{ flex:1 0 186px; min-height:186px; height:190px; min-width:0; width:100%; }
 .chart-box.pie-area{ grid-area:pie; } .chart-box.bar-area{ grid-area:bar; } .chart-box.line-area{ grid-area:line; height:220px; min-height:220px; }
 .chart-title{ display:flex; align-items:center; justify-content:flex-start; gap:8px; font-family:'Plus Jakarta Sans','Inter',sans-serif; font-size:14px; font-weight:600; letter-spacing:-0.01em; text-transform:none; color:#0f172a; margin-bottom:12px; text-align:left; }
 .chart-drilldown-hint{ margin-left:auto; font-size:11.5px; font-weight:500; color:#64748b; background:transparent; border:none; padding:0; white-space:nowrap; }
@@ -567,9 +567,9 @@ body{ background: var(--bg); color:var(--text); font-family:'Inter',sans-serif; 
   background:#ffffff; border:1px solid #e2e8f0; border-radius:8px;
 }
 .dash-legend-card__note{ font-size:12px; color:#64748b; font-weight:500; }
-.chart-box.tall{ height:305px; min-height:305px; }
-.chart-box.tall > .chart-inner{ flex:1; min-height:170px; height:auto; }
-.chart-custom-legend{ display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:8px 18px; padding-top:8px; flex-shrink:0; }
+.chart-box.tall{ height:auto; min-height:326px; }
+.chart-box.tall > .chart-inner{ flex:0 0 198px; min-height:198px; height:198px; }
+.chart-custom-legend{ display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:8px 18px; padding-top:10px; margin-top:6px; border-top:1px solid #f1f5f9; flex-shrink:0; }
 .chart-custom-legend__item{ display:inline-flex; align-items:center; gap:7px; font-size:12px; font-weight:600; color:#475569; line-height:1.25; background:none; border:none; padding:2px 6px; border-radius:6px; font-family:inherit; cursor:default; transition:background .15s, color .15s; }
 .chart-custom-legend__item--interactive{ cursor:pointer; }
 .chart-custom-legend__item--interactive:hover{ background:#f8fafc; color:#0f172a; }
@@ -1015,7 +1015,7 @@ function DepartmentView({
       </div>
 
       <div className="dept-charts">
-        <div className="chart-box">
+        <div className="chart-box tall">
           <div className="svms-chart-head">
             <div>
               <span className="svms-chart-title">{periodTitle}</span>
@@ -1023,7 +1023,7 @@ function DepartmentView({
             </div>
           </div>
           <div className="chart-inner">
-            <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 0, height: 180 }}>
+            <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 320, height: 198 }}>
               <LineChart accessibilityLayer={false} data={periodData} margin={{ top: 20, right: 16, left: -24, bottom: 0 }}>
                 <CartesianGrid stroke="#edf2f7" vertical={false} />
                 <XAxis dataKey="period" tick={{ fontSize: 11, fill: "#475569", fontWeight: 500 }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
@@ -1034,6 +1034,10 @@ function DepartmentView({
                   dataKey="violations"
                   stroke={lineColor}
                   strokeWidth={2.25}
+                  isAnimationActive
+                  animationDuration={540}
+                  animationEasing="ease-out"
+                  animationBegin={40}
                   dot={{ r: 4.5, fill: "#ffffff", stroke: lineColor, strokeWidth: 2, cursor: "pointer" }}
                   activeDot={{
                     r: 6.5,
@@ -1062,7 +1066,7 @@ function DepartmentView({
           </div>
         </div>
 
-        <div className="chart-box">
+        <div className="chart-box tall">
           <div className="svms-chart-head">
             <div>
               <span className="svms-chart-title">Severity Distribution</span>
@@ -1083,7 +1087,7 @@ function DepartmentView({
                 <span>Offense breakdown bars will populate once cases are logged.</span>
               </div>
             ) : (
-              <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 0, height: 180 }}>
+              <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 320, height: 198 }}>
                 <BarChart accessibilityLayer={false} data={barData || []} margin={{ top: 22, right: 12, left: -24, bottom: 0 }}>
                   <CartesianGrid stroke="#edf2f7" vertical={false} />
                   <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#475569", fontWeight: 600 }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
@@ -1093,7 +1097,10 @@ function DepartmentView({
                     dataKey="count"
                     barSize={44}
                     radius={[3, 3, 0, 0]}
-                    isAnimationActive={false}
+                    isAnimationActive
+                    animationDuration={500}
+                    animationEasing="ease-out"
+                    animationBegin={80}
                     onClick={(entry: any) => {
                       if (entry && entry.label) {
                         onDrillDown({
@@ -1119,6 +1126,50 @@ function DepartmentView({
               </ResponsiveContainer>
             )}
           </div>
+          <ChartLegend
+            ariaLabel={`${dept} severity distribution legend`}
+            items={[
+              {
+                key: "Minor",
+                label: `Light (${barData?.find((d) => d.label === "Minor")?.count ?? 0})`,
+                color: SEVERITY_BAR_COLOR_MAP.Minor,
+                onClick: () =>
+                  onDrillDown({
+                    scope: "severity",
+                    department: dept,
+                    value: "Minor",
+                    title: `${dept} - Minor Offenses`,
+                    subtitle: `Itemized log of minor infractions in ${dept}`,
+                  }),
+              },
+              {
+                key: "Major",
+                label: `Major (${barData?.find((d) => d.label === "Major")?.count ?? 0})`,
+                color: SEVERITY_BAR_COLOR_MAP.Major,
+                onClick: () =>
+                  onDrillDown({
+                    scope: "severity",
+                    department: dept,
+                    value: "Major",
+                    title: `${dept} - Major Offenses`,
+                    subtitle: `Itemized log of major infractions in ${dept}`,
+                  }),
+              },
+              {
+                key: "Grave",
+                label: `Grave (${barData?.find((d) => d.label === "Grave")?.count ?? 0})`,
+                color: SEVERITY_BAR_COLOR_MAP.Grave,
+                onClick: () =>
+                  onDrillDown({
+                    scope: "severity",
+                    department: dept,
+                    value: "Grave",
+                    title: `${dept} - Grave Offenses`,
+                    subtitle: `Itemized log of grave infractions in ${dept}`,
+                  }),
+              },
+            ]}
+          />
         </div>
       </div>
 
@@ -1136,7 +1187,7 @@ function DepartmentView({
               No violation offense types recorded for {dept}.
             </div>
           ) : (
-            <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 0, height: 220 }}>
+            <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 320, height: 198 }}>
               <BarChart
                 accessibilityLayer={false}
                 data={deptOffenseMetrics.topCategories}
@@ -1165,7 +1216,10 @@ function DepartmentView({
                   dataKey="count"
                   barSize={18}
                   radius={[0, 3, 3, 0]}
-                  isAnimationActive={false}
+                  isAnimationActive
+                  animationDuration={540}
+                  animationEasing="ease-out"
+                  animationBegin={100}
                   onClick={(entry: any) => {
                     if (entry?.type) {
                       const matching = deptViolationRows.filter(
@@ -1417,7 +1471,7 @@ function OverallView({
                   <strong>{offenseMetrics.total.toLocaleString()}</strong>
                   <span>Cases</span>
                 </div>
-                <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 0, height: 220 }}>
+                <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 320, height: 198 }}>
                   <PieChart accessibilityLayer={false}>
                     <Pie
                       data={offenseMetrics.tierSeries}
@@ -1431,7 +1485,10 @@ function OverallView({
                       cornerRadius={0}
                       stroke="#ffffff"
                       strokeWidth={2}
-                      isAnimationActive={false}
+                      isAnimationActive
+                      animationDuration={560}
+                      animationEasing="ease-out"
+                      animationBegin={60}
                       onClick={(entry: any) => {
                         if (entry?.code) {
                           openTierDrillDown(entry.code, entry.label);
@@ -1480,7 +1537,7 @@ function OverallView({
                 No specific offense categories recorded.
               </div>
             ) : (
-              <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 0, height: 220 }}>
+              <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 320, height: 198 }}>
                 <BarChart
                   accessibilityLayer={false}
                   data={offenseMetrics.topCategories}
@@ -1509,7 +1566,10 @@ function OverallView({
                     dataKey="count"
                     barSize={18}
                     radius={[0, 3, 3, 0]}
-                    isAnimationActive={false}
+                    isAnimationActive
+                    animationDuration={540}
+                    animationEasing="ease-out"
+                    animationBegin={100}
                     onClick={(entry: any) => {
                       if (entry?.type) {
                         const matching = allViolationRows.filter(
@@ -1599,9 +1659,9 @@ function OverallView({
                     <XAxis dataKey="dept" tick={{ fontSize: 11, fill: "#475569", fontWeight: 600 }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
                     <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
                     <Tooltip cursor={{ fill: "rgba(15,23,42,0.04)" }} contentStyle={CHART_TOOLTIP_STYLE} />
-                    <Bar dataKey="LO" name="Light (LO)" stackId="offense" fill={CASE_OFFENSE_THEMES.LO.ui.dot} barSize={40} isAnimationActive={false} />
-                    <Bar dataKey="MO" name="Major (MO)" stackId="offense" fill={CASE_OFFENSE_THEMES.MO.ui.dot} barSize={40} isAnimationActive={false} />
-                    <Bar dataKey="GO" name="Grave (GO)" stackId="offense" fill={CASE_OFFENSE_THEMES.GO.ui.dot} radius={[3, 3, 0, 0]} barSize={40} isAnimationActive={false} />
+                    <Bar dataKey="LO" name="Light (LO)" stackId="offense" fill={CASE_OFFENSE_THEMES.LO.ui.dot} barSize={40} isAnimationActive animationDuration={480} animationEasing="ease-out" animationBegin={60} />
+                    <Bar dataKey="MO" name="Major (MO)" stackId="offense" fill={CASE_OFFENSE_THEMES.MO.ui.dot} barSize={40} isAnimationActive animationDuration={480} animationEasing="ease-out" animationBegin={110} />
+                    <Bar dataKey="GO" name="Grave (GO)" stackId="offense" fill={CASE_OFFENSE_THEMES.GO.ui.dot} radius={[3, 3, 0, 0]} barSize={40} isAnimationActive animationDuration={480} animationEasing="ease-out" animationBegin={160} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -1640,7 +1700,10 @@ function OverallView({
                         dataKey="count"
                         barSize={40}
                         radius={[3, 3, 0, 0]}
-                        isAnimationActive={false}
+                        isAnimationActive
+                        animationDuration={520}
+                        animationEasing="ease-out"
+                        animationBegin={90}
                         onClick={(entry: any) => {
                           if (entry && entry.dept) {
                             const catMap: Record<string, string> = {
@@ -1696,7 +1759,7 @@ function OverallView({
                       <strong>{(genderData[0].value + genderData[1].value).toLocaleString()}</strong>
                       <span>Students</span>
                     </div>
-                    <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 0, height: 190 }}>
+                    <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 320, height: 198 }}>
                       <PieChart accessibilityLayer={false}>
                         <Pie
                           data={genderData}
@@ -1710,7 +1773,10 @@ function OverallView({
                           cornerRadius={0}
                           stroke="#ffffff"
                           strokeWidth={2}
-                          isAnimationActive={false}
+                          isAnimationActive
+                          animationDuration={560}
+                          animationEasing="ease-out"
+                          animationBegin={80}
                           onClick={(entry: any) => {
                             if (entry && entry.name) {
                               openGenderDrillDown(entry.name);
@@ -1751,7 +1817,7 @@ function OverallView({
                 <TrendBadge totals={lineData.map(d => d.total)} />
               </div>
               <div className="chart-inner">
-                <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 0, height: 200 }}>
+                <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 480, height: 198 }}>
                   <LineChart accessibilityLayer={false} data={lineData} margin={{ top: 20, right: 20, left: -24, bottom: 0 }}>
                     <CartesianGrid stroke="#edf2f7" vertical={false} />
                     <XAxis dataKey="year" tick={{ fontSize: 11, fill: "#475569", fontWeight: 600 }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
@@ -1762,6 +1828,10 @@ function OverallView({
                       dataKey="total"
                       stroke="#12472d"
                       strokeWidth={2.25}
+                      isAnimationActive
+                      animationDuration={580}
+                      animationEasing="ease-out"
+                      animationBegin={100}
                       dot={{ r: 4.5, fill: "#ffffff", stroke: "#12472d", strokeWidth: 2, cursor: "pointer" }}
                       activeDot={{
                         r: 7,
@@ -2365,20 +2435,6 @@ export default function Dashboard() {
             <main className="dash-main">
               <header className="dash-hero-header">
                 <div className="dash-hero-left">
-                  {/* Jakob's Law: Familiar Interactive Breadcrumb Navigation */}
-                  <nav className="svms-ux-breadcrumb" aria-label="Dashboard breadcrumb">
-                    <button
-                      type="button"
-                      className={`svms-ux-crumb ${!isFiltered ? "is-current" : ""}`}
-                      onClick={() => setSelectedDept("All Departments")}
-                    >
-                      Super Admin Dashboard
-                    </button>
-                    <span className="svms-ux-crumb-sep" aria-hidden="true">/</span>
-                    <span className="svms-ux-crumb is-current">
-                      {isFiltered ? `${selectedDept} View` : "All Departments Overview"}
-                    </span>
-                  </nav>
                   <h2 className="dash-heading">{headingLabel}</h2>
                   <p className="dash-hero-sub">
                     {isFiltered

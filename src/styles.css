@@ -850,7 +850,7 @@ main.main-content>.hb-wrap,
   animation: svms-page-enter 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-/* Instantaneous workspace presentation (Doherty Threshold) */
+/* Choreographed institutional entrance for dashboard metrics & graphs (Doherty Threshold) */
 @keyframes svmsDashReveal {
   from {
     opacity: 0.96;
@@ -858,6 +858,18 @@ main.main-content>.hb-wrap,
 
   to {
     opacity: 1;
+  }
+}
+
+@keyframes svmsChartReveal {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.992);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
   }
 }
 
@@ -873,21 +885,53 @@ main.main-content>.hb-wrap,
 .hb-reader-layout,
 .hb-editor-layout,
 .hb-files-layout,
-.stat-grid>*,
-.dept-shell-kpi-grid>*,
 .grade-grid>*,
 .offense-tier-strip>*,
+.dept-ledger-card,
+.analytics-heading,
+.dept-section-head,
+.dash-legend-card {
+  animation: none !important;
+}
+
+.stat-grid > *,
+.dept-shell-kpi-grid > * {
+  animation: svmsChartReveal 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.stat-grid > *:nth-child(2),
+.dept-shell-kpi-grid > *:nth-child(2) {
+  animation-delay: 35ms;
+}
+
+.stat-grid > *:nth-child(3),
+.dept-shell-kpi-grid > *:nth-child(3) {
+  animation-delay: 70ms;
+}
+
+.stat-grid > *:nth-child(4),
+.dept-shell-kpi-grid > *:nth-child(4) {
+  animation-delay: 105ms;
+}
+
+.stat-grid > *:nth-child(5) {
+  animation-delay: 140ms;
+}
+
 .charts-container .chart-box,
 .dept-charts-row .dept-chart-card,
 .dept-charts .chart-box,
 .offense-analytics-grid .chart-box,
-.analytics-bottom-grid>*,
-.dept-ledger-card,
-.analytics-heading,
-.dept-section-head,
-.freq-panel,
-.dash-legend-card {
-  animation: none !important;
+.analytics-bottom-grid > *,
+.freq-panel {
+  animation: svmsChartReveal 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.dept-charts-row .dept-chart-card:nth-child(2),
+.dept-charts .chart-box:nth-child(2),
+.offense-analytics-grid .chart-box:nth-child(2),
+.analytics-bottom-grid > *:nth-child(2) {
+  animation-delay: 70ms;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2251,7 +2295,7 @@ body:has(.jh-sidebar) .main-content-inner::-webkit-scrollbar {
 
 .chart-box {
   position: relative;
-  overflow: hidden;
+  overflow: visible;
   background: var(--svms-surface) !important;
   border: 1px solid var(--svms-border) !important;
   box-shadow: 0 8px 22px rgba(15, 23, 42, 0.05) !important;
@@ -11134,19 +11178,29 @@ body:has(.admin-sidebar) .admin-report-card .affected-toggle {
   }
 
   .chart-box {
-    height: 235px !important;
-    min-height: 235px !important;
-    padding: 16px !important;
+    height: auto !important;
+    min-height: 270px !important;
+    padding: 16px 18px !important;
+  }
+
+  .chart-box.tall {
+    height: auto !important;
+    min-height: 318px !important;
   }
 
   .chart-box>.chart-inner {
-    height: 160px !important;
-    min-height: 160px !important;
+    height: 185px !important;
+    min-height: 180px !important;
+  }
+
+  .chart-box.tall>.chart-inner {
+    height: 192px !important;
+    min-height: 186px !important;
   }
 
   .chart-box.line-area {
-    height: 205px !important;
-    min-height: 205px !important;
+    height: auto !important;
+    min-height: 215px !important;
   }
 
   body:has(.hb-wrap) .hb-scene {
@@ -11162,19 +11216,29 @@ body:has(.admin-sidebar) .admin-report-card .affected-toggle {
 /* Compact HD laptop ergonomics: 1280x720 */
 @media (max-height: 760px) {
   .chart-box {
-    height: 215px !important;
-    min-height: 215px !important;
+    height: auto !important;
+    min-height: 256px !important;
     padding: 14px 16px !important;
   }
 
+  .chart-box.tall {
+    height: auto !important;
+    min-height: 306px !important;
+  }
+
   .chart-box>.chart-inner {
-    height: 142px !important;
-    min-height: 142px !important;
+    height: 175px !important;
+    min-height: 170px !important;
+  }
+
+  .chart-box.tall>.chart-inner {
+    height: 184px !important;
+    min-height: 178px !important;
   }
 
   .chart-box.line-area {
-    height: 190px !important;
-    min-height: 190px !important;
+    height: auto !important;
+    min-height: 200px !important;
   }
 
   .analytics-heading {
@@ -17069,8 +17133,8 @@ body:has(.admin-sidebar) .rpt-main {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 8px 10px;
+  gap: 10px;
+  padding: 9px 12px;
   border-radius: 9px;
   border: 1px solid #e2e8f0;
   background: #f8fafc;
@@ -17517,7 +17581,7 @@ button.rpt-check-item.is-done:hover {
 .rpt-check-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 8px;
+  gap: 10px;
 }
 
 .rpt-check-card {
@@ -17588,11 +17652,22 @@ button.rpt-check-item.is-done:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 14px 18px;
+  gap: 14px;
+  padding: 16px 20px;
   border-top: 1px solid #e2ece6;
   background: #fafcfb;
   flex-wrap: wrap;
+}
+
+.rpt-wizard-footer-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.rpt-wizard-footer-group--primary {
+  margin-left: auto;
 }
 
 .rpt-empty-state {

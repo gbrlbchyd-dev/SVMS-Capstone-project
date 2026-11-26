@@ -201,12 +201,12 @@ export async function fetchSignatoryContext(department?: string): Promise<Signat
     },
     secondarySignatory: isSubAdminSession
       ? {
-          signatoryName: fallbackActorName,
-          designation: "Registered Guidance Counselor (RGC)",
-          department: deptParam || sessionStorage.getItem("department") || null,
-          accountType: "sub_admin",
-          signatureDataUrl: null,
-        }
+        signatoryName: fallbackActorName,
+        designation: "Registered Guidance Counselor (RGC)",
+        department: deptParam || sessionStorage.getItem("department") || null,
+        accountType: "sub_admin",
+        signatureDataUrl: null,
+      }
       : null,
   };
 }
@@ -711,7 +711,7 @@ export async function createOfficialPdfDocument(
           resolvedSecondary &&
           (resolvedSecondary.accountType === "sub_admin" ||
             resolvedSecondary.signatoryName.trim().toLowerCase() !==
-              superAdminSignatory.signatoryName.trim().toLowerCase())
+            superAdminSignatory.signatoryName.trim().toLowerCase())
         ) {
           addSignatoryBlock(
             pdf,

@@ -602,52 +602,25 @@ export default function InvestigationsWorkspace({ role }: InvestigationsWorkspac
                 </div>
 
                 <div>
-                  {isSuperAdmin && caseRows.length > 0 && (
-                    <div className="rpt-dept-strip" aria-label="Department backlog overview">
-                      {triageTelemetry.byDept.map((d) => (
-                        <button
-                          key={d.dept}
-                          type="button"
-                          className={`rpt-dept-chip ${departmentFilter === d.dept ? "is-active" : ""}`}
-                          onClick={() =>
-                            setDepartmentFilter((cur) => (cur === d.dept ? "all" : d.dept))
-                          }
-                        >
-                          <span>{d.dept}</span>
-                          <span className="rpt-dept-chip-counts">
-                            <span>{d.total}</span>
-                            {d.stalled > 0 && (
-                              <span
-                                className="rpt-age-pill is-stalled"
-                                style={{ marginTop: 0 }}
-                                title={`${d.stalled} stalled >= 7 days`}
-                              >
-                                {d.stalled} &gt;7d
-                              </span>
-                            )}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  <div className="rpt-toolbar">
-                    <div className="rpt-seg-tabs" role="tablist" aria-label="Filter by recurrence risk">
-                      <span className="rpt-seg-thumb" style={thumbStyle} aria-hidden="true" />
-                      {SEVERITY_TABS.map((tab, idx) => (
-                        <button
-                          key={tab.key}
-                          ref={setItemRef(idx)}
-                          type="button"
-                          role="tab"
-                          aria-selected={activeSeverity === tab.key}
-                          className={`rpt-seg-btn ${activeSeverity === tab.key ? "is-active" : ""}`}
-                          onClick={() => handleSeveritySwitch(tab.key, idx)}
-                        >
-                          <span>{tab.label}</span>
-                          <span className="rpt-seg-count">{severityCounts[tab.key]}</span>
-                        </button>
-                      ))}
+                  <div className="rpt-toolbar rpt-toolbar--sv">
+                    <div className="rpt-toolbar-row">
+                      <div className="rpt-seg-tabs" role="tablist" aria-label="Filter by recurrence risk">
+                        <span className="rpt-seg-thumb" style={thumbStyle} aria-hidden="true" />
+                        {SEVERITY_TABS.map((tab, idx) => (
+                          <button
+                            key={tab.key}
+                            ref={setItemRef(idx)}
+                            type="button"
+                            role="tab"
+                            aria-selected={activeSeverity === tab.key}
+                            className={`rpt-seg-btn ${activeSeverity === tab.key ? "is-active" : ""}`}
+                            onClick={() => handleSeveritySwitch(tab.key, idx)}
+                          >
+                            <span>{tab.label}</span>
+                            <span className="rpt-seg-count">{severityCounts[tab.key]}</span>
+                          </button>
+                        ))}
+                      </div>
                     </div>
 
                     <div className="rpt-toolbar-controls">
@@ -663,6 +636,22 @@ export default function InvestigationsWorkspace({ role }: InvestigationsWorkspac
                           onChange={(e) => setSearch(e.target.value)}
                         />
                       </div>
+
+                      {isSuperAdmin && caseRows.length > 0 && (
+                        <UnifiedSelect
+                          className="rpt-filter-select"
+                          aria-label="Filter by department backlog"
+                          value={departmentFilter}
+                          onChange={(e) => setDepartmentFilter(e.target.value)}
+                        >
+                          <option value="all">All Departments ({caseRows.length})</option>
+                          {triageTelemetry.byDept.map((d) => (
+                            <option key={d.dept} value={d.dept}>
+                              {d.dept} ({d.total}{d.stalled > 0 ? ` · ${d.stalled} >7d` : ""})
+                            </option>
+                          ))}
+                        </UnifiedSelect>
+                      )}
 
                       {!isSuperAdmin && yearLevelOptions.length > 0 && (
                         <UnifiedSelect
