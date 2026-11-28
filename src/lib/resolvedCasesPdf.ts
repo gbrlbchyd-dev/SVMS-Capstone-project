@@ -57,6 +57,7 @@ export async function exportResolvedCaseSoftCopyPdf(
   dossier: ResolvedCaseDossier,
   _exportedBy = "Super Admin",
 ): Promise<void> {
+  void _exportedBy;
   const offenseTheme = classifyCaseOffense(
     dossier.category,
     dossier.complaintDetails,

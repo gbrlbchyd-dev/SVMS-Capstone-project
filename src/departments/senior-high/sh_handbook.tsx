@@ -8,7 +8,7 @@ export default function ShHandbook() {
 
   return (
     <div className="app-container">
-      <AppHeader moduleName="Senior High School - Student Handbook" accent="#bef264" />
+      <AppHeader moduleName="Senior High School - Student Handbook" accent="#12472d" />
       <div className="lower-layout">
         <ShSideMenu
           hovered={hovered}

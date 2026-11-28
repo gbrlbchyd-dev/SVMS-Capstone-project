@@ -3,7 +3,6 @@ import {
   Check,
   Clock,
   Copy,
-  Database,
   Download,
   Edit3,
   Lock,
@@ -201,6 +200,7 @@ export default function AdminProfileSettings({
   });
 
   const [loadingProfile, setLoadingProfile] = useState(true);
+  const [profileLoadError, setProfileLoadError] = useState<string | null>(null);
   const [toastNotice, setToastNotice] = useState<{
     kind: PopupKind;
     title?: string;
@@ -248,6 +248,8 @@ export default function AdminProfileSettings({
   const [showSignatureModal, setShowSignatureModal] = useState(false);
   const [signatureTab, setSignatureTab] = useState<"draw" | "upload">("draw");
   const [uploadPreview, setUploadPreview] = useState<string | null>(null);
+  const [hasInkStroke, setHasInkStroke] = useState(false);
+  const [savingSignature, setSavingSignature] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [isDrawing, setIsDrawing] = useState(false);
 
@@ -355,8 +357,8 @@ export default function AdminProfileSettings({
               : "super-admin";
   const resolvedDepartment = forcedDepartment || profile.department || "";
   const headerModuleName =
-    moduleName ?? `${isSuperAdmin ? "Super Admin" : "Counselor"} - Profile`;
-  const headerAccent = accent ?? (sidebarVariant === "super-admin" ? "#22c55e" : "#166534");
+    moduleName ?? `${isSuperAdmin ? "Super Admin" : "Sub Admin"} - Profile`;
+  const headerAccent = accent ?? "#12472d";
   const settingsSwitch = useSettingsSubmoduleSwitch(sidebarVariant, "profile");
   const profileInitials =
     (profile.name || profile.username || "AD")
@@ -370,6 +372,7 @@ export default function AdminProfileSettings({
 
   const loadProfileData = useCallback(async () => {
     setLoadingProfile(true);
+    setProfileLoadError(null);
     try {
       const res = await fetch("/api/profile");
       if (res.ok) {
@@ -486,9 +489,12 @@ export default function AdminProfileSettings({
             })
             .catch(console.error);
         }
+      } else {
+        setProfileLoadError("Could not load profile details and security configuration.");
       }
     } catch (e) {
       console.error("Failed to load profile:", e);
+      setProfileLoadError("Could not connect to the profile service. Please retry.");
     } finally {
       setLoadingProfile(false);
     }
@@ -503,7 +509,10 @@ export default function AdminProfileSettings({
   }, []);
 
   useEffect(() => {
-    loadProfileData();
+    const t = window.setTimeout(() => {
+      void loadProfileData();
+    }, 0);
+    return () => window.clearTimeout(t);
   }, [loadProfileData]);
 
   const closeCredentialsModal = useCallback(
@@ -518,7 +527,7 @@ export default function AdminProfileSettings({
         setIsClosingCredentials(false);
         setCredentialsError(null);
         closeCredentialsTimerRef.current = null;
-      }, 200);
+      }, 180);
     },
     [isClosingCredentials, isEditingCredentials, savingCredentials],
   );
@@ -558,6 +567,7 @@ export default function AdminProfileSettings({
 
   const clearCanvas = () => {
     const canvas = canvasRef.current;
+    setHasInkStroke(false);
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
@@ -582,6 +592,7 @@ export default function AdminProfileSettings({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     setIsDrawing(true);
+    setHasInkStroke(true);
     const { x, y } = getCanvasPos(e);
     ctx.beginPath();
     ctx.moveTo(x, y);
@@ -611,6 +622,10 @@ export default function AdminProfileSettings({
   const handleAdoptSignature = async () => {
     let finalSignatureUrl: string | null = null;
     if (signatureTab === "draw") {
+      if (!hasInkStroke) {
+        showErrorToast("Please draw your signature before adopting.");
+        return;
+      }
       const canvas = canvasRef.current;
       if (!canvas) return;
       finalSignatureUrl = trimCanvasTransparentPixels(canvas);
@@ -618,8 +633,9 @@ export default function AdminProfileSettings({
       finalSignatureUrl = uploadPreview;
     }
 
-    if (!finalSignatureUrl) return;
+    if (!finalSignatureUrl || savingSignature) return;
 
+    setSavingSignature(true);
     try {
       const res = await fetch("/api/profile/signature", {
         method: "POST",
@@ -630,6 +646,7 @@ export default function AdminProfileSettings({
         setProfile((prev) => ({ ...prev, signatureData: finalSignatureUrl }));
         setShowSignatureModal(false);
         setUploadPreview(null);
+        setHasInkStroke(false);
         showSuccessToast("Official digital signature successfully adopted!");
       } else {
         const errData = (await res.json().catch(() => ({}))) as { error?: string };
@@ -638,6 +655,8 @@ export default function AdminProfileSettings({
     } catch (e) {
       console.error("Signature save error:", e);
       showErrorToast("Could not save digital signature.");
+    } finally {
+      setSavingSignature(false);
     }
   };
 
@@ -891,7 +910,7 @@ export default function AdminProfileSettings({
         }
         setRecoveryStep("display");
       }
-    } catch (err) {
+    } catch {
       setRecoveryError("Could not connect to authentication vault.");
     } finally {
       setRecoveryBusy(false);
@@ -1153,6 +1172,27 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
     setToastNotice({ kind: "error", title, message: msg });
   };
 
+  const isInitialLoading = loadingProfile && !profile.username;
+  const recoveryBadgeTone =
+    profile.remainingRecoveryKeys >= 3
+      ? "green"
+      : profile.remainingRecoveryKeys >= 1
+        ? "amber"
+        : "red";
+  const scheduleHoursTrimmed = credentialDraft.officeHours.trim();
+  const scheduleVenueTrimmed = credentialDraft.officeVenue.trim();
+  const scheduleDirty =
+    scheduleHoursTrimmed !== (profile.officeHours || "").trim() ||
+    scheduleVenueTrimmed !== (profile.officeVenue || "").trim();
+  const canSaveSchedule =
+    !savingCredentials && Boolean(scheduleHoursTrimmed) && Boolean(scheduleVenueTrimmed) && scheduleDirty;
+  const canAdoptSignature =
+    !savingSignature && (signatureTab === "draw" ? hasInkStroke : Boolean(uploadPreview));
+  const canCheckBackup =
+    !backupBusy && Boolean(restoreFileBase64) && Boolean(backupPassword.trim());
+  const canRestoreBackup =
+    canCheckBackup && backupTotp.trim().length === 6;
+
   return (
     <div className="ps-app ps-shell-root">
       <AppHeader moduleName={headerModuleName} accent={headerAccent} />
@@ -1167,36 +1207,21 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
               <div className="ps-header-left">
                 <SettingsBreadcrumb variant={sidebarVariant} currentLabel="Profile & Account Security" />
                 <div className="ps-header-title-row">
-                  <h1 className="ps-header-title">Profile & Account Security</h1>
-                  <span className="ps-header-chip">
-                    {isSuperAdmin
-                      ? "Super Admin"
-                      : `${resolvedDepartment || "Department"} Counselor`}
-                  </span>
+                  <h1 className="ps-header-title">Profile &amp; Account Security</h1>
                 </div>
                 <p className="ps-header-sub">
-                  Manage verified administrative credentials, official signatory seal, system security
-                  controls, and active sessions.
+                  <span className="ps-header-scope">
+                    {isSuperAdmin
+                      ? "Super Admin · Institutional Oversight"
+                      : `${resolvedDepartment || "Department"} · Sub Admin`}
+                  </span>
+                  <span>
+                    — Manage verified credentials, signatory seal, security controls, and active sessions.
+                  </span>
                 </p>
               </div>
 
               <div className="ps-header-actions svms-common-region" role="group" aria-label="Profile settings actions">
-                {isSuperAdmin && (
-                  <button
-                    type="button"
-                    className="ps-btn ps-btn-outline"
-                    onClick={() => setShowStudentImportModal(true)}
-                    style={{
-                      background: "#eff6ff",
-                      borderColor: "#bfdbfe",
-                      color: "#1d4ed8",
-                    }}
-                    title="Upload student masterlist database in any format (.xlsx, .xls, .ods, .csv, .tsv, .json, .sql, .sqlite, .db, .xml, .html, .txt, or clipboard paste)"
-                  >
-                    <Database size={16} strokeWidth={1.75} />
-                    <span>Upload Student Masterlist</span>
-                  </button>
-                )}
                 <button
                   type="button"
                   className="ps-btn ps-btn-outline"
@@ -1204,7 +1229,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                   onClick={() => void loadProfileData()}
                 >
                   <RefreshCw size={16} strokeWidth={1.75} />
-                  <span>Refresh</span>
+                  <span>{loadingProfile ? "Refreshing..." : "Refresh"}</span>
                 </button>
                 <button
                   type="button"
@@ -1216,6 +1241,25 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                 </button>
               </div>
             </header>
+
+            {profileLoadError && (
+              <PopupAlertBanner
+                kind="error"
+                compact
+                message={
+                  <span className="ps-error-row">
+                    <span>{profileLoadError}</span>
+                    <button
+                      type="button"
+                      className="svms-popup-btn svms-popup-btn--secondary svms-popup-btn--sm"
+                      onClick={() => void loadProfileData()}
+                    >
+                      Retry
+                    </button>
+                  </span>
+                }
+              />
+            )}
 
             {/* Asymmetric 70% / 30% Desktop Split */}
             <div className={`ps-split-grid rpt-switch-stage ${settingsSwitch.switchDirClass}`}>
@@ -1232,8 +1276,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                         signatory seal
                       </p>
                     </div>
-                    <span className={`ps-badge ${isSuperAdmin ? "green" : "blue"}`}>
-                      <span className="ps-status-dot" aria-hidden="true" />
+                    <span className="ps-badge slate">
                       {profile.role || "Administrator"}
                     </span>
                   </div>
@@ -1241,70 +1284,112 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                   <div className="ps-panel-body">
                     <div className="ps-identity-strip">
                       <div className="ps-initials-mark" aria-hidden="true">
-                        {profileInitials}
+                        {isInitialLoading ? "··" : profileInitials}
                       </div>
                       <div className="ps-identity-summary">
-                        <div className="ps-name-row">
-                          <span className="ps-full-name">
-                            {profile.name || profile.username || "—"}
-                          </span>
-                          <span className="ps-badge slate ps-mono">
-                            ID: {profile.employeeId || "—"}
-                          </span>
-                        </div>
-                        <div className="ps-designation-line">
-                          {profile.designation || profile.position || "Guidance & Disciplinary Officer"}
-                        </div>
+                        {isInitialLoading ? (
+                          <>
+                            <span className="ps-skeleton-bar ps-skeleton-bar--title" />
+                            <span className="ps-skeleton-bar ps-skeleton-bar--sub" />
+                          </>
+                        ) : (
+                          <>
+                            <div className="ps-name-row">
+                              <span className="ps-full-name">
+                                {profile.name || profile.username || "—"}
+                              </span>
+                              {isSuperAdmin && profile.employeeId && (
+                                <span className="ps-badge slate ps-mono">
+                                  ID: {profile.employeeId}
+                                </span>
+                              )}
+                            </div>
+                            <div className="ps-designation-line">
+                              {profile.designation || profile.position || "Guidance & Disciplinary Officer"}
+                            </div>
+                          </>
+                        )}
                       </div>
                     </div>
 
                     <div className="ps-meta-grid">
-                      <div className="ps-meta-cell">
-                        <span className="ps-meta-label">Username</span>
-                        <span className="ps-meta-val ps-mono">@{profile.username || "—"}</span>
-                      </div>
-
-                      <div className="ps-meta-cell">
-                        <span className="ps-meta-label">Department</span>
-                        <span className="ps-meta-val">
-                          {resolvedDepartment || "Institutional Oversight"}
-                        </span>
-                      </div>
-
-                      <div className="ps-meta-cell">
-                        <span className="ps-meta-label">Contact Number</span>
-                        <span className="ps-meta-val ps-mono">{profile.phone || "—"}</span>
-                      </div>
-
-                      <div className="ps-meta-cell full">
-                        <span className="ps-meta-label">Email Address</span>
-                        <span className="ps-meta-val ps-mono">{profile.email || "—"}</span>
-                      </div>
-
-                      <div className="ps-meta-cell">
-                        <span className="ps-meta-label">Office Venue</span>
-                        <span className="ps-meta-val">{profile.officeVenue || "Guidance Office"}</span>
-                      </div>
-
-                      <div className="ps-meta-cell">
-                        <span className="ps-meta-label">Office Hours</span>
-                        <span className="ps-meta-val">{profile.officeHours || "Mon-Fri 1-4 PM"}</span>
-                      </div>
-
-                      {!isSuperAdmin && (
+                      {isInitialLoading ? (
                         <>
                           <div className="ps-meta-cell">
-                            <span className="ps-meta-label">PRC License No.</span>
-                            <span className="ps-meta-val ps-mono">
-                              {profile.prcLicenseNo || "—"}
-                            </span>
+                            <span className="ps-meta-label">Username</span>
+                            <span className="ps-skeleton-bar ps-skeleton-bar--val" />
                           </div>
                           <div className="ps-meta-cell">
-                            <span className="ps-meta-label">License Validity</span>
-                            <span className="ps-meta-val ps-mono">
-                              {profile.prcValidityDate || "—"}
+                            <span className="ps-meta-label">Department</span>
+                            <span className="ps-skeleton-bar ps-skeleton-bar--val" />
+                          </div>
+                          <div className="ps-meta-cell">
+                            <span className="ps-meta-label">Contact Number</span>
+                            <span className="ps-skeleton-bar ps-skeleton-bar--val" />
+                          </div>
+                          <div className="ps-meta-cell full">
+                            <span className="ps-meta-label">Email Address</span>
+                            <span className="ps-skeleton-bar ps-skeleton-bar--val" />
+                          </div>
+                          <div className="ps-meta-cell">
+                            <span className="ps-meta-label">Office Venue</span>
+                            <span className="ps-skeleton-bar ps-skeleton-bar--val" />
+                          </div>
+                          <div className="ps-meta-cell">
+                            <span className="ps-meta-label">Office Hours</span>
+                            <span className="ps-skeleton-bar ps-skeleton-bar--val" />
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="ps-meta-cell">
+                            <span className="ps-meta-label">Username</span>
+                            <span className="ps-meta-val ps-mono">@{profile.username || "—"}</span>
+                          </div>
+
+                          <div className="ps-meta-cell">
+                            <span className="ps-meta-label">Department</span>
+                            <span className="ps-meta-val">
+                              {resolvedDepartment || "Institutional Oversight"}
                             </span>
                           </div>
+
+                          <div className="ps-meta-cell">
+                            <span className="ps-meta-label">Contact Number</span>
+                            <span className="ps-meta-val ps-mono">{profile.phone || "—"}</span>
+                          </div>
+
+                          <div className="ps-meta-cell full">
+                            <span className="ps-meta-label">Email Address</span>
+                            <span className="ps-meta-val ps-mono">{profile.email || "—"}</span>
+                          </div>
+
+                          <div className="ps-meta-cell">
+                            <span className="ps-meta-label">Office Venue</span>
+                            <span className="ps-meta-val">{profile.officeVenue || "Guidance Office"}</span>
+                          </div>
+
+                          <div className="ps-meta-cell">
+                            <span className="ps-meta-label">Office Hours</span>
+                            <span className="ps-meta-val ps-mono-nums">{profile.officeHours || "Mon-Fri 1-4 PM"}</span>
+                          </div>
+
+                          {!isSuperAdmin && (
+                            <>
+                              <div className="ps-meta-cell">
+                                <span className="ps-meta-label">PRC License No.</span>
+                                <span className="ps-meta-val ps-mono">
+                                  {profile.prcLicenseNo || "—"}
+                                </span>
+                              </div>
+                              <div className="ps-meta-cell">
+                                <span className="ps-meta-label">License Validity</span>
+                                <span className="ps-meta-val ps-mono">
+                                  {profile.prcValidityDate || "—"}
+                                </span>
+                              </div>
+                            </>
+                          )}
                         </>
                       )}
                     </div>
@@ -1331,12 +1416,12 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                             className="ps-sig-img"
                           />
                         ) : (
-                          <div style={{ textAlign: "center", color: "#64748b", fontSize: 12.5 }}>
-                            <p style={{ margin: "0 0 2px", fontWeight: 600 }}>
+                          <div className="ps-sig-empty">
+                            <p className="ps-sig-empty-title">
                               No digital signature adopted yet.
                             </p>
-                            <span style={{ fontSize: 11.5, color: "#94a3b8" }}>
-                              Required for Parent Summons, Behavioral Contracts & Clearance Letters
+                            <span className="ps-sig-empty-sub">
+                              Required for Parent Summons, Behavioral Contracts &amp; Clearance Letters
                             </span>
                           </div>
                         )}
@@ -1347,6 +1432,8 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                           type="button"
                           className="ps-btn ps-btn-primary ps-btn-sm"
                           onClick={() => {
+                            setHasInkStroke(false);
+                            setUploadPreview(null);
                             setShowSignatureModal(true);
                             setTimeout(clearCanvas, 100);
                           }}
@@ -1377,17 +1464,16 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                   <div className="ps-panel-header">
                     <div className="ps-panel-title-wrap">
                       <h2 id="ps-security-heading" className="ps-panel-title">
-                        System Security & Recovery
+                        System Security &amp; Recovery
                       </h2>
                       <p className="ps-panel-sub">
-                        Password protection, authenticator device migration, recovery vault, and
-                        database backup
+                        Authentication protection, recovery vault policies, and database maintenance
                       </p>
                     </div>
-                    <span className="ps-badge green ps-mono">scrypt 64MB</span>
                   </div>
 
                   <div className="ps-panel-body">
+                    <p className="ps-group-heading">Authentication &amp; Access</p>
                     <div className="ps-setting-row">
                       <div className="ps-setting-copy">
                         <div className="ps-setting-title-line">
@@ -1413,9 +1499,9 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                       <div className="ps-setting-copy">
                         <div className="ps-setting-title-line">
                           <span className="ps-setting-title">Authenticator (2FA)</span>
-                          <span className="ps-badge green">
+                          <span className={`ps-badge ${profile.twoFactorEnabled ? "green" : "amber"}`}>
                             <span className="ps-status-dot" aria-hidden="true" />
-                            2FA Active
+                            {profile.twoFactorEnabled ? "2FA Active" : "Setup Pending"}
                           </span>
                         </div>
                         <p className="ps-setting-desc">
@@ -1442,20 +1528,21 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
 
                     <hr className="ps-divider" />
 
+                    <p className="ps-group-heading">Data &amp; Recovery Vault</p>
                     <div className="ps-setting-row">
                       <div className="ps-setting-copy">
                         <div className="ps-setting-title-line">
                           <span className="ps-setting-title">Emergency Recovery Key Vault</span>
-                          <span className="ps-badge amber ps-mono">
+                          <span className={`ps-badge ${recoveryBadgeTone} ps-mono`}>
                             {profile.remainingRecoveryKeys} / 5 Available
                           </span>
-                          <span className="ps-badge blue ps-mono">
+                          <span className="ps-badge slate ps-mono">
                             {profile.recoveryKeyLength} Chars/Key
                           </span>
                         </div>
                         <p className="ps-setting-desc">
-                          Single-use emergency recovery keys grant access if your authenticator
-                          device is lost or de-synced. Choose key length during regeneration or below.
+                          Single-use emergency recovery keys grant sign-in access if your authenticator
+                          device is lost or de-synced.
                         </p>
                       </div>
                       <button
@@ -1481,21 +1568,21 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                       <div className="ps-setting-copy">
                         <div className="ps-setting-title-line">
                           <span className="ps-setting-title">Recovery Key Length Preference</span>
-                          <span className="ps-badge green ps-mono">
+                          <span className="ps-badge slate ps-mono">
                             {formatRecoveryKeyPreview(isSuperAdmin ? policySuperKeyLength : selectedRecoveryKeyLength)}
                           </span>
                         </div>
                         <p className="ps-setting-desc">
                           {isSuperAdmin
-                            ? "Configure default recovery key length for newly generated Super Admin and Sub Admin vaults."
-                            : "Choose how long your Sub Admin recovery keys should be when newly generated or replaced."}
+                            ? "Default format for newly generated Super Admin and Sub-Admin vaults."
+                            : "Default format for newly generated or replaced recovery keys."}
                         </p>
                       </div>
-                      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                      <div className="ps-policy-controls">
                         {isSuperAdmin ? (
                           <>
-                            <div style={{ minWidth: 195 }}>
-                              <label htmlFor="ps-policy-super-len" className="ps-setting-desc" style={{ display: "block", fontSize: 11, fontWeight: 700, marginBottom: 4 }}>
+                            <div className="ps-policy-field">
+                              <label htmlFor="ps-policy-super-len" className="ps-policy-label">
                                 Super Admin Keys
                               </label>
                               <UnifiedSelect
@@ -1511,8 +1598,8 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                                 ))}
                               </UnifiedSelect>
                             </div>
-                            <div style={{ minWidth: 195 }}>
-                              <label htmlFor="ps-policy-sub-len" className="ps-setting-desc" style={{ display: "block", fontSize: 11, fontWeight: 700, marginBottom: 4 }}>
+                            <div className="ps-policy-field">
+                              <label htmlFor="ps-policy-sub-len" className="ps-policy-label">
                                 Sub Admin Keys
                               </label>
                               <UnifiedSelect
@@ -1530,8 +1617,8 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                             </div>
                           </>
                         ) : (
-                          <div style={{ minWidth: 220 }}>
-                            <label htmlFor="ps-policy-own-len" className="ps-setting-desc" style={{ display: "block", fontSize: 11, fontWeight: 700, marginBottom: 4 }}>
+                          <div className="ps-policy-field ps-policy-field--single">
+                            <label htmlFor="ps-policy-own-len" className="ps-policy-label">
                               Sub Admin Key Length
                             </label>
                             <UnifiedSelect
@@ -1558,7 +1645,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                           <div className="ps-setting-copy">
                             <div className="ps-setting-title-line">
                               <span className="ps-setting-title">Student Masterlist Database</span>
-                              <span className="ps-badge blue ps-mono">
+                              <span className="ps-badge slate ps-mono">
                                 {studentMasterlistCount} Enrolled Student{studentMasterlistCount === 1 ? "" : "s"}
                               </span>
                             </div>
@@ -1581,7 +1668,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                           <div className="ps-setting-copy">
                             <div className="ps-setting-title-line">
                               <span className="ps-setting-title">Encrypted Database Backup (.svms-enc)</span>
-                              <span className="ps-badge green ps-mono">
+                              <span className="ps-badge slate ps-mono">
                                 Size: {databaseInfo?.sizeFormatted || "1.4 MB"}
                               </span>
                             </div>
@@ -1622,7 +1709,6 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                             Admin role and assigned counselors across 4 departments
                           </p>
                         </div>
-                        <span className="ps-badge green">Super Admin</span>
                       </div>
 
                       <div className="ps-panel-body">
@@ -1636,18 +1722,11 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
 
                         <hr className="ps-divider" />
 
-                        <div
-                          style={{
-                            display: "flex",
-                            justifyContent: "space-between",
-                            alignItems: "center",
-                            marginBottom: 8,
-                          }}
-                        >
-                          <strong style={{ fontSize: 12.5, color: "#0f172a" }}>
+                        <div className="ps-roster-head">
+                          <strong className="ps-roster-title">
                             4-Department Counselor Roster
                           </strong>
-                          <span className="ps-mono" style={{ fontSize: 11, color: "#64748b" }}>
+                          <span className="ps-roster-count">
                             {roster.length} Units
                           </span>
                         </div>
@@ -1655,12 +1734,14 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                         <div className="ps-roster-list">
                           {roster.map((c) => (
                             <div key={c.department} className="ps-roster-item">
-                              <div style={{ minWidth: 0 }}>
+                              <div className="ps-roster-person-wrap">
                                 <div className="ps-roster-dept">{c.department}</div>
-                                <div className="ps-roster-name ps-mono">
-                                  {c.assigned
-                                    ? `${c.fullName} (${c.employeeId})`
-                                    : "Unassigned / Vacant"}
+                                <div className="ps-roster-name">
+                                  {c.assigned ? (
+                                    <span className="ps-roster-person">{formatFormalNameInput(c.fullName)}</span>
+                                  ) : (
+                                    <span>Unassigned / Vacant</span>
+                                  )}
                                 </div>
                               </div>
 
@@ -1681,9 +1762,9 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                         <hr className="ps-divider" />
 
                         <div className="ps-setting-row">
-                          <div style={{ minWidth: 0, flex: "1 1 180px" }}>
+                          <div className="ps-letterhead-copy">
                             <div className="ps-meta-label">Master Institutional Letterhead</div>
-                            <div style={{ fontSize: 12.5, fontWeight: 600, color: "#0f172a" }}>
+                            <div className="ps-letterhead-title">
                               {instSettings.institutionName} · Pres. {instSettings.institutionPresident}
                             </div>
                           </div>
@@ -1710,7 +1791,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                             Active case workload and scheduled consultation hours
                           </p>
                         </div>
-                        <span className="ps-badge green">
+                        <span className="ps-badge slate">
                           {resolvedDepartment || "Guidance Office"}
                         </span>
                       </div>
@@ -1734,18 +1815,19 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                         <hr className="ps-divider" />
 
                         <div>
-                          <div style={{ fontSize: 12.5, fontWeight: 700, color: "#0f172a", marginBottom: 4 }}>
+                          <div className="ps-schedule-title">
                             Designated Consultation Hours
                           </div>
-                          <p style={{ margin: "0 0 10px", fontSize: 12, color: "#64748b", lineHeight: 1.45 }}>
+                          <p className="ps-schedule-desc">
                             Pre-populates appointment slots on Parent Summons notices and Behavioral
                             Contracts.
                           </p>
 
-                          <div style={{ display: "grid", gap: 8, marginBottom: 10 }}>
+                          <div className="ps-schedule-grid">
                             <div>
-                              <label className="ps-field-label">Consultation Hours</label>
+                              <label htmlFor="ps-rail-hours" className="ps-field-label">Consultation Hours</label>
                               <input
+                                id="ps-rail-hours"
                                 className="ps-input"
                                 value={credentialDraft.officeHours}
                                 onChange={(e) =>
@@ -1757,8 +1839,9 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                               />
                             </div>
                             <div>
-                              <label className="ps-field-label">Room / Venue</label>
+                              <label htmlFor="ps-rail-venue" className="ps-field-label">Room / Venue</label>
                               <input
+                                id="ps-rail-venue"
                                 className="ps-input"
                                 value={credentialDraft.officeVenue}
                                 onChange={(e) =>
@@ -1773,9 +1856,13 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
 
                           <button
                             type="button"
-                            className="ps-btn ps-btn-primary ps-btn-sm"
-                            style={{ width: "100%" }}
-                            disabled={savingCredentials}
+                            className="ps-btn ps-btn-primary ps-btn-sm ps-btn-full"
+                            disabled={!canSaveSchedule}
+                            title={
+                              !scheduleDirty
+                                ? "Edit consultation hours or room to enable saving"
+                                : "Save updated conference schedule"
+                            }
                             onClick={handleSaveCredentials}
                           >
                             <Save size={15} strokeWidth={1.75} />
@@ -1792,7 +1879,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                   <div className="ps-panel-header">
                     <div className="ps-panel-title-wrap">
                       <h2 id="ps-workstation-heading" className="ps-panel-title">
-                        Workstation & Active Sessions
+                        Workstation &amp; Active Sessions
                       </h2>
                       <p className="ps-panel-sub">
                         Current device details and active login sessions
@@ -1803,44 +1890,78 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
 
                   <div className="ps-panel-body">
                     <ul className="ps-kv-list">
-                      <li className="ps-kv-row">
-                        <span className="ps-kv-label">Local IP Address</span>
-                        <span className="ps-kv-val">{workstation.localIp}</span>
-                      </li>
-                      <li className="ps-kv-row">
-                        <span className="ps-kv-label">Operating System</span>
-                        <span className="ps-kv-val">{workstation.os}</span>
-                      </li>
-                      <li className="ps-kv-row">
-                        <span className="ps-kv-label">Browser Engine</span>
-                        <span className="ps-kv-val">{workstation.browser}</span>
-                      </li>
-                      <li className="ps-kv-row">
-                        <span className="ps-kv-label">Other Terminals</span>
-                        <span className="ps-kv-val">
-                          {workstation.otherSessionsCount === 0
-                            ? "0 active"
-                            : `${workstation.otherSessionsCount} active`}
-                        </span>
-                      </li>
-                      <li className="ps-kv-row">
-                        <span className="ps-kv-label">Last Sign-In</span>
-                        <span className="ps-kv-val">
-                          {profile.lastLogin || workstation.loginTimestamp || "Current"}
-                        </span>
-                      </li>
+                      {isInitialLoading ? (
+                        <>
+                          <li className="ps-kv-row">
+                            <span className="ps-kv-label">Local IP Address</span>
+                            <span className="ps-skeleton-bar ps-skeleton-bar--kv" />
+                          </li>
+                          <li className="ps-kv-row">
+                            <span className="ps-kv-label">Operating System</span>
+                            <span className="ps-skeleton-bar ps-skeleton-bar--kv" />
+                          </li>
+                          <li className="ps-kv-row">
+                            <span className="ps-kv-label">Browser Engine</span>
+                            <span className="ps-skeleton-bar ps-skeleton-bar--kv" />
+                          </li>
+                          <li className="ps-kv-row">
+                            <span className="ps-kv-label">Other Terminals</span>
+                            <span className="ps-skeleton-bar ps-skeleton-bar--kv" />
+                          </li>
+                          <li className="ps-kv-row">
+                            <span className="ps-kv-label">Last Sign-In</span>
+                            <span className="ps-skeleton-bar ps-skeleton-bar--kv" />
+                          </li>
+                        </>
+                      ) : (
+                        <>
+                          <li className="ps-kv-row">
+                            <span className="ps-kv-label">Local IP Address</span>
+                            <span className="ps-kv-val">{workstation.localIp}</span>
+                          </li>
+                          <li className="ps-kv-row">
+                            <span className="ps-kv-label">Operating System</span>
+                            <span className="ps-kv-val">{workstation.os}</span>
+                          </li>
+                          <li className="ps-kv-row">
+                            <span className="ps-kv-label">Browser Engine</span>
+                            <span className="ps-kv-val">{workstation.browser}</span>
+                          </li>
+                          <li className="ps-kv-row">
+                            <span className="ps-kv-label">Other Terminals</span>
+                            <span className="ps-kv-val">
+                              {workstation.otherSessionsCount === 0
+                                ? "0 active"
+                                : `${workstation.otherSessionsCount} active`}
+                            </span>
+                          </li>
+                          <li className="ps-kv-row">
+                            <span className="ps-kv-label">Last Sign-In</span>
+                            <span className="ps-kv-val">
+                              {profile.lastLogin || workstation.loginTimestamp || "Current"}
+                            </span>
+                          </li>
+                        </>
+                      )}
                     </ul>
 
                     <hr className="ps-divider" />
 
                     <button
                       type="button"
-                      className="ps-btn ps-btn-danger ps-btn-sm"
-                      style={{ width: "100%" }}
+                      className="ps-btn ps-btn-danger ps-btn-sm ps-btn-full"
+                      disabled={workstation.otherSessionsCount === 0}
+                      title={
+                        workstation.otherSessionsCount === 0
+                          ? "No other active terminals to terminate"
+                          : "Sign out all other active workstation sessions"
+                      }
                       onClick={handleTerminateOtherSessions}
                     >
                       <LogOut size={15} strokeWidth={1.75} />
-                      Terminate All Other Sessions
+                      {workstation.otherSessionsCount === 0
+                        ? "No Other Active Sessions"
+                        : "Terminate All Other Sessions"}
                     </button>
                   </div>
                 </section>
@@ -1859,7 +1980,6 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
         size="lg"
         className="svms-modal-card--w620"
         tone="emerald"
-        eyebrow={isSuperAdmin ? "Super Admin Profile" : "Counselor Credentials"}
         title="Edit Profile & Credentials"
         subtitle={`Update your display identity${isSuperAdmin ? ", account username," : ""} and administrative consultation details.`}
         icon={<Edit3 size={18} />}
@@ -2052,10 +2172,10 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
       {/* ── MODAL: SIGNATURE DRAW / UPLOAD PAD ── */}
       <UnifiedModal
         open={showSignatureModal}
-        onClose={() => setShowSignatureModal(false)}
+        onClose={() => !savingSignature && setShowSignatureModal(false)}
+        busy={savingSignature}
         size="md"
         tone="emerald"
-        eyebrow="Official Signatory Seal"
         title="Authorized Digital Signatory Hub"
         subtitle="Draw your ink signature or upload a transparent PNG for official documents."
         icon={<PenTool size={18} />}
@@ -2064,6 +2184,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
             <button
               type="button"
               className="svms-popup-btn svms-popup-btn--secondary"
+              disabled={savingSignature}
               onClick={() => setShowSignatureModal(false)}
             >
               Cancel
@@ -2071,40 +2192,28 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
             <button
               type="button"
               className="svms-popup-btn svms-popup-btn--primary"
+              disabled={!canAdoptSignature}
+              title={
+                !canAdoptSignature
+                  ? signatureTab === "draw"
+                    ? "Draw your signature on the canvas first"
+                    : "Upload a transparent .png signature image first"
+                  : undefined
+              }
               onClick={handleAdoptSignature}
             >
-              Adopt Official Signature
+              {savingSignature ? "Saving Signature..." : "Adopt Official Signature"}
             </button>
           </>
         }
       >
-        <div
-          role="tablist"
-          aria-label="Signature input mode"
-          style={{
-            display: "flex",
-            gap: 4,
-            background: "#f1f5f9",
-            padding: 4,
-            borderRadius: 10,
-          }}
-        >
+        <div className="ps-tabs" role="tablist" aria-label="Signature input mode">
           <button
             type="button"
             role="tab"
             aria-selected={signatureTab === "draw"}
+            className={`ps-tab${signatureTab === "draw" ? " active" : ""}`}
             onClick={() => setSignatureTab("draw")}
-            style={{
-              flex: 1,
-              padding: "7px 12px",
-              fontSize: 12.5,
-              fontWeight: 600,
-              borderRadius: 7,
-              border: signatureTab === "draw" ? "1px solid #dbe7df" : "1px solid transparent",
-              background: signatureTab === "draw" ? "#ffffff" : "transparent",
-              color: signatureTab === "draw" ? "#14532d" : "#64748b",
-              cursor: "pointer",
-            }}
           >
             Draw Ink Signature
           </button>
@@ -2112,18 +2221,8 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
             type="button"
             role="tab"
             aria-selected={signatureTab === "upload"}
+            className={`ps-tab${signatureTab === "upload" ? " active" : ""}`}
             onClick={() => setSignatureTab("upload")}
-            style={{
-              flex: 1,
-              padding: "7px 12px",
-              fontSize: 12.5,
-              fontWeight: 600,
-              borderRadius: 7,
-              border: signatureTab === "upload" ? "1px solid #dbe7df" : "1px solid transparent",
-              background: signatureTab === "upload" ? "#ffffff" : "transparent",
-              color: signatureTab === "upload" ? "#14532d" : "#64748b",
-              cursor: "pointer",
-            }}
           >
             Upload Transparent PNG
           </button>
@@ -2131,21 +2230,11 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
 
         {signatureTab === "draw" ? (
           <>
-            <div
-              style={{
-                border: "1px solid #cbd5e1",
-                borderRadius: 10,
-                background: "#ffffff",
-                overflow: "hidden",
-                position: "relative",
-                cursor: "crosshair",
-              }}
-            >
+            <div className="ps-canvas-container">
               <canvas
                 ref={canvasRef}
                 width={480}
                 height={180}
-                style={{ display: "block", width: "100%", height: 170 }}
                 onMouseDown={startDrawing}
                 onMouseMove={drawInk}
                 onMouseUp={stopDrawing}
@@ -2155,13 +2244,16 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                 onTouchEnd={stopDrawing}
               />
             </div>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+            <div className="ps-canvas-bar">
               <span className="svms-popup-hint">
-                Draw your signature smoothly with mouse or stylus.
+                {hasInkStroke
+                  ? "Signature ready. Click Adopt Official Signature to save."
+                  : "Draw your signature smoothly with mouse or stylus."}
               </span>
               <button
                 type="button"
                 className="svms-popup-btn svms-popup-btn--secondary svms-popup-btn--sm"
+                disabled={!hasInkStroke || savingSignature}
                 onClick={clearCanvas}
               >
                 Clear Canvas
@@ -2169,40 +2261,30 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
             </div>
           </>
         ) : (
-          <div style={{ textAlign: "center" }}>
+          <div>
             <input
               type="file"
               id="sig-upload-input"
               accept=".png"
-              style={{ display: "none" }}
+              className="ps-visually-hidden"
               onChange={handleFileUpload}
             />
-            <label
-              htmlFor="sig-upload-input"
-              style={{
-                display: "block",
-                border: "2px dashed #cbd5e1",
-                borderRadius: 14,
-                padding: 26,
-                cursor: "pointer",
-                background: "#f8fafc",
-              }}
-            >
-              <Upload size={32} color="#166534" style={{ margin: "0 auto 8px" }} aria-hidden="true" />
-              <p style={{ margin: "0 0 4px", fontWeight: 600, color: "#0f172a" }}>
+            <label htmlFor="sig-upload-input" className="ps-dropzone">
+              <Upload size={28} className="ps-dropzone-icon" aria-hidden="true" />
+              <p className="ps-dropzone-title">
                 Click to browse or drop transparent .png
               </p>
-              <span style={{ fontSize: 11.5, color: "#64748b" }}>
+              <span className="ps-dropzone-hint">
                 Signatures are automatically trimmed of transparent whitespace
               </span>
             </label>
 
             {uploadPreview && (
-              <div style={{ marginTop: 14, padding: 12, background: "#f1f5f9", borderRadius: 10 }}>
-                <p style={{ fontSize: 11.5, fontWeight: 600, color: "#166534", margin: "0 0 6px" }}>
+              <div className="ps-dropzone-preview">
+                <p className="ps-dropzone-preview-label">
                   Trimmed Preview:
                 </p>
-                <img src={uploadPreview} alt="Trimmed preview" style={{ maxHeight: 70, maxWidth: "90%" }} />
+                <img src={uploadPreview} alt="Trimmed preview" className="ps-dropzone-preview-img" />
               </div>
             )}
           </div>
@@ -2216,7 +2298,6 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
         busy={recoveryBusy}
         size="md"
         tone="warning"
-        eyebrow="2FA Emergency Recovery"
         title="Emergency Recovery Key Vault"
         subtitle={
           recoveryStep === "auth"
@@ -2239,7 +2320,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
               <button
                 type="submit"
                 className="svms-popup-btn svms-popup-btn--primary"
-                disabled={recoveryBusy}
+                disabled={recoveryBusy || !recoveryPassword || recoveryTotp.trim().length !== 6}
               >
                 {recoveryBusy ? "Verifying..." : "Regenerate 5 Keys"}
               </button>
@@ -2249,10 +2330,17 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
               <button
                 type="button"
                 className="svms-popup-btn svms-popup-btn--secondary"
+                onClick={() => setShowRecoveryModal(false)}
+              >
+                Done
+              </button>
+              <button
+                type="button"
+                className="svms-popup-btn svms-popup-btn--secondary"
                 onClick={handleCopyRecoveryKeys}
               >
                 {copiedKeys ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-                <span>{copiedKeys ? "Copied All!" : "Copy All Keys"}</span>
+                <span>{copiedKeys ? "Copied All" : "Copy All Keys"}</span>
               </button>
               <button
                 type="button"
@@ -2261,13 +2349,6 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
               >
                 <Download size={14} aria-hidden="true" />
                 <span>Download .txt Vault</span>
-              </button>
-              <button
-                type="button"
-                className="svms-popup-btn svms-popup-btn--secondary"
-                onClick={() => setShowRecoveryModal(false)}
-              >
-                Done
               </button>
             </>
           )
@@ -2352,30 +2433,9 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
               message="Store these in an encrypted password manager or print them for safekeeping. Each key can only be used once."
             />
 
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
-                gap: 8,
-              }}
-            >
+            <div className="ps-vault-grid">
               {freshRecoveryKeys.map((key, idx) => (
-                <code
-                  key={idx}
-                  style={{
-                    padding: "9px 10px",
-                    borderRadius: 8,
-                    border: "1px solid #cbd5e1",
-                    background: "#f8fafc",
-                    color: "#0f172a",
-                    fontFamily: "var(--font-mono, monospace)",
-                    fontSize: 12.5,
-                    fontWeight: 700,
-                    textAlign: "center",
-                    letterSpacing: "0.04em",
-                    overflowWrap: "anywhere",
-                  }}
-                >
+                <code key={idx} className="ps-vault-code">
                   {key}
                 </code>
               ))}
@@ -2391,7 +2451,6 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
         busy={migrateBusy}
         size="md"
         tone="emerald"
-        eyebrow={migrateStep === 1 ? "Step 1 of 2 · Identity Verification" : "Step 2 of 2 · Pair New Device"}
         title="Migrate 2FA to New Device"
         subtitle={
           migrateStep === 1
@@ -2399,6 +2458,18 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
             : "Scan this QR code with Google Authenticator or Duo on your new device."
         }
         icon={<RefreshCw size={18} />}
+        subHeader={
+          <div className="ps-step-strip" aria-label="Migration steps">
+            <div className={`ps-step-item${migrateStep === 1 ? " is-active" : " is-complete"}`}>
+              <span className="ps-step-num">1</span>
+              <span>Verify Identity</span>
+            </div>
+            <div className={`ps-step-item${migrateStep === 2 ? " is-active" : ""}`}>
+              <span className="ps-step-num">2</span>
+              <span>Pair New Device</span>
+            </div>
+          </div>
+        }
         onSubmit={migrateStep === 1 ? handleMigrateInit : handleMigrateConfirm}
         footer={
           migrateStep === 1 ? (
@@ -2414,7 +2485,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
               <button
                 type="submit"
                 className="svms-popup-btn svms-popup-btn--primary"
-                disabled={migrateBusy}
+                disabled={migrateBusy || !migratePassword || migrateCurrentTotp.trim().length !== 6}
               >
                 {migrateBusy ? "Verifying..." : "Continue to QR Setup"}
               </button>
@@ -2432,7 +2503,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
               <button
                 type="submit"
                 className="svms-popup-btn svms-popup-btn--primary"
-                disabled={migrateBusy}
+                disabled={migrateBusy || migrateNewTotp.trim().length !== 6}
               >
                 {migrateBusy ? "Activating..." : "Complete Device Migration"}
               </button>
@@ -2489,21 +2560,21 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
             </div>
           </>
         ) : (
-          <div style={{ textAlign: "center" }}>
+          <div className="ps-totp-center">
             {migrateQrCode && (
-              <div style={{ margin: "4px auto 14px", padding: 10, background: "#ffffff", border: "1px solid #cbd5e1", borderRadius: 14, display: "inline-block" }}>
-                <img src={migrateQrCode} alt="TOTP QR Code" style={{ width: 200, height: 200, display: "block" }} />
+              <div className="ps-qr-frame">
+                <img src={migrateQrCode} alt="TOTP QR Code" className="ps-qr-img" />
               </div>
             )}
 
-            <div style={{ marginBottom: 16 }}>
-              <div style={{ fontSize: 11, color: "#64748b", marginBottom: 4 }}>Manual Setup Key:</div>
-              <code style={{ background: "#f1f5f9", padding: "5px 10px", borderRadius: 6, fontSize: 12, letterSpacing: "1px", border: "1px solid #e2e8f0" }}>
+            <div className="ps-manual-secret-wrap">
+              <div className="ps-manual-secret-label">Manual Setup Key:</div>
+              <code className="ps-manual-secret">
                 {migrateSecret}
               </code>
             </div>
 
-            <div className="svms-popup-field" style={{ textAlign: "left", maxWidth: 260, margin: "0 auto" }}>
+            <div className="svms-popup-field ps-totp-field-center">
               <div className="assoc-otp-label-row">
                 <label className="svms-popup-label" htmlFor="ps-mig-new-totp">
                   Enter 6-Digit Code from New Device
@@ -2519,9 +2590,8 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                 inputMode="numeric"
                 required
                 maxLength={6}
-                className="svms-popup-input ps-mono"
+                className="svms-popup-input ps-mono ps-totp-code-input"
                 placeholder="e.g. 654321"
-                style={{ textAlign: "center", fontSize: 16, letterSpacing: "2px" }}
                 value={migrateNewTotp}
                 onChange={(e) => setMigrateNewTotp(e.target.value)}
               />
@@ -2537,33 +2607,19 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
         busy={backupBusy}
         size="md"
         tone="emerald"
-        eyebrow="Database Backup"
         title="Encrypted Database Backup (.svms-enc)"
         icon={<Download size={18} />}
         onSubmit={backupTab === "export" ? handleDownloadBackup : undefined}
         subHeader={
-          <div
-            role="tablist"
-            aria-label="Backup vault action"
-            style={{ display: "flex", gap: 8, padding: "10px 22px 0" }}
-          >
+          <div className="ps-modal-tabs" role="tablist" aria-label="Backup vault action">
             <button
               type="button"
               role="tab"
               aria-selected={backupTab === "export"}
+              className={`ps-modal-tab${backupTab === "export" ? " is-active" : ""}`}
               onClick={() => {
                 setBackupTab("export");
                 setBackupError(null);
-              }}
-              style={{
-                padding: "8px 14px",
-                fontSize: 12.5,
-                fontWeight: 600,
-                border: "none",
-                borderBottom: backupTab === "export" ? "2px solid #166534" : "2px solid transparent",
-                background: "transparent",
-                color: backupTab === "export" ? "#166534" : "#64748b",
-                cursor: "pointer",
               }}
             >
               Export Encrypted (.svms-enc)
@@ -2572,19 +2628,10 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
               type="button"
               role="tab"
               aria-selected={backupTab === "restore"}
+              className={`ps-modal-tab${backupTab === "restore" ? " is-active" : ""}`}
               onClick={() => {
                 setBackupTab("restore");
                 setBackupError(null);
-              }}
-              style={{
-                padding: "8px 14px",
-                fontSize: 12.5,
-                fontWeight: 600,
-                border: "none",
-                borderBottom: backupTab === "restore" ? "2px solid #166534" : "2px solid transparent",
-                background: "transparent",
-                color: backupTab === "restore" ? "#166534" : "#64748b",
-                cursor: "pointer",
               }}
             >
               Verify / Restore (.svms-enc)
@@ -2605,7 +2652,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
               <button
                 type="submit"
                 className="svms-popup-btn svms-popup-btn--primary"
-                disabled={backupBusy}
+                disabled={backupBusy || !backupPassword.trim()}
               >
                 {backupBusy ? "Encrypting Snapshot..." : "Encrypt & Download .svms-enc"}
               </button>
@@ -2624,7 +2671,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                 type="button"
                 className="svms-popup-btn svms-popup-btn--secondary"
                 onClick={() => handleVerifyOrRestoreBackup("verify")}
-                disabled={backupBusy}
+                disabled={!canCheckBackup}
               >
                 {backupBusy ? "Checking..." : "Check Backup File"}
               </button>
@@ -2632,7 +2679,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                 type="button"
                 className="svms-popup-btn svms-popup-btn--primary"
                 onClick={() => handleVerifyOrRestoreBackup("restore")}
-                disabled={backupBusy}
+                disabled={!canRestoreBackup}
               >
                 {backupBusy ? "Restoring..." : "Decrypt & Restore Database"}
               </button>
@@ -2642,7 +2689,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
       >
         {backupTab === "export" ? (
           <>
-            <p style={{ margin: 0, fontSize: 13, color: "#475569", lineHeight: 1.55 }}>
+            <p className="ps-modal-copy">
               Creates a compressed, password-protected backup file (<code>.svms-enc</code>) of the system database.
             </p>
 
@@ -2688,7 +2735,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
           </>
         ) : (
           <>
-            <p style={{ margin: 0, fontSize: 13, color: "#475569", lineHeight: 1.55 }}>
+            <p className="ps-modal-copy">
               Check an encrypted <code>.svms-enc</code> backup file before restoring, or restore it to replace the active database.
             </p>
 
@@ -2712,7 +2759,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                       Header: <code>{restoreVerificationResult.magicHeader}</code> • Uncompressed Size:{" "}
                       <code>{(restoreVerificationResult.uncompressedBytes / 1024).toFixed(1)} KB</code>
                     </div>
-                    <div style={{ wordBreak: "break-all" }}>
+                    <div className="ps-restore-checksum">
                       SHA-256: <code>{restoreVerificationResult.sha256Checksum}</code>
                     </div>
                   </>
@@ -2728,8 +2775,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                 id="ps-bak-res-file"
                 type="file"
                 accept=".svms-enc,application/octet-stream"
-                className="svms-popup-input"
-                style={{ paddingTop: 6, paddingBottom: 6, height: "auto" }}
+                className="svms-popup-input ps-file-input"
                 onChange={(e) => handleEncryptedFileSelect(e.target.files?.[0] || null)}
               />
               {restoreFileName && (
@@ -2779,7 +2825,6 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
         busy={savingInst}
         size="md"
         tone="emerald"
-        eyebrow="Institutional Branding"
         title="Master Institutional Letterhead & Seal"
         subtitle="Configure the official header and signatory details printed on generated PDF dossiers."
         icon={<Building2 size={18} />}

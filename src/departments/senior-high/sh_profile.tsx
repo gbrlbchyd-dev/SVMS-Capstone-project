@@ -4,7 +4,7 @@ export default function ShProfile() {
   return (
     <AdminProfileSettings
       moduleName="Senior High School - Profile"
-      accent="#bef264"
+      accent="#12472d"
       forcedSidebarVariant="senior-high"
       forcedDepartment="Senior High School"
     />

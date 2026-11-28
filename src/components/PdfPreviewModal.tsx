@@ -23,20 +23,24 @@ export default function PdfPreviewModal({
   filename,
   previewSheet,
 }: PdfPreviewModalProps) {
-  const [blobUrl, setBlobUrl] = useState<string>("");
+  const [blobState, setBlobState] = useState<{ doc: jsPDF; url: string } | null>(null);
 
   useEffect(() => {
-    if (!open || !pdfDoc) {
-      setBlobUrl("");
-      return;
-    }
+    if (!open || !pdfDoc) return;
+    let active = true;
     const blob = pdfDoc.output("blob");
     const url = URL.createObjectURL(blob);
-    setBlobUrl(url);
+    const frameId = window.requestAnimationFrame(() => {
+      if (active) setBlobState({ doc: pdfDoc, url });
+    });
     return () => {
+      active = false;
+      window.cancelAnimationFrame(frameId);
       URL.revokeObjectURL(url);
     };
   }, [open, pdfDoc]);
+
+  const blobUrl = open && pdfDoc && blobState?.doc === pdfDoc ? blobState.url : "";
 
   const handlePrint = () => {
     if (!blobUrl) return;

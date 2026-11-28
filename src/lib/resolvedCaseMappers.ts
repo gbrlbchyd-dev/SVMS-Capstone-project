@@ -3,6 +3,7 @@ import { formatCaseReference } from "./caseSeverity";
 export interface ResolvedCaseParty {
   roleLabel: string;
   name: string;
+  studentId?: number | null;
   studentNumber?: string;
   department?: string;
   yearSection?: string;
@@ -37,6 +38,9 @@ export interface ResolvedCaseDossier {
   complainantContact: string;
   respondentSummary: string;
   respondentDetails: string;
+  primaryStudentId?: number | null;
+  primaryStudentNumber?: string;
+  primaryStudentName?: string;
   complainantStatement: string;
   respondentStatement: string;
   evidenceSummary: string;
@@ -91,6 +95,7 @@ export function getExportActorDisplayName(fallback = "Administrator"): string {
 export function mapViolationToResolvedDossier(raw: Record<string, unknown>): ResolvedCaseDossier {
   const str = (v: unknown) => (typeof v === "string" ? v.trim() : v != null ? String(v) : "");
   const violationId = Number(raw.violation_id) || Number(raw.id) || 0;
+  const studentId = Number(raw.resolved_student_id ?? raw.student_id) || null;
   const studentName = str(raw.full_name) || str(raw.student_name) || "Student on file";
   const studentNumber = str(raw.student_number);
   const department = str(raw.department) || "General";
@@ -119,6 +124,9 @@ export function mapViolationToResolvedDossier(raw: Record<string, unknown>): Res
     complainantContact: "",
     respondentSummary: studentName,
     respondentDetails: [studentName, studentNumber, yearSection].filter(Boolean).join(" • "),
+    primaryStudentId: studentId,
+    primaryStudentNumber: studentNumber,
+    primaryStudentName: studentName,
     complainantStatement: "",
     respondentStatement: "",
     evidenceSummary: "",
@@ -130,6 +138,7 @@ export function mapViolationToResolvedDossier(raw: Record<string, unknown>): Res
       {
         roleLabel: "Student / Respondent",
         name: studentName,
+        studentId,
         studentNumber,
         department,
         yearSection,
@@ -185,6 +194,7 @@ export function mapComplaintToResolvedDossier(raw: Record<string, unknown>): Res
     parties.push({
       roleLabel: "Respondent",
       name,
+      studentId: Number(r.student_id) || null,
       studentNumber: str(r.student_number),
       department: str(r.department),
       yearSection: [str(r.year_level), str(r.section)].filter(Boolean).join(" / "),
@@ -224,6 +234,13 @@ export function mapComplaintToResolvedDossier(raw: Record<string, unknown>): Res
 
   const category = str(raw.violation_type) || "General Complaint";
   const complaintDetails = str(raw.complaint_details);
+  const firstRespondent = respondents.find((r) => Number(r.student_id) || str(r.name)) || null;
+  const primaryStudentId =
+    Number(firstRespondent?.student_id ?? raw.student_id) || null;
+  const primaryStudentNumber =
+    str(firstRespondent?.student_number) || str(raw.student_student_number);
+  const primaryStudentName =
+    str(firstRespondent?.name) || respondentNames[0] || str(raw.student_full_name);
 
   return {
     complaintId,
@@ -247,6 +264,9 @@ export function mapComplaintToResolvedDossier(raw: Record<string, unknown>): Res
       .map((r) => [str(r.name), str(r.year_level), str(r.section)].filter(Boolean).join(" • "))
       .filter(Boolean)
       .join(" | "),
+    primaryStudentId,
+    primaryStudentNumber,
+    primaryStudentName,
     complainantStatement: str(inv.summary_complainant),
     respondentStatement: str(inv.summary_respondent),
     evidenceSummary: str(inv.summary_evidence_witness),

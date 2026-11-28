@@ -18,13 +18,16 @@ import {
   Search,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import type {
   SimpleHandbookCategory,
   SimpleHandbookRule,
   SimpleHandbookWordFileInfo,
 } from "../lib/handbookOffensesClient";
+import { ConfirmPopupModal } from "../components/PopupSystem";
 import TablePagination from "../components/TablePagination";
+import { useWorkspaceSearchShortcut } from "../components/TableEnhancements";
 
 export interface HandbookManagerProps {
   departmentLabel?: string;
@@ -64,22 +67,15 @@ function EditableRuleRow({
   onAutoSave,
   onRemove,
 }: EditableRuleRowProps) {
-  const [title, setTitle] = useState(rule.title);
-  const [firstPenalty, setFirstPenalty] = useState(rule.first_penalty);
-  const [secondPenalty, setSecondPenalty] = useState(rule.second_penalty);
-  const [thirdPenalty, setThirdPenalty] = useState(rule.third_penalty);
-
-  useEffect(() => {
-    setTitle(rule.title);
-    setFirstPenalty(rule.first_penalty);
-    setSecondPenalty(rule.second_penalty);
-    setThirdPenalty(rule.third_penalty);
-  }, [rule.id, rule.title, rule.first_penalty, rule.second_penalty, rule.third_penalty]);
+  const [title, setTitle] = useState(String(rule.title ?? ""));
+  const [firstPenalty, setFirstPenalty] = useState(String(rule.first_penalty ?? ""));
+  const [secondPenalty, setSecondPenalty] = useState(String(rule.second_penalty ?? ""));
+  const [thirdPenalty, setThirdPenalty] = useState(String(rule.third_penalty ?? ""));
 
   const commitIfChanged = () => {
     const cleanTitle = title.trim();
     if (!cleanTitle) {
-      setTitle(rule.title);
+      setTitle(String(rule.title ?? ""));
       return;
     }
     const cleanFirst = firstPenalty.trim();
@@ -239,15 +235,26 @@ export default function HandbookManager({
     fileSize: 0,
   });
   const [activeTab, setActiveTab] = useState<SimpleHandbookCategory>("Minor");
-  const [tabSwitchAnim, setTabSwitchAnim] = useState<string>("rpt-anim-fade");
   const activeTabMeta = TABS.find((t) => t.key === activeTab) ?? TABS[0];
   const activeTabLabel = activeTabMeta.singularLabel;
   const [searchQuery, setSearchQuery] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const [pageSize, setPageSize] = useState(25);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  useWorkspaceSearchShortcut(searchInputRef, () => setSearchQuery(""));
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(searchQuery);
+      setCurrentPage(1);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [ruleToDelete, setRuleToDelete] = useState<SimpleHandbookRule | null>(null);
+  const [deletingRule, setDeletingRule] = useState(false);
 
   // 1-line quick add bar state
   const [newTitle, setNewTitle] = useState("");
@@ -314,9 +321,13 @@ export default function HandbookManager({
   }, [showNotice]);
 
   useEffect(() => {
-    loadHandbook();
+    const timersMap = savedTimersRef.current;
+    const initTimer = window.setTimeout(() => {
+      void loadHandbook();
+    }, 0);
     return () => {
-      Object.values(savedTimersRef.current).forEach((t) => window.clearTimeout(t));
+      window.clearTimeout(initTimer);
+      Object.values(timersMap).forEach((t) => window.clearTimeout(t));
     };
   }, [loadHandbook]);
 
@@ -333,22 +344,18 @@ export default function HandbookManager({
   }, [rules]);
 
   const visibleRules = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = String(debouncedSearch ?? "").trim().toLowerCase();
     return rules.filter((r) => {
       if (r.category !== activeTab) return false;
       if (!q) return true;
       return (
-        r.title.toLowerCase().includes(q) ||
-        r.first_penalty.toLowerCase().includes(q) ||
-        r.second_penalty.toLowerCase().includes(q) ||
-        r.third_penalty.toLowerCase().includes(q)
+        String(r.title ?? "").toLowerCase().includes(q) ||
+        String(r.first_penalty ?? "").toLowerCase().includes(q) ||
+        String(r.second_penalty ?? "").toLowerCase().includes(q) ||
+        String(r.third_penalty ?? "").toLowerCase().includes(q)
       );
     });
-  }, [rules, activeTab, searchQuery]);
-
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [activeTab, searchQuery, pageSize]);
+  }, [rules, activeTab, debouncedSearch]);
 
   const totalPages = Math.max(1, Math.ceil(visibleRules.length / pageSize));
   const safePage = Math.min(currentPage, totalPages);
@@ -450,7 +457,18 @@ export default function HandbookManager({
     }
   };
 
-  const handleRemoveRule = async (ruleId: number) => {
+  const handleRequestRemoveRule = useCallback(
+    (ruleId: number) => {
+      const target = rules.find((item) => item.id === ruleId);
+      if (target) setRuleToDelete(target);
+    },
+    [rules],
+  );
+
+  const handleConfirmRemoveRule = async () => {
+    if (!ruleToDelete) return;
+    const ruleId = ruleToDelete.id;
+    setDeletingRule(true);
     try {
       const res = await fetch(`/api/handbook/simple/${ruleId}`, {
         method: "DELETE",
@@ -461,12 +479,15 @@ export default function HandbookManager({
         throw new Error(payload?.error || "Could not remove violation.");
       }
       setRules((prev) => prev.filter((item) => item.id !== ruleId));
+      setRuleToDelete(null);
       setNotice(null);
     } catch (err) {
       showNotice(
         "error",
         err instanceof Error ? err.message : "Could not remove violation.",
       );
+    } finally {
+      setDeletingRule(false);
     }
   };
 
@@ -609,12 +630,11 @@ export default function HandbookManager({
                 className={`shb-tab ${isActive ? "is-active" : ""} tone-${tab.key.toLowerCase()}`}
                 onClick={() => {
                   if (tab.key === activeTab) return;
-                  const prevIdx = TABS.findIndex((t) => t.key === activeTab);
-                  const nextIdx = TABS.findIndex((t) => t.key === tab.key);
-                  setTabSwitchAnim(nextIdx >= prevIdx ? "rpt-anim-right" : "rpt-anim-left");
                   setActiveTab(tab.key);
+                  setCurrentPage(1);
                 }}
               >
+                <span className={`shb-tab-dot is-${tab.key.toLowerCase()}`} aria-hidden="true" />
                 <span>{tab.label}</span>
                 <span className="shb-tab-count">{counts[tab.key]}</span>
               </button>
@@ -623,13 +643,26 @@ export default function HandbookManager({
         </div>
 
         <div className="shb-search">
-          <Search size={14} />
+          <Search size={14} aria-hidden="true" />
           <input
+            ref={searchInputRef}
             type="text"
-            placeholder="Find a violation..."
+            aria-label="Search handbook violations"
+            placeholder="Find a violation (/ or Ctrl+K)..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
+          {searchQuery && (
+            <button
+              type="button"
+              className="shb-search-clear"
+              aria-label="Clear search"
+              title="Clear search"
+              onClick={() => setSearchQuery("")}
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -692,36 +725,52 @@ export default function HandbookManager({
         </div>
 
         {loading ? (
-          <div className="shb-empty-state">
-            <div className="shb-spinner" />
-            <p>Loading Student Handbook...</p>
+          <div className="shb-skeleton-list" aria-label="Loading Student Handbook rules">
+            {[0, 1, 2, 3, 4, 5].map((idx) => (
+              <div key={idx} className="shb-skeleton-row">
+                <span className="shb-skeleton-bar" style={{ width: "68%" }} />
+                <span className="shb-skeleton-bar" style={{ width: "80%" }} />
+                <span className="shb-skeleton-bar" style={{ width: "74%" }} />
+                <span className="shb-skeleton-bar" style={{ width: "70%" }} />
+                {!readOnly && <span className="shb-skeleton-bar" style={{ width: "44px", justifySelf: "end" }} />}
+              </div>
+            ))}
           </div>
         ) : visibleRules.length === 0 ? (
           <div className="shb-empty-state">
-            <p>
-              {searchQuery.trim()
-                ? `No ${activeTabLabel} violations matched "${searchQuery}".`
+            <p style={{ margin: 0 }}>
+              {debouncedSearch.trim()
+                ? `No ${activeTabLabel} violations matched "${searchQuery.trim()}".`
                 : readOnly
                   ? `No ${activeTabLabel} violations have been published yet.`
                   : `No ${activeTabLabel} violations yet. Add one above or upload your Word handbook (.docx).`}
             </p>
+            {debouncedSearch.trim() && (
+              <button
+                type="button"
+                className="shb-btn shb-btn-secondary"
+                onClick={() => setSearchQuery("")}
+              >
+                Reset Search
+              </button>
+            )}
           </div>
         ) : (
           <div
             ref={listRowsRef}
             key={`${activeTab}-${safePage}`}
-            className={`shb-rows ${readOnly ? "shb-rows--readonly" : ""} ${tabSwitchAnim}`}
+            className={`shb-rows ${readOnly ? "shb-rows--readonly" : ""} rpt-anim-fade`}
           >
             {paginatedRules.map((rule) =>
               readOnly ? (
                 <ReadOnlyRuleRow key={rule.id} rule={rule} />
               ) : (
                 <EditableRuleRow
-                  key={rule.id}
+                  key={`${rule.id}-${rule.title}-${rule.first_penalty}-${rule.second_penalty}-${rule.third_penalty}`}
                   rule={rule}
                   saveState={rowStatus[rule.id]}
                   onAutoSave={handleAutoSaveRow}
-                  onRemove={handleRemoveRule}
+                  onRemove={handleRequestRemoveRule}
                 />
               ),
             )}
@@ -733,12 +782,30 @@ export default function HandbookManager({
             currentPage={safePage}
             totalItems={visibleRules.length}
             pageSize={pageSize}
+            pageSizeOptions={[10, 25, 50, 100]}
             itemLabel={`${activeTabLabel} violations`}
             onPageChange={handlePageChange}
             onPageSizeChange={handlePageSizeChange}
           />
         )}
       </section>
+
+      {!readOnly && (
+        <ConfirmPopupModal
+          open={Boolean(ruleToDelete)}
+          kind="danger"
+          title="Remove Handbook Violation"
+          message={
+            ruleToDelete
+              ? `Remove "${ruleToDelete.title}" from ${activeTabMeta.label}? It will no longer appear in complaint and violation intake selectors.`
+              : ""
+          }
+          confirmLabel="Remove Violation"
+          busy={deletingRule}
+          onConfirm={() => void handleConfirmRemoveRule()}
+          onCancel={() => setRuleToDelete(null)}
+        />
+      )}
     </div>
   );
 }

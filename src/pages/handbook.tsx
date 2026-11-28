@@ -5,7 +5,7 @@ import HandbookManager from "../workspaces/HandbookManager";
 export default function Handbook() {
   return (
     <div className="app-container">
-      <AppHeader moduleName="Student Handbook" accent="#86efac" />
+      <AppHeader moduleName="Student Handbook" accent="#12472d" />
       <div className="lower-layout">
         <AdminSidebar variant="super-admin" activePath="/handbook" />
         <main className="main-content hm-main-host">

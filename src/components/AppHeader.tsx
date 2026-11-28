@@ -9,7 +9,7 @@ interface AppHeaderProps {
   accent?: string;
 }
 
-export default function AppHeader({ moduleName, accent = "#22c55e" }: AppHeaderProps) {
+export default function AppHeader({ moduleName, accent = "#12472d" }: AppHeaderProps) {
   return (
     <header className="sve-topbar app-header" style={{ "--module-accent": accent } as CSSProperties}>
       <div className="app-header__brand">

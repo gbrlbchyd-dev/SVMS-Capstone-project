@@ -4,7 +4,7 @@ export default function CollegeProfile() {
   return (
     <AdminProfileSettings
       moduleName="College - Profile"
-      accent="#6ee7b7"
+      accent="#12472d"
       forcedSidebarVariant="college"
       forcedDepartment="College"
     />

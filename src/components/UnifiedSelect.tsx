@@ -372,7 +372,8 @@ export function UnifiedSelect({
     }
   };
 
-  let lastGroup: string | undefined;
+  const shouldOpenMenu = isOpen;
+  void shouldOpenMenu;
 
   return (
     <>
@@ -436,9 +437,15 @@ export function UnifiedSelect({
               event.stopPropagation();
             }}
           >
-            {parsedOptions.map((opt, index) => {
-              const showGroup = Boolean(opt.group && opt.group !== lastGroup);
-              if (opt.group) lastGroup = opt.group;
+            {parsedOptions.reduce<Array<{ opt: (typeof parsedOptions)[number]; showGroup: boolean; groupSeen: string }>>(
+              (acc, opt) => {
+                const prevSeen = acc.length > 0 ? acc[acc.length - 1].groupSeen : "";
+                const showGroup = Boolean(opt.group && opt.group !== prevSeen);
+                acc.push({ opt, showGroup, groupSeen: opt.group || prevSeen });
+                return acc;
+              },
+              [],
+            ).map(({ opt, showGroup }, index) => {
               const isSelected = opt.value === currentValue;
               const isActive = index === highlightedIdx;
               return (

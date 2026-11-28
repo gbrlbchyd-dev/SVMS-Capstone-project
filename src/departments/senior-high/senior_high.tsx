@@ -7,7 +7,7 @@ export default function SeniorHighDepartment() {
       title="Senior High School Department"
       moduleName="Senior High School Department"
       returnTo="/senior_high"
-      accent="#bef264"
+      accent="#12472d"
       sidebarVariant="senior-high"
       roleScope="sub-admin"
       scopeLabel="Senior High School · Department Oversight"

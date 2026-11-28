@@ -28,7 +28,7 @@ export const REPORT_ROLE_CONFIG: Record<ReportRole, ReportRoleConfig> = {
   "super-admin": {
     role: "super-admin",
     roleLabel: "Super Admin",
-    accent: "#22c55e",
+    accent: "#12472d",
     routes: {
       sv: "/sv",
       complain: "/complain",
@@ -41,7 +41,7 @@ export const REPORT_ROLE_CONFIG: Record<ReportRole, ReportRoleConfig> = {
   elementary: {
     role: "elementary",
     roleLabel: "Elementary",
-    accent: "#86efac",
+    accent: "#12472d",
     fixedDepartment: "Elementary",
     routes: {
       sv: "/svelem",
@@ -55,7 +55,7 @@ export const REPORT_ROLE_CONFIG: Record<ReportRole, ReportRoleConfig> = {
   "junior-high": {
     role: "junior-high",
     roleLabel: "Junior High School",
-    accent: "#5eead4",
+    accent: "#12472d",
     fixedDepartment: "Junior High",
     routes: {
       sv: "/jh_sv",
@@ -69,7 +69,7 @@ export const REPORT_ROLE_CONFIG: Record<ReportRole, ReportRoleConfig> = {
   "senior-high": {
     role: "senior-high",
     roleLabel: "Senior High School",
-    accent: "#bef264",
+    accent: "#12472d",
     fixedDepartment: "Senior High School",
     routes: {
       sv: "/sh_sv",
@@ -83,7 +83,7 @@ export const REPORT_ROLE_CONFIG: Record<ReportRole, ReportRoleConfig> = {
   college: {
     role: "college",
     roleLabel: "College",
-    accent: "#6ee7b7",
+    accent: "#12472d",
     fixedDepartment: "College",
     routes: {
       sv: "/c_sv",

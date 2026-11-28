@@ -4,11 +4,8 @@ import {
   Archive,
   Calendar,
   CalendarClock,
-  Database,
   ExternalLink,
   RefreshCw,
-  RotateCcw,
-  Save,
   Upload,
 } from "lucide-react";
 import AppHeader from "../components/AppHeader";
@@ -84,7 +81,7 @@ interface ModeConfig {
 const MODE_CONFIGS: Record<AcademicSettingsMode, ModeConfig> = {
   "super-admin": {
     moduleName: "Academic Period Settings",
-    accent: "#22c55e",
+    accent: "#12472d",
     sidebarVariant: "super-admin",
     scopeBadge: "System-Wide School Year",
     subtitle:
@@ -92,7 +89,7 @@ const MODE_CONFIGS: Record<AcademicSettingsMode, ModeConfig> = {
   },
   elementary: {
     moduleName: "Elementary - Academic Settings",
-    accent: "#86efac",
+    accent: "#12472d",
     sidebarVariant: "elementary",
     departmentName: "Elementary",
     periodType: "Trimester",
@@ -102,7 +99,7 @@ const MODE_CONFIGS: Record<AcademicSettingsMode, ModeConfig> = {
   },
   "junior-high": {
     moduleName: "Junior High School - Academic Settings",
-    accent: "#5eead4",
+    accent: "#12472d",
     sidebarVariant: "junior-high",
     departmentName: "Junior High School",
     periodType: "Trimester",
@@ -112,7 +109,7 @@ const MODE_CONFIGS: Record<AcademicSettingsMode, ModeConfig> = {
   },
   "senior-high": {
     moduleName: "Senior High School - Academic Settings",
-    accent: "#bef264",
+    accent: "#12472d",
     sidebarVariant: "senior-high",
     departmentName: "Senior High School",
     periodType: "Trimester",
@@ -122,7 +119,7 @@ const MODE_CONFIGS: Record<AcademicSettingsMode, ModeConfig> = {
   },
   college: {
     moduleName: "College - Academic Settings",
-    accent: "#6ee7b7",
+    accent: "#12472d",
     sidebarVariant: "college",
     departmentName: "College",
     periodType: "Semester",
@@ -207,10 +204,10 @@ export default function AcademicSettingsWorkspace({
 
   const schoolYearOptions = useMemo(() => {
     const currentCalendarYear = new Date().getFullYear();
-    const lastYear = Math.max(currentCalendarYear + 10, FIRST_SCHOOL_YEAR + 1);
+    const startYear = Math.max(FIRST_SCHOOL_YEAR, currentCalendarYear - 1);
     return Array.from(
-      { length: lastYear - FIRST_SCHOOL_YEAR + 1 },
-      (_, index) => `${FIRST_SCHOOL_YEAR + index}-${FIRST_SCHOOL_YEAR + index + 1}`
+      { length: 5 },
+      (_, index) => `${startYear + index}-${startYear + index + 1}`
     );
   }, []);
 
@@ -397,7 +394,10 @@ export default function AcademicSettingsWorkspace({
   }, [cfg.departmentName, cfg.periodType, isSuperAdminMode, pushNotice, termOptions]);
 
   useEffect(() => {
-    fetchSettings();
+    const t = window.setTimeout(() => {
+      void fetchSettings();
+    }, 0);
+    return () => window.clearTimeout(t);
   }, [fetchSettings]);
 
   const yearInputValid = isValidSchoolYear(yearInput);
@@ -557,58 +557,14 @@ export default function AcademicSettingsWorkspace({
               </div>
 
               <div className="as-header-actions svms-common-region" role="group" aria-label="Academic period actions">
-                {isSuperAdminMode && (
-                  <button
-                    type="button"
-                    className="as-btn as-btn-secondary"
-                    onClick={() => setShowImportModal(true)}
-                    style={{
-                      background: "#eff6ff",
-                      borderColor: "#bfdbfe",
-                      color: "#1d4ed8",
-                    }}
-                    title="Upload student masterlist database in any format (.xlsx, .xls, .ods, .csv, .tsv, .json, .sql, .sqlite, .db, .xml, .html, .txt, or clipboard paste)"
-                  >
-                    <Database size={16} strokeWidth={1.75} aria-hidden="true" />
-                    <span>Upload Student Masterlist</span>
-                  </button>
-                )}
-
                 <button
                   type="button"
                   className="as-btn as-btn-secondary"
                   onClick={fetchSettings}
                   disabled={loading || isSaving}
                 >
-                  <RefreshCw
-                    size={16}
-                    strokeWidth={1.75}
-                    className={loading ? "as-spin" : ""}
-                    aria-hidden="true"
-                  />
-                  <span>Refresh</span>
-                </button>
-
-                {hasChanges && (
-                  <button
-                    type="button"
-                    className="as-btn as-btn-secondary"
-                    onClick={handleReset}
-                    disabled={isSaving}
-                  >
-                    <RotateCcw size={16} strokeWidth={1.75} aria-hidden="true" />
-                    <span>Discard</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  className="as-btn as-btn-primary"
-                  disabled={!canSave}
-                  onClick={() => setShowModal(true)}
-                >
-                  <Save size={16} strokeWidth={1.75} aria-hidden="true" />
-                  <span>{isSaving ? "Saving..." : "Save Changes"}</span>
+                  <RefreshCw size={16} strokeWidth={1.75} aria-hidden="true" />
+                  <span>{loading ? "Refreshing..." : "Refresh"}</span>
                 </button>
               </div>
             </header>
@@ -858,9 +814,11 @@ export default function AcademicSettingsWorkspace({
                           Select Active {cfg.periodType}
                         </label>
                         <span className="as-field-hint">
-                          {isQuarterMode
-                            ? "4 quarterly reporting periods per school year"
-                            : "2 semestral reporting periods per school year"}
+                          {isTrimesterMode
+                            ? "3 trimester reporting periods per school year"
+                            : isQuarterMode
+                              ? "4 quarterly reporting periods per school year"
+                              : "2 semestral reporting periods per school year"}
                         </span>
                       </div>
 
@@ -1244,7 +1202,6 @@ export default function AcademicSettingsWorkspace({
         size="sm"
         tone="emerald"
         busy={isSaving}
-        eyebrow={isSuperAdminMode ? "System-Wide School Year" : cfg.departmentName}
         title={
           isSuperAdminMode
             ? "Confirm school year change"
@@ -1325,11 +1282,11 @@ export default function AcademicSettingsWorkspace({
 
         {isSuperAdminMode && selectedSchoolYear !== currentSchoolYear && (
           <div style={{ marginTop: 14, display: "flex", flexDirection: "column", gap: 10 }}>
-            <div
+              <div
               role="note"
               style={{
                 padding: "10px 12px",
-                borderRadius: 9,
+                borderRadius: 8,
                 background: activeUnresolvedCasesCount > 0 ? "#fffbeb" : "#f0fdf4",
                 border: `1px solid ${activeUnresolvedCasesCount > 0 ? "#fde68a" : "#bbf7d0"}`,
                 color: activeUnresolvedCasesCount > 0 ? "#92400e" : "#166534",
@@ -1379,7 +1336,7 @@ export default function AcademicSettingsWorkspace({
                   width: "100%",
                   height: 36,
                   padding: "0 11px",
-                  borderRadius: 8,
+                  borderRadius: 6,
                   border: modalError ? "1.5px solid #dc2626" : "1px solid #cbd5e1",
                   fontSize: 13,
                   color: "#0f172a",

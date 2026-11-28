@@ -391,7 +391,10 @@ export function useStudentNotifications(fixedDept?: string): AllStudentNotificat
   const [data, setData] = useState<AllStudentNotifications>(() => readCachedNotifications(fixedDept));
 
   useEffect(() => {
-    setData(readCachedNotifications(fixedDept));
+    const t = window.setTimeout(() => {
+      setData(readCachedNotifications(fixedDept));
+    }, 0);
+    return () => window.clearTimeout(t);
   }, [fixedDept]);
 
   const refresh = useCallback(async () => {
@@ -411,18 +414,21 @@ export function useStudentNotifications(fixedDept?: string): AllStudentNotificat
   }, [fixedDept]);
 
   useEffect(() => {
-    refresh();
+    const initTimer = window.setTimeout(() => {
+      void refresh();
+    }, 0);
     const interval = window.setInterval(() => {
-      if (!document.hidden) refresh();
+      if (!document.hidden) void refresh();
     }, 30_000);
     const handleVisibility = createVisibilityRefreshGuard(refresh, 5_000);
     const handleUpdate = () => {
-      if (!document.hidden) refresh();
+      if (!document.hidden) void refresh();
     };
     window.addEventListener("svms_incident_updated", handleUpdate);
     window.addEventListener("svms:students-imported", handleUpdate);
     document.addEventListener("visibilitychange", handleVisibility);
     return () => {
+      window.clearTimeout(initTimer);
       window.clearInterval(interval);
       window.removeEventListener("svms_incident_updated", handleUpdate);
       window.removeEventListener("svms:students-imported", handleUpdate);

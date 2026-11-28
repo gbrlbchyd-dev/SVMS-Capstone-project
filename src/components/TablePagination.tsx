@@ -32,7 +32,7 @@ export default function TablePagination({
   currentPage,
   totalItems,
   pageSize,
-  pageSizeOptions = [10, 15, 25, 50],
+  pageSizeOptions = [10, 25, 50, 100],
   itemLabel = "entries",
   onPageChange,
   onPageSizeChange,

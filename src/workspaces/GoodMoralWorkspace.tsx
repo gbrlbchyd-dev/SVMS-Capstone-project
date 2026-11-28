@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   AlertTriangle,
@@ -27,6 +27,7 @@ import {
   StudentAvatarBadge,
   TableLoadingRows,
   TablePanelControls,
+  useDebouncedValue,
   useTableLayoutPrefs,
   useWorkspaceSearchShortcut,
   type FilterChipItem,
@@ -114,14 +115,17 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
   const [clearanceFilter, setClearanceFilter] = useState<ClearanceFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
-  useWorkspaceSearchShortcut(searchInputRef, () => setSearchQuery(""));
   const [departmentFilter, setDepartmentFilter] = useState("all");
   const [yearLevelFilter, setYearLevelFilter] = useState("all");
   const [strandFilter, setStrandFilter] = useState("all");
   const [sortBy, setSortBy] = useState<SortOption>("az");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
   const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  useWorkspaceSearchShortcut(searchInputRef, () => {
+    setSearchQuery("");
+    setCurrentPage(1);
+  });
+  const [pageSize, setPageSize] = useState(25);
   const { railCollapsed, toggleRail, dense, toggleDense } = useTableLayoutPrefs("good-moral");
 
   // Batch & Modal States
@@ -330,7 +334,19 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
   }, [config.fixedDepartment, isSuperAdmin]);
 
   useEffect(() => {
-    void fetchClearanceRoster();
+    const initTimer = window.setTimeout(() => {
+      void fetchClearanceRoster();
+    }, 0);
+    const onRefresh = () => {
+      void fetchClearanceRoster();
+    };
+    window.addEventListener("svms_incident_updated", onRefresh);
+    window.addEventListener("svms:students-imported", onRefresh);
+    return () => {
+      window.clearTimeout(initTimer);
+      window.removeEventListener("svms_incident_updated", onRefresh);
+      window.removeEventListener("svms:students-imported", onRefresh);
+    };
   }, [fetchClearanceRoster]);
 
   useEffect(() => {
@@ -370,17 +386,17 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
     return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
   }, [students]);
 
-  const deferredSearch = useDeferredValue(searchQuery);
+  const debouncedSearch = useDebouncedValue(searchQuery, 250);
 
   const filteredAndSorted = useMemo(() => {
-    const q = deferredSearch.trim().toLowerCase();
+    const q = String(debouncedSearch ?? "").trim().toLowerCase();
     const list = students.filter((s) => {
       if (clearanceFilter === "eligible" && s.clearanceState === "blocked") return false;
       if (clearanceFilter === "blocked" && s.clearanceState !== "blocked") return false;
       if (isSuperAdmin && departmentFilter !== "all" && !deptMatchesFilter(s.department, departmentFilter)) {
         return false;
       }
-      if (!isSuperAdmin && yearLevelFilter !== "all" && s.year_level.toLowerCase() !== yearLevelFilter.toLowerCase()) {
+      if (!isSuperAdmin && yearLevelFilter !== "all" && String(s.year_level ?? "").toLowerCase() !== yearLevelFilter.toLowerCase()) {
         return false;
       }
       if (
@@ -390,7 +406,7 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
         return false;
       }
       if (q) {
-        const hay = `${s.full_name} ${s.student_number} ${s.department} ${s.year_level} ${s.strand || ""} ${s.section} ${s.clearanceReason}`.toLowerCase();
+        const hay = `${s.full_name ?? ""} ${s.student_number ?? ""} ${s.department ?? ""} ${s.year_level ?? ""} ${s.strand ?? ""} ${s.section ?? ""} ${s.clearanceReason ?? ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -407,11 +423,11 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
       if (sortBy === "recent") {
         return ((a.student_id || 0) - (b.student_id || 0)) * mult;
       }
-      return a.full_name.localeCompare(b.full_name) * mult;
+      return String(a.full_name ?? "").localeCompare(String(b.full_name ?? "")) * mult;
     });
 
     return list;
-  }, [students, clearanceFilter, isSuperAdmin, departmentFilter, yearLevelFilter, strandFilter, deferredSearch, sortBy, sortDir]);
+  }, [students, clearanceFilter, isSuperAdmin, departmentFilter, yearLevelFilter, strandFilter, debouncedSearch, sortBy, sortDir]);
 
   const handleSortHeader = (col: SortOption) => {
     if (sortBy === col) {
@@ -420,11 +436,8 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
       setSortBy(col);
       setSortDir(col === "recent" ? "desc" : "asc");
     }
-  };
-
-  useEffect(() => {
     setCurrentPage(1);
-  }, [clearanceFilter, departmentFilter, yearLevelFilter, strandFilter, searchQuery, sortBy, sortDir]);
+  };
 
   const totalPages = Math.max(1, Math.ceil(filteredAndSorted.length / pageSize));
   const safePage = Math.min(currentPage, totalPages);
@@ -626,6 +639,7 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
     searchQuery.trim().length > 0 ||
     (isSuperAdmin && departmentFilter !== "all") ||
     (!isSuperAdmin && yearLevelFilter !== "all") ||
+    strandFilter !== "all" ||
     sortBy !== "az";
 
   const resetAllFilters = () => {
@@ -633,8 +647,10 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
     setSearchQuery("");
     setDepartmentFilter("all");
     setYearLevelFilter("all");
+    setStrandFilter("all");
     setSortBy("az");
     setSortDir("asc");
+    setCurrentPage(1);
   };
 
   const activeFilterChips: FilterChipItem[] = useMemo(() => {
@@ -643,32 +659,54 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
       chips.push({
         key: "clr",
         label: clearanceFilter === "eligible" ? "Standing: Cleared / Eligible" : "Standing: Pending Clearance",
-        onRemove: () => setClearanceFilter("all"),
+        onRemove: () => {
+          setClearanceFilter("all");
+          setCurrentPage(1);
+        },
       });
     }
     if (isSuperAdmin && departmentFilter !== "all") {
       chips.push({
         key: "dept",
         label: `Dept: ${departmentFilter}`,
-        onRemove: () => setDepartmentFilter("all"),
+        onRemove: () => {
+          setDepartmentFilter("all");
+          setCurrentPage(1);
+        },
       });
     }
     if (!isSuperAdmin && yearLevelFilter !== "all") {
       chips.push({
         key: "yr",
         label: `Level: ${yearLevelFilter}`,
-        onRemove: () => setYearLevelFilter("all"),
+        onRemove: () => {
+          setYearLevelFilter("all");
+          setCurrentPage(1);
+        },
+      });
+    }
+    if (strandFilter !== "all") {
+      chips.push({
+        key: "str",
+        label: `Strand: ${strandFilter}`,
+        onRemove: () => {
+          setStrandFilter("all");
+          setCurrentPage(1);
+        },
       });
     }
     if (searchQuery.trim()) {
       chips.push({
         key: "q",
         label: `Search: "${searchQuery.trim()}"`,
-        onRemove: () => setSearchQuery(""),
+        onRemove: () => {
+          setSearchQuery("");
+          setCurrentPage(1);
+        },
       });
     }
     return chips;
-  }, [clearanceFilter, isSuperAdmin, departmentFilter, yearLevelFilter, searchQuery]);
+  }, [clearanceFilter, isSuperAdmin, departmentFilter, yearLevelFilter, strandFilter, searchQuery]);
 
   return (
     <div className="rpt-shell-root">
@@ -916,7 +954,10 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                           role="tab"
                           aria-selected={clearanceFilter === tab.key}
                           className={`rpt-seg-btn ${clearanceFilter === tab.key ? "is-active" : ""}`}
-                          onClick={() => setClearanceFilter(tab.key)}
+                          onClick={() => {
+                            setClearanceFilter(tab.key);
+                            setCurrentPage(1);
+                          }}
                         >
                           <span>{tab.label}</span>
                           <span className="rpt-seg-count">{tab.count}</span>
@@ -937,14 +978,20 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                           title="Press / or Ctrl+K to focus search"
                           aria-label="Search enrolled students for good moral certificate"
                           value={searchQuery}
-                          onChange={(e) => setSearchQuery(e.target.value)}
+                          onChange={(e) => {
+                            setSearchQuery(e.target.value);
+                            setCurrentPage(1);
+                          }}
                         />
                         {searchQuery && (
                           <button
                             type="button"
                             className="rpt-search-clear"
                             aria-label="Clear search query"
-                            onClick={() => setSearchQuery("")}
+                            onClick={() => {
+                              setSearchQuery("");
+                              setCurrentPage(1);
+                            }}
                           >
                             <X size={13} />
                           </button>
@@ -956,7 +1003,10 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                           className="rpt-filter-select"
                           aria-label="Filter by department"
                           value={departmentFilter}
-                          onChange={(e) => setDepartmentFilter(e.target.value)}
+                          onChange={(e) => {
+                            setDepartmentFilter(e.target.value);
+                            setCurrentPage(1);
+                          }}
                         >
                           <option value="all">All Departments</option>
                           {DEPARTMENT_OPTIONS.map((dept) => (
@@ -972,7 +1022,10 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                           className="rpt-filter-select"
                           aria-label="Filter by grade or year level"
                           value={yearLevelFilter}
-                          onChange={(e) => setYearLevelFilter(e.target.value)}
+                          onChange={(e) => {
+                            setYearLevelFilter(e.target.value);
+                            setCurrentPage(1);
+                          }}
                         >
                           <option value="all">All Levels</option>
                           {yearLevelOptions.map((lvl) => (
@@ -987,7 +1040,10 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                           className="rpt-filter-select"
                           aria-label="Filter by Senior High strand"
                           value={strandFilter}
-                          onChange={(e) => setStrandFilter(e.target.value)}
+                          onChange={(e) => {
+                            setStrandFilter(e.target.value);
+                            setCurrentPage(1);
+                          }}
                         >
                           <option value="all">All Strands</option>
                           {SHS_STRAND_CODES.map((code) => (
@@ -1006,6 +1062,7 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                           const next = e.target.value as SortOption;
                           setSortBy(next);
                           setSortDir(next === "recent" ? "desc" : "asc");
+                          setCurrentPage(1);
                         }}
                       >
                         <option value="az">Student Name A–Z</option>
@@ -1083,6 +1140,17 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                               <span style={{ fontSize: 12.5, color: "#64748b" }}>
                                 Clear filters to see enrolled students ready for Good Moral verification.
                               </span>
+                              {hasActiveFilters && (
+                                <button
+                                  type="button"
+                                  className="rpt-btn rpt-btn-secondary rpt-btn-sm"
+                                  style={{ marginTop: 8 }}
+                                  onClick={resetAllFilters}
+                                >
+                                  <RotateCcw size={13} aria-hidden="true" />
+                                  <span>Reset Filters</span>
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -1233,6 +1301,7 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                     currentPage={safePage}
                     totalItems={filteredAndSorted.length}
                     pageSize={pageSize}
+                    pageSizeOptions={[10, 25, 50, 100]}
                     itemLabel="students"
                     onPageChange={(nextPage) => {
                       setCurrentPage(nextPage);
@@ -1622,14 +1691,14 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                     <strong>{pdfPreviewState.student.department}</strong>
                     {pdfPreviewState.student.year_level || pdfPreviewState.student.section || pdfPreviewState.student.strand
                       ? ` (${[
-                          pdfPreviewState.student.year_level,
-                          isSeniorHighDepartment(pdfPreviewState.student.department)
-                            ? inferStrandFromSection(pdfPreviewState.student.section, pdfPreviewState.student.strand)
-                            : "",
-                          pdfPreviewState.student.section,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")})`
+                        pdfPreviewState.student.year_level,
+                        isSeniorHighDepartment(pdfPreviewState.student.department)
+                          ? inferStrandFromSection(pdfPreviewState.student.section, pdfPreviewState.student.strand)
+                          : "",
+                        pdfPreviewState.student.section,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")})`
                       : ""}{" "}
                     for Academic Year <strong>{schoolYear}</strong>, has been reviewed in the official campus Student Violation Monitoring &amp; Guidance Records.
                   </p>

@@ -1,11 +1,13 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
   Download,
+  FileSpreadsheet,
   RefreshCw,
   Search,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
   X,
 } from "lucide-react";
@@ -250,6 +252,26 @@ export default function ActivityLogWorkspace({
   const [purgingArchived, setPurgingArchived] = useState(false);
   const [chainVerification, setChainVerification] = useState<AuditChainVerificationResult | null>(null);
   const [verifyingChain, setVerifyingChain] = useState(false);
+  const [actionsPopoverOpen, setActionsPopoverOpen] = useState(false);
+  const actionsPopoverRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!actionsPopoverOpen) return;
+    const handleOutside = (event: MouseEvent) => {
+      if (actionsPopoverRef.current && !actionsPopoverRef.current.contains(event.target as Node)) {
+        setActionsPopoverOpen(false);
+      }
+    };
+    const handleEsc = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setActionsPopoverOpen(false);
+    };
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleEsc);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleEsc);
+    };
+  }, [actionsPopoverOpen]);
 
   const verifyAuditChain = useCallback(async (showBannerNotice = false) => {
     if (!isSuperAdmin) return;
@@ -402,10 +424,13 @@ export default function ActivityLogWorkspace({
         setLoading(false);
       }
     }
-  }, [departmentLabel, isSuperAdmin, scope, showArchived]);
+  }, [departmentLabel, isSuperAdmin, scope, showArchived, verifyAuditChain]);
 
   useEffect(() => {
-    loadData();
+    const t = window.setTimeout(() => {
+      void loadData();
+    }, 0);
+    return () => window.clearTimeout(t);
   }, [loadData]);
 
   const deleteArchivedLogs = () => {
@@ -449,7 +474,7 @@ export default function ActivityLogWorkspace({
         !isSuperAdmin ||
         scope !== "all" ||
         departmentFilter === "All Departments" ||
-        log.department.toLowerCase().includes(departmentFilter.toLowerCase());
+        String(log.department ?? "").toLowerCase().includes(departmentFilter.toLowerCase());
       return matchDepartment;
     });
   }, [logs, isSuperAdmin, scope, departmentFilter]);
@@ -473,10 +498,21 @@ export default function ActivityLogWorkspace({
     return counts;
   }, [scopeMatchedLogs]);
 
-  const deferredSearch = useDeferredValue(search);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const tableScrollRef = useRef<HTMLDivElement>(null);
+
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(search);
+      setCurrentPage(1);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [search]);
 
   const filteredLogs = useMemo(() => {
-    const q = deferredSearch.trim().toLowerCase();
+    const q = String(debouncedSearch ?? "").trim().toLowerCase();
     return scopeMatchedLogs.filter((log) => {
       const matchFilter =
         filter === "All" ||
@@ -488,23 +524,15 @@ export default function ActivityLogWorkspace({
       if (!q) return true;
 
       return (
-        String(log.id).includes(q) ||
-        log.timestampDisplay.toLowerCase().includes(q) ||
-        log.performedBy.toLowerCase().includes(q) ||
-        log.department.toLowerCase().includes(q) ||
-        log.affected.toLowerCase().includes(q) ||
-        log.detail.toLowerCase().includes(q)
+        String(log.id ?? "").includes(q) ||
+        String(log.timestampDisplay ?? "").toLowerCase().includes(q) ||
+        String(log.performedBy ?? "").toLowerCase().includes(q) ||
+        String(log.department ?? "").toLowerCase().includes(q) ||
+        String(log.affected ?? "").toLowerCase().includes(q) ||
+        String(log.detail ?? "").toLowerCase().includes(q)
       );
     });
-  }, [scopeMatchedLogs, filter, deferredSearch]);
-
-  const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(15);
-  const tableScrollRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [scope, departmentFilter, filter, search, showArchived, pageSize]);
+  }, [scopeMatchedLogs, filter, debouncedSearch]);
 
   const totalPages = Math.max(1, Math.ceil(filteredLogs.length / pageSize));
   const safePage = Math.min(currentPage, totalPages);
@@ -665,83 +693,128 @@ export default function ActivityLogWorkspace({
                   onClick={loadData}
                   disabled={loading}
                 >
-                  <RefreshCw size={16} strokeWidth={1.75} className={loading ? "al-spin" : ""} aria-hidden="true" />
-                  <span>Refresh</span>
-                </button>
-
-                <button
-                  type="button"
-                  className="al-btn al-btn-primary"
-                  onClick={() => void handleExportCsv()}
-                  disabled={filteredLogs.length === 0}
-                >
-                  <Download size={16} strokeWidth={1.75} aria-hidden="true" />
-                  <span>Export CSV</span>
-                </button>
-
-                <button
-                  type="button"
-                  className="al-btn al-btn-secondary"
-                  onClick={() => void handleExportExcel()}
-                  disabled={filteredLogs.length === 0}
-                >
-                  <Download size={16} strokeWidth={1.75} aria-hidden="true" />
-                  <span>Export Excel</span>
+                  <RefreshCw size={16} strokeWidth={1.75} aria-hidden="true" />
+                  <span>{loading ? "Refreshing..." : "Refresh"}</span>
                 </button>
 
                 {isSuperAdmin && (
-                  <>
-                    <button
-                      type="button"
-                      className="al-btn al-btn-secondary"
-                      onClick={() => verifyAuditChain(true)}
-                      disabled={verifyingChain}
-                      title="Verify that activity records have not been altered or tampered with"
-                      style={{
-                        borderColor:
-                          chainVerification?.valid === false
-                            ? "rgba(239, 68, 68, 0.5)"
-                            : chainVerification?.valid
-                              ? "rgba(16, 185, 129, 0.45)"
-                              : undefined,
-                      }}
-                    >
-                      {chainVerification?.valid === false ? (
-                        <ShieldAlert size={16} strokeWidth={1.75} aria-hidden="true" />
-                      ) : (
-                        <ShieldCheck size={16} strokeWidth={1.75} aria-hidden="true" />
-                      )}
-                      <span>
-                        {verifyingChain
-                          ? "Checking Records..."
+                  <button
+                    type="button"
+                    className="al-btn al-btn-secondary"
+                    onClick={() => verifyAuditChain(true)}
+                    disabled={verifyingChain}
+                    title="Verify that activity records have not been altered or tampered with"
+                    style={{
+                      borderColor:
+                        chainVerification?.valid === false
+                          ? "rgba(239, 68, 68, 0.5)"
                           : chainVerification?.valid
-                            ? `Records Verified (${chainVerification.totalVerifiedRows})`
-                            : chainVerification?.valid === false
-                              ? `Integrity Warning (#${chainVerification.tamperedRowId})`
-                              : "Check Record Integrity"}
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      className={`al-btn ${showArchived ? "al-btn-active" : "al-btn-secondary"}`}
-                      onClick={() => setShowArchived((prev) => !prev)}
-                      aria-pressed={showArchived}
-                    >
-                      <Archive size={16} strokeWidth={1.75} aria-hidden="true" />
-                      <span>{showArchived ? "View Active" : "View Archived"}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      className="al-btn al-btn-danger"
-                      onClick={deleteArchivedLogs}
-                    >
-                      <Trash2 size={16} strokeWidth={1.75} aria-hidden="true" />
-                      <span>Delete Old Archive</span>
-                    </button>
-                  </>
+                            ? "rgba(16, 185, 129, 0.45)"
+                            : undefined,
+                    }}
+                  >
+                    {chainVerification?.valid === false ? (
+                      <ShieldAlert size={16} strokeWidth={1.75} aria-hidden="true" />
+                    ) : (
+                      <ShieldCheck size={16} strokeWidth={1.75} aria-hidden="true" />
+                    )}
+                    <span>
+                      {verifyingChain
+                        ? "Checking Records..."
+                        : chainVerification?.valid
+                          ? `Records Verified (${chainVerification.totalVerifiedRows})`
+                          : chainVerification?.valid === false
+                            ? `Integrity Warning (#${chainVerification.tamperedRowId})`
+                            : "Check Record Integrity"}
+                    </span>
+                  </button>
                 )}
+
+                <div className="al-popover-wrap" ref={actionsPopoverRef}>
+                  <button
+                    type="button"
+                    className="al-btn al-btn-primary"
+                    aria-expanded={actionsPopoverOpen}
+                    aria-haspopup="true"
+                    onClick={() => setActionsPopoverOpen((prev) => !prev)}
+                  >
+                    <SlidersHorizontal size={15} strokeWidth={1.75} aria-hidden="true" />
+                    <span>{showArchived ? "Export & Archive (Archived)" : "Export & Archive"}</span>
+                  </button>
+
+                  {actionsPopoverOpen && (
+                    <div className="al-popover" role="menu" aria-label="Activity export and archive controls">
+                      <span className="al-popover-label">Official Exports</span>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="al-popover-item"
+                        disabled={filteredLogs.length === 0}
+                        onClick={() => {
+                          setActionsPopoverOpen(false);
+                          void handleExportCsv();
+                        }}
+                      >
+                        <span className="al-popover-item-left">
+                          <Download size={14} aria-hidden="true" />
+                          <span>Export Official CSV</span>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="al-popover-item"
+                        disabled={filteredLogs.length === 0}
+                        onClick={() => {
+                          setActionsPopoverOpen(false);
+                          void handleExportExcel();
+                        }}
+                      >
+                        <span className="al-popover-item-left">
+                          <FileSpreadsheet size={14} aria-hidden="true" />
+                          <span>Export Official Excel</span>
+                        </span>
+                      </button>
+
+                      {isSuperAdmin && (
+                        <>
+                          <div className="al-popover-divider" />
+                          <span className="al-popover-label">Archive &amp; Retention</span>
+                          <button
+                            type="button"
+                            role="menuitemcheckbox"
+                            aria-checked={showArchived}
+                            className={`al-popover-item${showArchived ? " is-active" : ""}`}
+                            onClick={() => {
+                              setShowArchived((prev) => !prev);
+                              setCurrentPage(1);
+                              setActionsPopoverOpen(false);
+                            }}
+                          >
+                            <span className="al-popover-item-left">
+                              <Archive size={14} aria-hidden="true" />
+                              <span>{showArchived ? "Return to Active Logs" : "View Archived (>30d)"}</span>
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="al-popover-item is-danger"
+                            onClick={() => {
+                              setActionsPopoverOpen(false);
+                              deleteArchivedLogs();
+                            }}
+                          >
+                            <span className="al-popover-item-left">
+                              <Trash2 size={14} aria-hidden="true" />
+                              <span>Delete Old Archive</span>
+                            </span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
             </header>
 
@@ -781,7 +854,10 @@ export default function ActivityLogWorkspace({
                         <UnifiedSelect
                           className="al-select"
                           value={departmentFilter}
-                          onChange={(e) => setDepartmentFilter(e.target.value)}
+                          onChange={(e) => {
+                            setDepartmentFilter(e.target.value);
+                            setCurrentPage(1);
+                          }}
                           aria-label="Filter by department"
                           disabled={scope !== "all"}
                           tabIndex={scope === "all" ? 0 : -1}
@@ -806,7 +882,10 @@ export default function ActivityLogWorkspace({
                           role="tab"
                           aria-selected={scope === "all"}
                           className={`al-seg-btn ${scope === "all" ? "active" : ""}`}
-                          onClick={() => setScope("all")}
+                          onClick={() => {
+                            setScope("all");
+                            setCurrentPage(1);
+                          }}
                         >
                           All Accounts
                         </button>
@@ -815,7 +894,10 @@ export default function ActivityLogWorkspace({
                           role="tab"
                           aria-selected={scope === "mine"}
                           className={`al-seg-btn ${scope === "mine" ? "active" : ""}`}
-                          onClick={() => setScope("mine")}
+                          onClick={() => {
+                            setScope("mine");
+                            setCurrentPage(1);
+                          }}
                         >
                           My Activity
                         </button>
@@ -843,7 +925,10 @@ export default function ActivityLogWorkspace({
                         role="tab"
                         aria-selected={active}
                         className={`al-tab-btn ${active ? "active" : ""}`}
-                        onClick={() => setFilter(tab.key)}
+                        onClick={() => {
+                          setFilter(tab.key);
+                          setCurrentPage(1);
+                        }}
                       >
                         <span>{tab.label}</span>
                         <span className="al-tab-count">{count}</span>
@@ -856,12 +941,11 @@ export default function ActivityLogWorkspace({
                 <div ref={tableScrollRef} className={`al-ledger-table-wrap ${loading && hasLoaded ? "is-switching" : ""}`}>
                   <table className={`al-ledger-table ${showActorColumns ? "has-actor-cols" : ""}${dense ? " is-dense" : ""}`}>
                     <colgroup>
-                      <col style={{ width: "76px" }} />
-                      <col style={{ width: "168px" }} />
-                      <col style={{ width: "110px" }} />
-                      {showActorColumns && <col style={{ width: "136px" }} />}
-                      {showActorColumns && <col style={{ width: "120px" }} />}
-                      <col style={{ width: "196px" }} />
+                      <col style={{ width: "74px" }} />
+                      <col style={{ width: "162px" }} />
+                      <col style={{ width: "104px" }} />
+                      {showActorColumns && <col style={{ width: "172px" }} />}
+                      <col style={{ width: "184px" }} />
                       <col />
                     </colgroup>
                     <thead>
@@ -869,19 +953,32 @@ export default function ActivityLogWorkspace({
                         <th className="is-num">ID</th>
                         <th>Date &amp; Time</th>
                         <th>Action</th>
-                        {showActorColumns && <th>Done By</th>}
-                        {showActorColumns && <th>Department</th>}
+                        {showActorColumns && <th>Actor &amp; Dept</th>}
                         <th>Affected Record</th>
                         <th>Details</th>
                       </tr>
                     </thead>
                     <tbody key={`${scope}-${showArchived ? "arch" : "act"}`} className="al-ledger-tbody">
                       {loading && !hasLoaded ? (
-                        <TableLoadingRows colSpan={showActorColumns ? 7 : 5} rows={6} />
+                        <TableLoadingRows colSpan={showActorColumns ? 6 : 5} rows={6} />
                       ) : filteredLogs.length === 0 ? (
                         <tr>
-                          <td colSpan={showActorColumns ? 7 : 5} className="al-empty-cell">
-                            No matching audit events found for the current filters.
+                          <td colSpan={showActorColumns ? 6 : 5} className="al-empty-cell">
+                            <div>No matching audit events found for the current filters.</div>
+                            {(search || filter !== "All" || departmentFilter !== "All Departments") && (
+                              <button
+                                type="button"
+                                className="al-btn al-btn-secondary"
+                                style={{ marginTop: 10 }}
+                                onClick={() => {
+                                  setSearch("");
+                                  setFilter("All");
+                                  setDepartmentFilter("All Departments");
+                                }}
+                              >
+                                Reset Filters
+                              </button>
+                            )}
                           </td>
                         </tr>
                       ) : (
@@ -911,12 +1008,12 @@ export default function ActivityLogWorkspace({
                                 </span>
                               </td>
                               {showActorColumns && (
-                                <td className="is-mono al-cell-truncate" title={log.performedBy}>
-                                  {log.performedBy}
+                                <td>
+                                  <div className="al-actor-cell" title={`${log.performedBy} · ${log.department}`}>
+                                    <span className="al-actor-name">{log.performedBy}</span>
+                                    <span className="al-actor-dept">{log.department}</span>
+                                  </div>
                                 </td>
-                              )}
-                              {showActorColumns && (
-                                <td className="al-cell-muted">{log.department}</td>
                               )}
                               <td className="is-mono al-cell-truncate" title={log.affected}>
                                 {log.affected}
@@ -1123,7 +1220,6 @@ export default function ActivityLogWorkspace({
       <ConfirmPopupModal
         open={confirmPurgeOpen}
         kind="danger"
-        eyebrow="Archive Cleanup"
         title="Delete Old Archived Logs"
         message="Permanently delete all activity records archived for more than 30 days? This action cannot be undone."
         confirmLabel="Delete Archived Logs"

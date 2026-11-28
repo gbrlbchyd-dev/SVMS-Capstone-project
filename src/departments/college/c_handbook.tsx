@@ -8,7 +8,7 @@ export default function CollegeHandbook() {
 
   return (
     <div className="app-container">
-      <AppHeader moduleName="College - Student Handbook" accent="#6ee7b7" />
+      <AppHeader moduleName="College - Student Handbook" accent="#12472d" />
       <div className="lower-layout">
         <CollegeSideMenu
           hovered={hovered}

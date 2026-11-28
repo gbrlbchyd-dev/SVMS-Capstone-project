@@ -75,7 +75,9 @@ function autoStartBackendServer(): Plugin {
         } else {
           serverProcess.kill()
         }
-      } catch (_) {}
+      } catch {
+        // Ignore server shutdown errors during cleanup
+      }
       serverProcess = null
     }
   }

@@ -8,7 +8,7 @@ export default function ElementaryHandbook() {
 
   return (
     <div className="app-container">
-      <AppHeader moduleName="Elementary - Student Handbook" accent="#86efac" />
+      <AppHeader moduleName="Elementary - Student Handbook" accent="#12472d" />
       <div className="lower-layout">
         <ElementarySideMenu
           hovered={hovered}

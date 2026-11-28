@@ -7,10 +7,12 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Search,
   Trash2,
   UserPlus,
+  X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import AppHeader from "../components/AppHeader";
 import AdminSidebar from "../components/AdminSidebar";
@@ -19,6 +21,7 @@ import { SettingsBreadcrumb } from "../components/SettingsSubmoduleBar";
 import AssociateSuperAdminModal from "../components/auth/AssociateSuperAdminModal";
 import SubAdminEnrollmentModal from "../components/auth/SubAdminEnrollmentModal";
 import { FloatingPopupToast, PopupAlertBanner, UnifiedModal } from "../components/PopupSystem";
+import { useWorkspaceSearchShortcut } from "../components/TableEnhancements";
 import { CONTACT_NUMBER_MAX_DIGITS, sanitizeContactNumber } from "../lib/contactNumber";
 import { handleFormalNameInput } from "../lib/nameFormat";
 
@@ -177,6 +180,14 @@ export default function UserManagement() {
     DEFAULT_DEPARTMENT_GROUPS.map((dept) => ({ ...dept, users: [] })),
   );
   const [activeFilter, setActiveFilter] = useState<FilterTab>("all");
+  const [searchInput, setSearchInput] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  useWorkspaceSearchShortcut(searchInputRef, () => setSearchInput(""));
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(searchInput.trim().toLowerCase()), 250);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -238,7 +249,7 @@ export default function UserManagement() {
     employeeId: row.employee_id || "—",
     username: row.username || "",
     fullName: row.full_name || "",
-    role: row.position || "Guidance Counselor",
+    role: row.position || "Sub Admin",
     contact: row.contact || "",
     address: row.address || "",
     profile: row.profile || "",
@@ -662,24 +673,46 @@ export default function UserManagement() {
   };
 
   // ── Filtering & Derived Counts ──────────────────────────────────────────────
-  const filteredAssociates = associateSuperAdmins;
+  const filteredAssociates = useMemo(() => {
+    if (!debouncedSearch) return associateSuperAdmins;
+    return associateSuperAdmins.filter((a) =>
+      `${a.full_name || ""} ${a.username || ""} ${a.email || ""}`
+        .toLowerCase()
+        .includes(debouncedSearch),
+    );
+  }, [associateSuperAdmins, debouncedSearch]);
 
   const filteredDepartments = useMemo(() => {
     return depts
-      .map((dept) => ({
-        ...dept,
-        hasAnyCounselor: dept.users.length > 0,
-      }))
+      .map((dept) => {
+        const hasAnyCounselor = dept.users.length > 0;
+        const matchedUsers = !debouncedSearch
+          ? dept.users
+          : dept.users.filter((u) =>
+            `${u.fullName ?? ""} ${u.username ?? ""} ${u.email ?? ""} ${u.role ?? ""} ${dept.name ?? ""}`
+              .toLowerCase()
+              .includes(debouncedSearch),
+          );
+        return {
+          ...dept,
+          hasAnyCounselor,
+          users: matchedUsers,
+          deptMatchesQuery: !debouncedSearch || String(dept.name ?? "").toLowerCase().includes(debouncedSearch),
+        };
+      })
       .filter((dept) => {
         if (activeFilter === "counselors") {
           return dept.users.length > 0;
         }
         if (activeFilter === "vacant") {
-          return !dept.hasAnyCounselor;
+          return !dept.hasAnyCounselor && dept.deptMatchesQuery;
+        }
+        if (debouncedSearch) {
+          return dept.users.length > 0 || dept.deptMatchesQuery;
         }
         return true;
       });
-  }, [activeFilter, depts]);
+  }, [activeFilter, debouncedSearch, depts]);
 
   const totalCounselors = useMemo(
     () => depts.reduce((sum, dept) => sum + dept.users.length, 0),
@@ -693,7 +726,7 @@ export default function UserManagement() {
   const activeAssociatesCount = useMemo(
     () =>
       associateSuperAdmins.filter(
-        (account) => Boolean(account.is_active) && !Boolean(account.permanently_disabled),
+        (account) => Boolean(account.is_active) && !account.permanently_disabled,
       ).length,
     [associateSuperAdmins],
   );
@@ -710,7 +743,7 @@ export default function UserManagement() {
 
   return (
     <div className="um-page">
-      <AppHeader moduleName="Super Admin - User Management" accent="#22c55e" />
+      <AppHeader moduleName="Super Admin - User Management" accent="#12472d" />
 
       <div className="um-lower">
         <AdminSidebar variant="super-admin" />
@@ -759,47 +792,73 @@ export default function UserManagement() {
             <div className={`rpt-switch-stage ${settingsSwitch.switchDirClass}`} style={{ display: "flex", flexDirection: "column", gap: 16 }}>
               {/* Quick-Filter Scope Strip */}
               <section className="um-toolbar" aria-label="Account filters">
-                <div className="um-filter-pills" role="tablist" aria-label="Account role filter">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeFilter === "all"}
-                    className={`um-filter-pill${activeFilter === "all" ? " is-active" : ""}`}
-                    onClick={() => setActiveFilter("all")}
-                  >
-                    All Accounts
-                    <span className="um-pill-count">{totalSuperAdminsCount + totalCounselors}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeFilter === "super-admins"}
-                    className={`um-filter-pill${activeFilter === "super-admins" ? " is-active" : ""}`}
-                    onClick={() => setActiveFilter("super-admins")}
-                  >
-                    Super Admins
-                    <span className="um-pill-count">{totalSuperAdminsCount}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeFilter === "counselors"}
-                    className={`um-filter-pill${activeFilter === "counselors" ? " is-active" : ""}`}
-                    onClick={() => setActiveFilter("counselors")}
-                  >
-                    Department Counselors
-                    <span className="um-pill-count">{totalCounselors}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeFilter === "vacant"}
-                    className={`um-filter-pill${activeFilter === "vacant" ? " is-active" : ""}`}
-                    onClick={() => setActiveFilter("vacant")}
-                  >
-                    Vacant Departments
-                    <span className="um-pill-count">{vacantDepartmentsCount}</span>
-                  </button>
+                <div className="um-toolbar-left">
+                  <div className="um-search-box">
+                    <Search size={15} className="um-search-icon" aria-hidden="true" />
+                    <input
+                      ref={searchInputRef}
+                      type="text"
+                      className="um-search-input"
+                      aria-label="Search user accounts"
+                      placeholder="Search name, @username, ID, dept (/ or Ctrl+K)..."
+                      value={searchInput}
+                      onChange={(e) => setSearchInput(e.target.value)}
+                    />
+                    {searchInput && (
+                      <button
+                        type="button"
+                        className="um-search-clear"
+                        onClick={() => setSearchInput("")}
+                        aria-label="Clear search"
+                        title="Clear search"
+                      >
+                        <X size={14} aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="um-filter-pills" role="tablist" aria-label="Account role filter">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeFilter === "all"}
+                      className={`um-filter-pill${activeFilter === "all" ? " is-active" : ""}`}
+                      onClick={() => setActiveFilter("all")}
+                    >
+                      All Accounts
+                      <span className="um-pill-count">{totalSuperAdminsCount + totalCounselors}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeFilter === "super-admins"}
+                      className={`um-filter-pill${activeFilter === "super-admins" ? " is-active" : ""}`}
+                      onClick={() => setActiveFilter("super-admins")}
+                    >
+                      Super Admins
+                      <span className="um-pill-count">{totalSuperAdminsCount}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeFilter === "counselors"}
+                      className={`um-filter-pill${activeFilter === "counselors" ? " is-active" : ""}`}
+                      onClick={() => setActiveFilter("counselors")}
+                    >
+                      Department Counselors
+                      <span className="um-pill-count">{totalCounselors}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeFilter === "vacant"}
+                      className={`um-filter-pill${activeFilter === "vacant" ? " is-active" : ""}`}
+                      onClick={() => setActiveFilter("vacant")}
+                    >
+                      Vacant Departments
+                      <span className="um-pill-count">{vacantDepartmentsCount}</span>
+                    </button>
+                  </div>
                 </div>
 
                 <span className="um-toolbar-meta um-mono">
@@ -1063,8 +1122,24 @@ export default function UserManagement() {
                           </div>
                         ) : (
                           <div className="um-empty-panel">
-                            No Associate Super Admins are enrolled yet. Add an associate above to
-                            delegate backup oversight protected by 2FA.
+                            <div>
+                              {debouncedSearch
+                                ? `No associate accounts match "${searchInput.trim()}".`
+                                : "No Associate Super Admins are enrolled yet. Add an associate above to delegate backup oversight protected by 2FA."}
+                            </div>
+                            {debouncedSearch && (
+                              <button
+                                type="button"
+                                className="um-btn um-btn-secondary"
+                                style={{ marginTop: 10 }}
+                                onClick={() => {
+                                  setSearchInput("");
+                                  setActiveFilter("all");
+                                }}
+                              >
+                                Reset Filters
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -1098,9 +1173,26 @@ export default function UserManagement() {
                           </div>
                         ) : filteredDepartments.length === 0 ? (
                           <div className="um-empty-panel">
-                            {activeFilter === "vacant" && vacantDepartmentsCount === 0
-                              ? "Every academic department currently has an assigned Guidance Counselor."
-                              : "No department counselor records match your selected filter."}
+                            <div>
+                              {activeFilter === "vacant" && vacantDepartmentsCount === 0
+                                ? "Every academic department currently has an assigned Guidance Counselor."
+                                : debouncedSearch
+                                  ? `No department counselor records match "${searchInput.trim()}".`
+                                  : "No department counselor records match your selected filter."}
+                            </div>
+                            {(debouncedSearch || activeFilter !== "all") && (
+                              <button
+                                type="button"
+                                className="um-btn um-btn-secondary"
+                                style={{ marginTop: 10 }}
+                                onClick={() => {
+                                  setSearchInput("");
+                                  setActiveFilter("all");
+                                }}
+                              >
+                                Reset Filters
+                              </button>
+                            )}
                           </div>
                         ) : (
                           <div className="um-roster-matrix">
@@ -1127,7 +1219,7 @@ export default function UserManagement() {
                                   {dept.users.length === 0 ? (
                                     <div className="um-vacant-state">
                                       <p className="um-vacant-text">
-                                        No counselor assigned yet — Add a guidance counselor for this
+                                        No sub-admin assigned yet — Add a Sub Admin for this
                                         department.
                                       </p>
                                       <button
@@ -1136,7 +1228,7 @@ export default function UserManagement() {
                                         onClick={() => setNewSubAdminDepartment(dept.name)}
                                       >
                                         <Plus size={15} strokeWidth={1.75} />
-                                        Add Counselor
+                                        Add Sub Admin
                                       </button>
                                     </div>
                                   ) : (
@@ -1150,7 +1242,7 @@ export default function UserManagement() {
                                             <div className="um-counselor-name-block">
                                               <h4 className="um-counselor-name">{user.fullName}</h4>
                                               <p className="um-counselor-role">
-                                                {user.role || "Guidance Counselor"} ·{" "}
+                                                {user.role || "Sub Admin"} ·{" "}
                                                 <span className="um-mono">@{user.username}</span>
                                               </p>
                                             </div>
@@ -1166,9 +1258,9 @@ export default function UserManagement() {
 
                                         <div className="um-counselor-meta-grid">
                                           <div className="um-detail-pair">
-                                            <span className="um-detail-label">Employee ID</span>
-                                            <span className="um-detail-value um-mono">
-                                              {user.employeeId || "—"}
+                                            <span className="um-detail-label">Position</span>
+                                            <span className="um-detail-value">
+                                              {user.role || "Sub Admin"}
                                             </span>
                                           </div>
 
@@ -1358,7 +1450,7 @@ export default function UserManagement() {
             const deptName = newSubAdminDepartment;
             setNewSubAdminDepartment(null);
             await loadUsers();
-            showToast(`Created counselor account with 2FA in ${deptName}.`);
+            showToast(`Created Sub Admin account with 2FA in ${deptName}.`);
           }}
         />
       )}
@@ -1371,7 +1463,6 @@ export default function UserManagement() {
         size="lg"
         className="svms-modal-card--w620"
         tone="emerald"
-        eyebrow={depts.find((d) => d.id === modal.deptId)?.badgeLabel || "Department Counselor"}
         title="Edit Department Counselor"
         subtitle={
           modal.user ? (
@@ -1426,13 +1517,13 @@ export default function UserManagement() {
           </div>
           <div className="svms-popup-field">
             <label className="svms-popup-label" htmlFor="um-edit-role">
-              Title / Position
+              Position
             </label>
             <input
               id="um-edit-role"
               className="svms-popup-input"
               type="text"
-              placeholder="e.g. RGC"
+              placeholder="Sub Admin"
               value={form.role}
               onChange={(e) => setForm((f) => ({ ...f, role: e.target.value }))}
             />
@@ -1501,7 +1592,6 @@ export default function UserManagement() {
         size="lg"
         className="svms-modal-card--w620"
         tone="emerald"
-        eyebrow="Department Account Replacement"
         title="Replace Department Counselor"
         subtitle={
           modal.user ? (
@@ -1610,7 +1700,7 @@ export default function UserManagement() {
           </div>
           <div className="svms-popup-field svms-popup-span-full">
             <label className="svms-popup-label" htmlFor="um-transfer-password">
-              Initial Temporary Password (min. 8 characters)
+              Password (min. 8 characters)
             </label>
             <input
               id="um-transfer-password"
@@ -1634,7 +1724,6 @@ export default function UserManagement() {
         role="alertdialog"
         size="sm"
         tone="danger"
-        eyebrow="Account Removal"
         title="Remove Department Counselor"
         icon={<Trash2 size={19} />}
         footer={
@@ -1690,7 +1779,6 @@ export default function UserManagement() {
         busy={Boolean(associateToMakePrimary && updatingAssociateId === associateToMakePrimary.id)}
         size="md"
         tone="warning"
-        eyebrow="Main Super Admin Transfer"
         title="Transfer Main Super Admin Role"
         subtitle={
           associateToMakePrimary ? (
@@ -1783,7 +1871,6 @@ export default function UserManagement() {
         role="alertdialog"
         size="sm"
         tone={associateToToggle?.nextActive ? "info" : "warning"}
-        eyebrow="Associate Access Control"
         title={associateToToggle?.nextActive ? "Restore Associate Access" : "Suspend Associate Access"}
         icon={associateToToggle?.nextActive ? <RotateCcw size={19} /> : <Ban size={19} />}
         footer={
@@ -1815,7 +1902,7 @@ export default function UserManagement() {
         {associateToToggle && (
           <PopupAlertBanner kind={associateToToggle.nextActive ? "info" : "warning"} compact>
             {associateToToggle.nextActive ? (
-              Boolean(associateToToggle.account.permanently_disabled) ? (
+              associateToToggle.account.permanently_disabled ? (
                 <>
                   Restore sign-in access for{" "}
                   <strong>
@@ -1857,7 +1944,6 @@ export default function UserManagement() {
         onClose={() => setRestoredAssociateRecovery(null)}
         size="md"
         tone="emerald"
-        eyebrow="Emergency Access Vault"
         title="Associate Access & Recovery Keys Restored"
         icon={<RotateCcw size={19} />}
         footer={
@@ -1934,7 +2020,6 @@ export default function UserManagement() {
         role="alertdialog"
         size="sm"
         tone="danger"
-        eyebrow="Remove Access"
         title="Remove Associate Access"
         icon={<AlertTriangle size={19} />}
         footer={
@@ -1982,7 +2067,6 @@ export default function UserManagement() {
         role="alertdialog"
         size="sm"
         tone="danger"
-        eyebrow="Permanent Account Deletion"
         title="Delete Associate Super Admin Account"
         icon={<Trash2 size={19} />}
         footer={

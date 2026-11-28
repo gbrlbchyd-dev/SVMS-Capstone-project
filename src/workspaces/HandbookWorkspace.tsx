@@ -105,7 +105,7 @@ function formatDateTime(iso: string): string {
 function stripMarkdownQuick(md: string): string {
   return md
     .replace(/^:::\s*[a-zA-Z0-9_-]*.*$/gm, " ")
-    .replace(/[#>*_`~|\[\]()]/g, " ")
+    .replace(/[#>*_`~|[\]()]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -202,7 +202,10 @@ export default function HandbookWorkspace({
   );
 
   useEffect(() => {
-    fetchHandbook(selectedScope);
+    const timer = window.setTimeout(() => {
+      void fetchHandbook(selectedScope);
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [fetchHandbook, selectedScope]);
 
   useEffect(() => {

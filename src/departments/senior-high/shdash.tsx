@@ -7,11 +7,11 @@ export default function ShDashboard() {
       deptTitle="Senior High School"
       apiDepartment="Senior High School"
       headerModuleName="Senior High School Department"
-      headerAccent="#bef264"
+      headerAccent="#12472d"
       grades={["Grade 11", "Grade 12"]}
       periods={["1st Term", "2nd Term", "3rd Term"]}
       badgeLabel="SH"
-      badgeStyle={{ bg: "hsl(38, 90%, 92%)", color: "hsl(38, 70%, 35%)" }}
+      badgeStyle={{ bg: "#f2f7f4", color: "#12472d" }}
       sidebarWidth={SIDEBAR_COLLAPSED_WIDTH}
       renderSidebar={(hovered, setHovered) => (
         <ShSideMenu hovered={hovered} onHoverChange={setHovered} />

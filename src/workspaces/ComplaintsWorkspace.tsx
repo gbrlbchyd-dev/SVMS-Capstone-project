@@ -22,10 +22,11 @@ import {
 } from "lucide-react";
 import AppHeader from "../components/AppHeader";
 import EvidencePhoneUploadModal, { type TransferredEvidenceFile } from "../components/EvidencePhoneUploadModal";
-import { UnifiedModal } from "../components/PopupSystem";
+import { PopupAlertBanner, UnifiedModal } from "../components/PopupSystem";
 import ReportShellHeader from "../components/ReportShellHeader";
 import StagePipelineRail from "../components/StagePipelineRail";
 import { SHS_STRAND_OPTIONS, isSeniorHighDepartment } from "../lib/shsStrands";
+import { useUnsavedChangesWarning } from "../lib/useUnsavedChangesWarning";
 import { TablePanelControls, useTableLayoutPrefs } from "../components/TableEnhancements";
 import UnifiedSelect from "../components/UnifiedSelect";
 import { UnifiedDatePicker, UnifiedTimePicker } from "../components/UnifiedDateTimePicker";
@@ -110,6 +111,8 @@ interface Respondent {
 }
 
 interface Step1Data {
+  filingPerspective?: "self" | "behalf" | "anonymous";
+  complainantRole?: string;
   isAffected: boolean;
   fullName: string;
   studentNumber: string;
@@ -202,12 +205,70 @@ const findStudentByNumber = (list: StudentOption[], typedNumber: string) => {
   return list.find((s) => sanitizeStudentNumber(s.student_number) === normalized);
 };
 
+interface ComplaintDraftPayload {
+  step: ComplaintStage;
+  step1: Step1Data;
+  step2: Omit<Step2Data, "evidenceFiles">;
+  savedAt: string;
+}
+
+function readStoredComplaintDraft(storageKey: string): ComplaintDraftPayload | null {
+  try {
+    const raw = sessionStorage.getItem(storageKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ComplaintDraftPayload>;
+    if (!parsed || !parsed.step1 || !parsed.step2) return null;
+    return {
+      step: parsed.step === 2 || parsed.step === 3 || parsed.step === 4 ? parsed.step : 1,
+      step1: {
+        ...parsed.step1,
+        filingPerspective: parsed.step1.filingPerspective || (parsed.step1.isAffected ? "self" : "behalf"),
+        complainantRole: parsed.step1.complainantRole || "Student",
+      },
+      step2: parsed.step2,
+      savedAt: String(parsed.savedAt || ""),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function hasComplaintDraftContent(step1: Step1Data, step2: Step2Data, fixedDepartment: string): boolean {
+  if (
+    step1.filingPerspective === "anonymous" ||
+    step1.fullName.trim() ||
+    step1.studentNumber.trim() ||
+    step1.contactNumber.trim() ||
+    step1.email.trim() ||
+    step1.section.trim() ||
+    (!fixedDepartment && step1.department.trim())
+  ) {
+    return true;
+  }
+  if (step1.victims.some((v) => v.name.trim() || v.studentNumber.trim())) return true;
+  if (step1.respondents.some((r) => r.name.trim() || r.student_number.trim() || r.section.trim())) return true;
+  if (step1.witnesses.some((w) => w.name.trim() || w.contact.trim())) return true;
+  return Boolean(
+    step2.dateOfIncident ||
+    step2.timeOfIncident ||
+    step2.location.trim() ||
+    step2.natureComplaint.length > 0 ||
+    step2.natureOther.trim() ||
+    step2.narration.trim() ||
+    step2.additionalRemarks.trim() ||
+    step2.certified ||
+    step2.evidenceFiles.length > 0,
+  );
+}
+
 export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) {
   const config = REPORT_ROLE_CONFIG[role];
   const fixedDepartment = COMPLAINT_DEPT_BY_ROLE[role] || "";
   const isSuperAdmin = !fixedDepartment;
 
   const emptyStep1 = (): Step1Data => ({
+    filingPerspective: "self",
+    complainantRole: "Student",
     isAffected: true,
     fullName: "",
     studentNumber: "",
@@ -270,6 +331,40 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
   } = useHandbookOffenseOptions(NATURE_OPTIONS);
 
   const subSwitch = useReportSubmoduleSwitch(role, "complain");
+  const draftStorageKey = `svms:complaint-draft:${role}`;
+  const [pendingDraft, setPendingDraft] = useState<ComplaintDraftPayload | null>(() =>
+    readStoredComplaintDraft(draftStorageKey),
+  );
+  const isFormDirty = useMemo(
+    () => hasComplaintDraftContent(step1, step2, fixedDepartment),
+    [step1, step2, fixedDepartment],
+  );
+
+  useUnsavedChangesWarning(isFormDirty);
+
+  useEffect(() => {
+    if (pendingDraft) return;
+    const timer = window.setTimeout(() => {
+      try {
+        if (!isFormDirty) {
+          sessionStorage.removeItem(draftStorageKey);
+          return;
+        }
+        const { evidenceFiles: _omit, ...serializableStep2 } = step2;
+        void _omit;
+        const payload: ComplaintDraftPayload = {
+          step,
+          step1,
+          step2: serializableStep2,
+          savedAt: new Date().toISOString(),
+        };
+        sessionStorage.setItem(draftStorageKey, JSON.stringify(payload));
+      } catch {
+        // Ignore sessionStorage quota or restriction errors
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [draftStorageKey, isFormDirty, pendingDraft, step, step1, step2]);
 
   useEffect(() => {
     const onImported = () => setStudentRefreshTick((t) => t + 1);
@@ -310,8 +405,10 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
 
   // Readiness & visible 4-stage filing process tracking
   const { checklist, stages } = useMemo(() => {
-    const complainantOk = Boolean(step1.fullName.trim() && step1.department);
-    const affectedOk = step1.isAffected || step1.victims.some((v) => v.name.trim());
+    const isAnonymousMode = step1.filingPerspective === "anonymous";
+    const isStudentAffiliation = !isAnonymousMode && (step1.complainantRole || "Student") === "Student";
+    const complainantOk = isAnonymousMode || Boolean(step1.fullName.trim() && (isStudentAffiliation ? step1.department : true));
+    const affectedOk = step1.isAffected || isAnonymousMode || step1.victims.some((v) => v.name.trim());
     const respondentsOk =
       step1.respondents.length > 0 && step1.respondents.every((r) => Boolean(r.name.trim()));
     const incidentOk = Boolean(
@@ -351,9 +448,18 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
         },
       ],
       checklist: [
-        { label: "Complainant identity & dept.", done: complainantOk, stage: 1 as ComplaintStage },
         {
-          label: step1.isAffected ? "Self-affected party" : "Victim details",
+          label: step1.filingPerspective === "anonymous" ? "Anonymous informant (no account)" : "Complainant identity & dept.",
+          done: complainantOk,
+          stage: 1 as ComplaintStage,
+        },
+        {
+          label:
+            step1.filingPerspective === "anonymous"
+              ? "Optional victim details"
+              : step1.isAffected
+                ? "Self-affected party"
+                : "Victim details",
           done: affectedOk,
           stage: 1 as ComplaintStage,
         },
@@ -642,16 +748,21 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
 
   const handleSubmitComplaint = async () => {
     const respondents = Array.isArray(step1.respondents) ? step1.respondents : [];
+    const isAnonymousMode = step1.filingPerspective === "anonymous";
+    const complainantRoleValue = isAnonymousMode ? "Anonymous Informant" : (step1.complainantRole || "Student");
+    const isStudentAffiliation = !isAnonymousMode && complainantRoleValue === "Student";
 
-    if (!step1.fullName.trim() || !step1.department) {
+    if (!isAnonymousMode && (!step1.fullName.trim() || (isStudentAffiliation && !step1.department))) {
       setStatusMessage({
         type: "error",
         title: "Missing complainant details",
-        message: "Complete the complainant name and department before submitting.",
+        message: isStudentAffiliation
+          ? "Complete the complainant name and department before submitting."
+          : "Enter the complainant name before submitting.",
       });
       return;
     }
-    if (step1.studentNumber.trim()) {
+    if (!isAnonymousMode && step1.studentNumber.trim()) {
       const complainantLrnError = validateStudentNumberForDepartment(
         step1.studentNumber,
         fixedDepartment || step1.department,
@@ -665,7 +776,7 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
         return;
       }
     }
-    if (step1.contactNumber && !isValidPhone(step1.contactNumber)) {
+    if (!isAnonymousMode && step1.contactNumber && !isValidPhone(step1.contactNumber)) {
       setStatusMessage({
         type: "error",
         title: "Invalid contact number",
@@ -673,7 +784,7 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
       });
       return;
     }
-    if (step1.email && !isValidGmail(step1.email)) {
+    if (!isAnonymousMode && step1.email && !isValidGmail(step1.email)) {
       setStatusMessage({
         type: "error",
         title: "Invalid email address",
@@ -681,7 +792,7 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
       });
       return;
     }
-    if (!step1.isAffected) {
+    if (!isAnonymousMode && !step1.isAffected) {
       if (step1.victims.length === 0) {
         setStatusMessage({
           type: "error",
@@ -690,6 +801,8 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
         });
         return;
       }
+    }
+    if (!step1.isAffected && step1.victims.length > 0) {
       const incompleteVictim = step1.victims.some(
         (v) => !v.name || !v.studentNumber || !v.department || !v.year_level || !v.section,
       );
@@ -775,22 +888,27 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
 
     setIsSubmitting(true);
     try {
-      const complainantDept = fixedDepartment || step1.department;
+      const complainantDept = isAnonymousMode ? "" : (fixedDepartment || step1.department);
       const payload = {
         encoded_by: `${sessionStorage.getItem("username") || localStorage.getItem("username") || "Unknown"} (${sessionStorage.getItem("role") || localStorage.getItem("role") || "Unknown"}${sessionStorage.getItem("department") || localStorage.getItem("department") ? `, ${sessionStorage.getItem("department") || localStorage.getItem("department")}` : ""})`,
-        is_affected_person: step1.isAffected ? 1 : step1.victims.length,
-        complainant_name: step1.fullName,
-        complainant_student_number: step1.studentNumber,
-        complainant_gender: step1.gender,
-        complainant_relationship:
-          step1.relationship === "Other" ? step1.relationshipOther : step1.relationship,
-        complainant_contact: step1.contactNumber,
-        complainant_email: step1.email,
-        complainant_year_level: step1.year_level,
-        complainant_strand: isSeniorHighDepartment(complainantDept) ? step1.strand : "",
-        complainant_section: step1.section,
+        is_anonymous: isAnonymousMode,
+        is_affected_person: isAnonymousMode ? step1.victims.length : step1.isAffected ? 1 : step1.victims.length,
+        complainant_name: isAnonymousMode ? "Anonymous Informant" : step1.fullName,
+        complainant_role: complainantRoleValue,
+        complainant_student_number: isAnonymousMode ? "" : step1.studentNumber,
+        complainant_gender: isAnonymousMode ? "" : step1.gender,
+        complainant_relationship: isAnonymousMode
+          ? "Anonymous Informant"
+          : step1.relationship === "Other"
+            ? step1.relationshipOther
+            : step1.relationship,
+        complainant_contact: isAnonymousMode ? "" : step1.contactNumber,
+        complainant_email: isAnonymousMode ? "" : step1.email,
+        complainant_year_level: isAnonymousMode ? "" : step1.year_level,
+        complainant_strand: !isAnonymousMode && isSeniorHighDepartment(complainantDept) ? step1.strand : "",
+        complainant_section: isAnonymousMode ? "" : step1.section,
         complainant_department: complainantDept,
-        victims: step1.isAffected
+        victims: !isAnonymousMode && step1.isAffected
           ? [
             {
               student_id: undefined,
@@ -815,7 +933,7 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
             section: v.section,
             contact_number: v.contactNumber,
           })),
-        victim_names: step1.isAffected
+        victim_names: !isAnonymousMode && step1.isAffected
           ? step1.fullName
           : step1.victims.map((v) => v.name).filter(Boolean).join(", "),
         respondents: respondents.map((r) => ({
@@ -879,6 +997,12 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
       if (!response.ok) throw new Error(result.error || "Failed to submit complaint.");
 
       window.dispatchEvent(new CustomEvent("svms_incident_updated"));
+      try {
+        sessionStorage.removeItem(draftStorageKey);
+      } catch {
+        // Ignore storage cleanup failures
+      }
+      setPendingDraft(null);
       setStep1(emptyStep1());
       setStep2(emptyStep2());
       goToStep(1);
@@ -918,6 +1042,47 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
                   : `Document formal incident complaints and digital evidence within ${config.roleLabel}.`
               }
             />
+
+            {pendingDraft && (
+              <PopupAlertBanner
+                kind="info"
+                title="Unsaved Complaint Draft Recovered"
+                message={`An in-progress complaint draft${pendingDraft.savedAt ? ` (saved at ${new Date(pendingDraft.savedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})` : ""} was found for this session. Local file attachments must be re-selected.`}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="rpt-btn rpt-btn-primary rpt-btn-sm"
+                    onClick={() => {
+                      setStep1({ ...emptyStep1(), ...pendingDraft.step1 });
+                      setStep2({
+                        ...emptyStep2(),
+                        ...pendingDraft.step2,
+                        evidenceFiles: [],
+                      });
+                      setStep(pendingDraft.step);
+                      setPendingDraft(null);
+                    }}
+                  >
+                    Restore Draft
+                  </button>
+                  <button
+                    type="button"
+                    className="rpt-btn rpt-btn-ghost rpt-btn-sm"
+                    onClick={() => {
+                      try {
+                        sessionStorage.removeItem(draftStorageKey);
+                      } catch {
+                        // Ignore storage errors
+                      }
+                      setPendingDraft(null);
+                    }}
+                  >
+                    Discard Draft
+                  </button>
+                </div>
+              </PopupAlertBanner>
+            )}
 
             <div key={`${role}-complain`} className={`rpt-grid rpt-switch-stage ${subSwitch.switchDirClass}${railCollapsed ? " is-rail-collapsed" : ""}`}>
               {/* Primary 70% Two-Step Intake Form */}
@@ -968,36 +1133,65 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
                           </h3>
                         </div>
                         <div className="rpt-form-section-body">
-                          <div className="rpt-check-grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))" }}>
-                            <label className={`rpt-check-card ${step1.isAffected ? "is-checked" : ""}`}>
+                          <div className="rpt-check-grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}>
+                            <label className={`rpt-check-card ${(step1.filingPerspective ?? (step1.isAffected ? "self" : "behalf")) === "self" ? "is-checked" : ""}`}>
                               <input
                                 type="radio"
-                                name="isAffected"
-                                checked={step1.isAffected}
+                                name="filingPerspective"
+                                checked={(step1.filingPerspective ?? (step1.isAffected ? "self" : "behalf")) === "self"}
                                 onChange={() =>
                                   setStep1((prev) => ({
                                     ...prev,
+                                    filingPerspective: "self",
                                     isAffected: true,
+                                    complainantRole: "Student",
                                     relationship: "Self",
                                   }))
                                 }
                               />
                               <span>Yes, I am the affected person</span>
                             </label>
-                            <label className={`rpt-check-card ${!step1.isAffected ? "is-checked" : ""}`}>
+                            <label className={`rpt-check-card ${(step1.filingPerspective ?? (step1.isAffected ? "self" : "behalf")) === "behalf" ? "is-checked" : ""}`}>
                               <input
                                 type="radio"
-                                name="isAffected"
-                                checked={!step1.isAffected}
+                                name="filingPerspective"
+                                checked={(step1.filingPerspective ?? (step1.isAffected ? "self" : "behalf")) === "behalf"}
                                 onChange={() =>
                                   setStep1((prev) => ({
                                     ...prev,
+                                    filingPerspective: "behalf",
                                     isAffected: false,
-                                    relationship: prev.relationship === "Self" ? "" : prev.relationship,
+                                    relationship: prev.relationship === "Self" || prev.relationship === "Anonymous Informant" ? "" : prev.relationship,
                                   }))
                                 }
                               />
                               <span>No, I am filing on someone else&apos;s behalf</span>
+                            </label>
+                            <label className={`rpt-check-card ${step1.filingPerspective === "anonymous" ? "is-checked" : ""}`}>
+                              <input
+                                type="radio"
+                                name="filingPerspective"
+                                checked={step1.filingPerspective === "anonymous"}
+                                onChange={() =>
+                                  setStep1((prev) => ({
+                                    ...prev,
+                                    filingPerspective: "anonymous",
+                                    isAffected: false,
+                                    complainantRole: "Anonymous Informant",
+                                    fullName: "",
+                                    studentNumber: "",
+                                    gender: "",
+                                    contactNumber: "",
+                                    email: "",
+                                    year_level: "",
+                                    strand: "",
+                                    section: "",
+                                    relationship: "Anonymous Informant",
+                                    relationshipOther: "",
+                                  }))
+                                }
+                              />
+                              <span>Anonymous Informant (No Account)</span>
                             </label>
                           </div>
                         </div>
@@ -1012,202 +1206,249 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
                           </h3>
                         </div>
                         <div className="rpt-form-section-body">
-                          <div className="rpt-form-grid">
-                            <div className="rpt-field">
-                              <label className="rpt-label">
-                                Full Name <span className="rpt-req">*</span>
-                              </label>
-                              <StudentNameInput
-                                value={step1.fullName}
-                                students={students}
-                                onChange={(val) => setStep1((prev) => ({ ...prev, fullName: val }))}
-                                onSelect={fillComplainant}
-                              />
-                            </div>
-
-                            <div className="rpt-field">
-                              <label className="rpt-label">
-                                {getStudentIdFieldLabel(fixedDepartment || step1.department)} <span className="rpt-req">*</span>
-                              </label>
-                              <input
-                                className="rpt-input"
-                                inputMode={isDepEdDepartment(fixedDepartment || step1.department) ? "numeric" : "text"}
-                                maxLength={getStudentIdMaxLength(fixedDepartment || step1.department)}
-                                placeholder={getStudentIdPlaceholder(fixedDepartment || step1.department)}
-                                value={step1.studentNumber}
-                                onChange={(e) => selectComplainantByNumber(e.target.value)}
-                              />
-                            </div>
-
-                            <div className="rpt-field">
-                              <label className="rpt-label">
-                                Gender <span className="rpt-req">*</span>
-                              </label>
-                              <UnifiedSelect
-                                className="rpt-select"
-                                value={step1.gender}
-                                onChange={(e) => setStep1((prev) => ({ ...prev, gender: e.target.value }))}
-                              >
-                                <option value="">Select gender</option>
-                                <option value="Male">Male</option>
-                                <option value="Female">Female</option>
-                              </UnifiedSelect>
-                            </div>
-
-                            <div className="rpt-field">
-                              <label className="rpt-label">
-                                Contact Number {isSuperAdmin && <span className="rpt-req">*</span>}
-                              </label>
-                              <input
-                                className="rpt-input"
-                                inputMode="numeric"
-                                maxLength={11}
-                                placeholder="09XXXXXXXXX"
-                                value={step1.contactNumber}
-                                onChange={(e) =>
-                                  setStep1((prev) => ({
-                                    ...prev,
-                                    contactNumber: sanitizePhone(e.target.value),
-                                  }))
-                                }
-                              />
-                            </div>
-
-                            <div className="rpt-field">
-                              <label className="rpt-label">
-                                Department <span className="rpt-req">*</span>
-                              </label>
-                              <UnifiedSelect
-                                className="rpt-select"
-                                value={step1.department}
-                                disabled={!isSuperAdmin}
-                                onChange={(e) =>
-                                  setStep1((prev) => ({
-                                    ...prev,
-                                    department: e.target.value,
-                                    year_level: "",
-                                    strand: isSeniorHighDepartment(e.target.value) ? prev.strand : "",
-                                  }))
-                                }
-                              >
-                                {isSuperAdmin && <option value="">Select department</option>}
-                                {DEPARTMENT_OPTIONS.map((d) => (
-                                  <option key={d} value={d}>
-                                    {d}
-                                  </option>
-                                ))}
-                              </UnifiedSelect>
-                            </div>
-
-                            {isSeniorHighDepartment(fixedDepartment || step1.department) && (
-                              <div className="rpt-field">
-                                <label className="rpt-label">SHS Strand</label>
-                                <UnifiedSelect
-                                  className="rpt-select"
-                                  value={step1.strand}
-                                  onChange={(e) => setStep1((prev) => ({ ...prev, strand: e.target.value }))}
-                                >
-                                  <option value="">Select strand</option>
-                                  {SHS_STRAND_OPTIONS.map((opt) => (
-                                    <option key={opt.code} value={opt.code}>
-                                      {opt.label}
-                                    </option>
-                                  ))}
-                                </UnifiedSelect>
+                          {step1.filingPerspective === "anonymous" ? (
+                            <div
+                              style={{
+                                display: "flex",
+                                alignItems: "flex-start",
+                                gap: 10,
+                                padding: "12px 14px",
+                                borderRadius: 8,
+                                border: "1px solid var(--svms-border-active, #cbd5e1)",
+                                background: "var(--svms-surface-muted, #f8fafc)",
+                                color: "#334155",
+                                fontSize: 13,
+                                lineHeight: 1.5,
+                              }}
+                            >
+                              <ShieldCheck size={17} color="#12472d" style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                              <div>
+                                <strong style={{ color: "#0f172a", display: "block", marginBottom: 2 }}>
+                                  Anonymous Informant Mode — No Student Account or Record Created
+                                </strong>
+                                <span>
+                                  The reporter&apos;s identity, ID number, contact details, and department remain withheld. This complaint is stored without a student record link and routed solely by the Respondent&apos;s (or optional Victim&apos;s) department.
+                                </span>
                               </div>
-                            )}
-
-                            <div className="rpt-field">
-                              <label className="rpt-label">
-                                Year / Grade Level <span className="rpt-req">*</span>
-                              </label>
-                              <UnifiedSelect
-                                className="rpt-select"
-                                value={step1.year_level}
-                                disabled={!step1.department}
-                                onChange={(e) => setStep1((prev) => ({ ...prev, year_level: e.target.value }))}
-                              >
-                                <option value="">
-                                  {step1.department ? "Select level" : "Select department first"}
-                                </option>
-                                {(YEAR_LEVEL_MAP[step1.department] || []).map((yr) => (
-                                  <option key={yr} value={yr}>
-                                    {yr}
-                                  </option>
-                                ))}
-                              </UnifiedSelect>
                             </div>
-
-                            <div className="rpt-field">
-                              <label className="rpt-label">
-                                Section <span className="rpt-req">*</span>
-                              </label>
-                              <input
-                                className="rpt-input"
-                                placeholder="e.g. STEM A"
-                                value={step1.section}
-                                onChange={(e) => setStep1((prev) => ({ ...prev, section: e.target.value }))}
-                              />
-                            </div>
-
-                            <div className="rpt-field">
-                              <label className="rpt-label">Gmail Address (Optional)</label>
-                              <input
-                                className="rpt-input"
-                                type="email"
-                                placeholder="example@gmail.com"
-                                value={step1.email}
-                                onChange={(e) =>
-                                  setStep1((prev) => ({ ...prev, email: sanitizeEmail(e.target.value) }))
-                                }
-                              />
-                            </div>
-                          </div>
-
-                          {!step1.isAffected && (
-                            <div className="rpt-field">
-                              <label className="rpt-label">
-                                Relationship to Affected Party <span className="rpt-req">*</span>
-                              </label>
-                              <div className="rpt-check-grid">
-                                {RELATIONSHIP_OPTIONS.map((opt) => (
-                                  <label
-                                    key={opt}
-                                    className={`rpt-check-card ${step1.relationship === opt ? "is-checked" : ""}`}
+                          ) : (
+                            <>
+                              {step1.filingPerspective === "behalf" && (
+                                <div className="rpt-field" style={{ marginBottom: 14 }}>
+                                  <label className="rpt-label">Complainant Affiliation</label>
+                                  <UnifiedSelect
+                                    className="rpt-select"
+                                    value={step1.complainantRole || "Student"}
+                                    onChange={(e) =>
+                                      setStep1((prev) => ({ ...prev, complainantRole: e.target.value }))
+                                    }
                                   >
-                                    <input
-                                      type="radio"
-                                      name="relationship"
-                                      checked={step1.relationship === opt}
-                                      onChange={() => setStep1((prev) => ({ ...prev, relationship: opt }))}
-                                    />
-                                    <span>{opt}</span>
-                                  </label>
-                                ))}
-                              </div>
-                              {step1.relationship === "Other" && (
-                                <input
-                                  className="rpt-input"
-                                  style={{ marginTop: 8 }}
-                                  placeholder="Specify relationship..."
-                                  value={step1.relationshipOther}
-                                  onChange={(e) =>
-                                    setStep1((prev) => ({ ...prev, relationshipOther: e.target.value }))
-                                  }
-                                />
+                                    <option value="Student">Student (Enrolled)</option>
+                                    <option value="Faculty / Staff">Faculty / Staff (No Student Account)</option>
+                                    <option value="Parent / Guardian">Parent / Guardian (No Student Account)</option>
+                                    <option value="External / Witness">External Informant / Witness (No Account)</option>
+                                  </UnifiedSelect>
+                                </div>
                               )}
-                            </div>
+                              <div className="rpt-form-grid">
+                                <div className="rpt-field">
+                                  <label className="rpt-label">
+                                    Full Name <span className="rpt-req">*</span>
+                                  </label>
+                                  <StudentNameInput
+                                    value={step1.fullName}
+                                    students={(step1.complainantRole || "Student") === "Student" ? students : []}
+                                    onChange={(val) => setStep1((prev) => ({ ...prev, fullName: val }))}
+                                    onSelect={fillComplainant}
+                                  />
+                                </div>
+
+                                <div className="rpt-field">
+                                  <label className="rpt-label">
+                                    {getStudentIdFieldLabel(fixedDepartment || step1.department)}{" "}
+                                    {(step1.complainantRole || "Student") === "Student" ? <span className="rpt-req">*</span> : "(Optional)"}
+                                  </label>
+                                  <input
+                                    className="rpt-input"
+                                    inputMode={isDepEdDepartment(fixedDepartment || step1.department) ? "numeric" : "text"}
+                                    maxLength={getStudentIdMaxLength(fixedDepartment || step1.department)}
+                                    placeholder={getStudentIdPlaceholder(fixedDepartment || step1.department)}
+                                    value={step1.studentNumber}
+                                    onChange={(e) => selectComplainantByNumber(e.target.value)}
+                                  />
+                                </div>
+
+                                <div className="rpt-field">
+                                  <label className="rpt-label">
+                                    Gender {(step1.complainantRole || "Student") === "Student" && <span className="rpt-req">*</span>}
+                                  </label>
+                                  <UnifiedSelect
+                                    className="rpt-select"
+                                    value={step1.gender}
+                                    onChange={(e) => setStep1((prev) => ({ ...prev, gender: e.target.value }))}
+                                  >
+                                    <option value="">Select gender</option>
+                                    <option value="Male">Male</option>
+                                    <option value="Female">Female</option>
+                                  </UnifiedSelect>
+                                </div>
+
+                                <div className="rpt-field">
+                                  <label className="rpt-label">
+                                    Contact Number {isSuperAdmin && <span className="rpt-req">*</span>}
+                                  </label>
+                                  <input
+                                    className="rpt-input"
+                                    inputMode="numeric"
+                                    maxLength={11}
+                                    placeholder="09XXXXXXXXX"
+                                    value={step1.contactNumber}
+                                    onChange={(e) =>
+                                      setStep1((prev) => ({
+                                        ...prev,
+                                        contactNumber: sanitizePhone(e.target.value),
+                                      }))
+                                    }
+                                  />
+                                </div>
+
+                                <div className="rpt-field">
+                                  <label className="rpt-label">
+                                    Department {(step1.complainantRole || "Student") === "Student" && <span className="rpt-req">*</span>}
+                                  </label>
+                                  <UnifiedSelect
+                                    className="rpt-select"
+                                    value={step1.department}
+                                    disabled={!isSuperAdmin}
+                                    onChange={(e) =>
+                                      setStep1((prev) => ({
+                                        ...prev,
+                                        department: e.target.value,
+                                        year_level: "",
+                                        strand: isSeniorHighDepartment(e.target.value) ? prev.strand : "",
+                                      }))
+                                    }
+                                  >
+                                    {isSuperAdmin && <option value="">Select department</option>}
+                                    {DEPARTMENT_OPTIONS.map((d) => (
+                                      <option key={d} value={d}>
+                                        {d}
+                                      </option>
+                                    ))}
+                                  </UnifiedSelect>
+                                </div>
+
+                                {isSeniorHighDepartment(fixedDepartment || step1.department) && (
+                                  <div className="rpt-field">
+                                    <label className="rpt-label">SHS Strand</label>
+                                    <UnifiedSelect
+                                      className="rpt-select"
+                                      value={step1.strand}
+                                      onChange={(e) => setStep1((prev) => ({ ...prev, strand: e.target.value }))}
+                                    >
+                                      <option value="">Select strand</option>
+                                      {SHS_STRAND_OPTIONS.map((opt) => (
+                                        <option key={opt.code} value={opt.code}>
+                                          {opt.label}
+                                        </option>
+                                      ))}
+                                    </UnifiedSelect>
+                                  </div>
+                                )}
+
+                                <div className="rpt-field">
+                                  <label className="rpt-label">
+                                    Year / Grade Level {(step1.complainantRole || "Student") === "Student" && <span className="rpt-req">*</span>}
+                                  </label>
+                                  <UnifiedSelect
+                                    className="rpt-select"
+                                    value={step1.year_level}
+                                    disabled={!step1.department}
+                                    onChange={(e) => setStep1((prev) => ({ ...prev, year_level: e.target.value }))}
+                                  >
+                                    <option value="">
+                                      {step1.department ? "Select level" : "Select department first"}
+                                    </option>
+                                    {(YEAR_LEVEL_MAP[step1.department] || []).map((yr) => (
+                                      <option key={yr} value={yr}>
+                                        {yr}
+                                      </option>
+                                    ))}
+                                  </UnifiedSelect>
+                                </div>
+
+                                <div className="rpt-field">
+                                  <label className="rpt-label">
+                                    Section {(step1.complainantRole || "Student") === "Student" && <span className="rpt-req">*</span>}
+                                  </label>
+                                  <input
+                                    className="rpt-input"
+                                    placeholder="e.g. STEM A"
+                                    value={step1.section}
+                                    onChange={(e) => setStep1((prev) => ({ ...prev, section: e.target.value }))}
+                                  />
+                                </div>
+
+                                <div className="rpt-field">
+                                  <label className="rpt-label">Gmail Address (Optional)</label>
+                                  <input
+                                    className="rpt-input"
+                                    type="email"
+                                    placeholder="example@gmail.com"
+                                    value={step1.email}
+                                    onChange={(e) =>
+                                      setStep1((prev) => ({ ...prev, email: sanitizeEmail(e.target.value) }))
+                                    }
+                                  />
+                                </div>
+                              </div>
+
+                              {!step1.isAffected && (
+                                <div className="rpt-field">
+                                  <label className="rpt-label">
+                                    Relationship to Affected Party <span className="rpt-req">*</span>
+                                  </label>
+                                  <div className="rpt-check-grid">
+                                    {RELATIONSHIP_OPTIONS.map((opt) => (
+                                      <label
+                                        key={opt}
+                                        className={`rpt-check-card ${step1.relationship === opt ? "is-checked" : ""}`}
+                                      >
+                                        <input
+                                          type="radio"
+                                          name="relationship"
+                                          checked={step1.relationship === opt}
+                                          onChange={() => setStep1((prev) => ({ ...prev, relationship: opt }))}
+                                        />
+                                        <span>{opt}</span>
+                                      </label>
+                                    ))}
+                                  </div>
+                                  {step1.relationship === "Other" && (
+                                    <input
+                                      className="rpt-input"
+                                      style={{ marginTop: 8 }}
+                                      placeholder="Specify relationship..."
+                                      value={step1.relationshipOther}
+                                      onChange={(e) =>
+                                        setStep1((prev) => ({ ...prev, relationshipOther: e.target.value }))
+                                      }
+                                    />
+                                  )}
+                                </div>
+                              )}
+                            </>
                           )}
                         </div>
                       </div>
 
-                      {/* Victims (when filing on someone else's behalf) */}
+                      {/* Victims (when filing on someone else's behalf or optionally when anonymous) */}
                       {!step1.isAffected && (
                         <div className="rpt-form-section">
                           <div className="rpt-form-section-head">
                             <h3 className="rpt-form-section-title">
                               <Users size={15} color="#047857" aria-hidden="true" />
-                              Victim(s) / Affected Person(s)
+                              Victim(s) / Affected Person(s){step1.filingPerspective === "anonymous" ? " (Optional)" : ""}
                             </h3>
                             <button type="button" className="rpt-btn rpt-btn-secondary rpt-btn-sm" onClick={addVictim}>
                               <Plus size={14} aria-hidden="true" />

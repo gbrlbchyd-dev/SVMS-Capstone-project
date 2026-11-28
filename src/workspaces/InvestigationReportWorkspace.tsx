@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Download,
+  Eye,
   FileCheck2,
   FileText,
   Paperclip,
@@ -26,6 +27,8 @@ import { UnifiedDatePicker, UnifiedTimePicker } from "../components/UnifiedDateT
 import { classifyCaseOffense, formatCaseReference } from "../lib/caseSeverity";
 import { logActivity } from "../lib/logActivity";
 import { handleFormalNameInput } from "../lib/nameFormat";
+import { useModalClosing } from "../lib/useModalClosing";
+import { useUnsavedChangesWarning } from "../lib/useUnsavedChangesWarning";
 import { FloatingPopupToast, PopupAlertBanner, UnifiedModal } from "../components/PopupSystem";
 import {
   REPORT_ROLE_CONFIG,
@@ -145,6 +148,34 @@ interface EvidenceFile {
   type: string;
   file: File;
   uploaded?: boolean;
+}
+
+interface PreviewAttachmentTarget {
+  id: string;
+  name: string;
+  mimeType: string;
+  url?: string;
+  file?: File;
+}
+
+function inferAttachmentMimeType(name: string, rawMime?: string, sourceUrl?: string): string {
+  const cleanMime = String(rawMime || "").split(";")[0].trim().toLowerCase();
+  if (cleanMime && cleanMime !== "application/octet-stream") return cleanMime;
+  if (sourceUrl && sourceUrl.startsWith("data:")) {
+    const match = /^data:([^;,]+)/i.exec(sourceUrl);
+    if (match?.[1]) return match[1].toLowerCase();
+  }
+  const probe = `${name} ${sourceUrl || ""}`.toLowerCase();
+  if (/\.(png|jpe?g|gif|webp|bmp|svg)(?:$|[?#\s])/i.test(probe)) {
+    const ext = probe.match(/\.(png|jpe?g|gif|webp|bmp|svg)/i)?.[1] || "png";
+    return ext === "jpg" || ext === "jpeg" ? "image/jpeg" : ext === "svg" ? "image/svg+xml" : `image/${ext}`;
+  }
+  if (/\.pdf(?:$|[?#\s])/i.test(probe)) return "application/pdf";
+  if (/\.(mp4|webm|ogg|mov)(?:$|[?#\s])/i.test(probe)) {
+    const ext = probe.match(/\.(mp4|webm|ogg|mov)/i)?.[1] || "mp4";
+    return ext === "mov" ? "video/quicktime" : `video/${ext}`;
+  }
+  return cleanMime || "application/octet-stream";
 }
 
 interface ComplaintSummaryData {
@@ -311,6 +342,13 @@ const PHASES = [
   "Officer Recommendation",
 ];
 
+const PHASE_SUBTITLES = [
+  "Parties, contacts & case intake",
+  "Statements & evidence summary",
+  "Status, hearings & notifications",
+  "Sanction matrix & final sign-off",
+];
+
 const INITIAL: FormDataState = {
   caseRef: "",
   currentStatus: "Under Investigation",
@@ -337,6 +375,81 @@ const INITIAL: FormDataState = {
   officerRemarks: "",
   certified: false,
 };
+
+interface InvDraftEditableFields {
+  currentStatus: InvestigationStatus;
+  hearing1: Hearing;
+  hearing2: Hearing;
+  hasSecondHearing: boolean;
+  personsNotified: Person[];
+  guardianNotified: boolean;
+  guardianName: string;
+  guardianContact: string;
+  guardianNotifiedDate: string;
+  statutoryFramework: string;
+  investigatingOfficer: string;
+  approvingAuthority: string;
+  respondentStatement: string;
+  complainantStatement: string;
+  evidenceSummary: string;
+  recommendedAction: ActionType;
+  actionDetails: string;
+  officerRemarks: string;
+  certified: boolean;
+  respondentContacts: Array<{ id: string; contactNo: string; contactNumber: string }>;
+}
+
+interface InvDraftPayload {
+  currentStep: number;
+  fields: InvDraftEditableFields;
+  savedAt: string;
+}
+
+function extractInvDraftFields(state: FormDataState): InvDraftEditableFields {
+  return {
+    currentStatus: state.currentStatus,
+    hearing1: state.hearing1,
+    hearing2: state.hearing2,
+    hasSecondHearing: state.hasSecondHearing,
+    personsNotified: state.personsNotified,
+    guardianNotified: state.guardianNotified,
+    guardianName: state.guardianName,
+    guardianContact: state.guardianContact,
+    guardianNotifiedDate: state.guardianNotifiedDate,
+    statutoryFramework: state.statutoryFramework,
+    investigatingOfficer: state.investigatingOfficer,
+    approvingAuthority: state.approvingAuthority,
+    respondentStatement: state.respondentStatement,
+    complainantStatement: state.complainantStatement,
+    evidenceSummary: state.evidenceSummary,
+    recommendedAction: state.recommendedAction,
+    actionDetails: state.actionDetails,
+    officerRemarks: state.officerRemarks,
+    certified: state.certified,
+    respondentContacts: state.respondents.map((r) => ({
+      id: r.id,
+      contactNo: r.contactNo,
+      contactNumber: r.contactNumber,
+    })),
+  };
+}
+
+function readStoredInvDraft(storageKey: string): InvDraftPayload | null {
+  try {
+    const raw = sessionStorage.getItem(storageKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<InvDraftPayload>;
+    if (!parsed || !parsed.fields) return null;
+    const stepNum = typeof parsed.currentStep === "number" ? parsed.currentStep : 0;
+    return {
+      currentStep: Math.min(Math.max(0, stepNum), 3),
+      fields: parsed.fields,
+      savedAt: String(parsed.savedAt || ""),
+    };
+  } catch {
+    return null;
+  }
+}
 
 const isPhoneMode = (value: string) => /^\d/.test(value);
 
@@ -665,12 +778,93 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
   const [isExportingNotice, setIsExportingNotice] = useState(false);
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [submitType, setSubmitType] = useState<SubmitType>("finalized");
+  const [previewAttachment, setPreviewAttachment] = useState<PreviewAttachmentTarget | null>(null);
+  const [previewState, setPreviewState] = useState<{
+    id: string;
+    url: string | null;
+    mime: string;
+    loading: boolean;
+    error: string | null;
+  } | null>(null);
+  const closeAttachmentPreview = () => {
+    setPreviewAttachment(null);
+    setPreviewState(null);
+  };
+  const attachmentModal = useModalClosing(
+    Boolean(previewAttachment),
+    closeAttachmentPreview,
+  );
+  const openAttachmentPreview = (target: PreviewAttachmentTarget) => {
+    const inferredMime = inferAttachmentMimeType(target.name, target.mimeType, target.url);
+    const rawUrl = target.url || "";
+    const needsRemoteFetch = !target.file && Boolean(rawUrl) && !rawUrl.startsWith("data:") && !rawUrl.startsWith("blob:");
+    setPreviewAttachment(target);
+    setPreviewState({
+      id: target.id,
+      url: rawUrl.startsWith("data:") || rawUrl.startsWith("blob:") ? rawUrl : null,
+      mime: inferredMime,
+      loading: Boolean(target.file) || needsRemoteFetch,
+      error: null,
+    });
+  };
   const isSuperAdmin = !config.fixedDepartment;
+  const draftStorageKey = `svms:inv-report-draft:${role}:${selectedComplaintId || "sample"}`;
+  const [pendingDraftState, setPendingDraftState] = useState<{
+    key: string;
+    draft: InvDraftPayload | null;
+  }>(() => ({
+    key: draftStorageKey,
+    draft: readStoredInvDraft(draftStorageKey),
+  }));
+  const pendingDraft = pendingDraftState.key === draftStorageKey ? pendingDraftState.draft : null;
+  const [baselineDraftJson, setBaselineDraftJson] = useState<string>("");
 
   const visiblePhases =
     formData.currentStatus === "Resolved" ? PHASES.slice(0, 3) : PHASES;
 
   const subSwitch = useReportSubmoduleSwitch(role, "investigation");
+
+  const currentDraftFields = useMemo(() => extractInvDraftFields(formData), [formData]);
+  const currentDraftJson = useMemo(() => JSON.stringify(currentDraftFields), [currentDraftFields]);
+  const isDraftDirty = Boolean(
+    !pendingDraft &&
+    !isSubmitted &&
+    !summaryLoading &&
+    baselineDraftJson &&
+    currentDraftJson !== baselineDraftJson,
+  );
+
+  useUnsavedChangesWarning(isDraftDirty);
+
+  useEffect(() => {
+    if (pendingDraft || isSubmitted || summaryLoading || !baselineDraftJson) return;
+    const timer = window.setTimeout(() => {
+      try {
+        if (currentDraftJson === baselineDraftJson) {
+          sessionStorage.removeItem(draftStorageKey);
+          return;
+        }
+        const payload: InvDraftPayload = {
+          currentStep,
+          fields: currentDraftFields,
+          savedAt: new Date().toISOString(),
+        };
+        sessionStorage.setItem(draftStorageKey, JSON.stringify(payload));
+      } catch {
+        // Ignore storage restrictions
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [
+    baselineDraftJson,
+    currentDraftFields,
+    currentDraftJson,
+    currentStep,
+    draftStorageKey,
+    isSubmitted,
+    pendingDraft,
+    summaryLoading,
+  ]);
 
   useEffect(() => {
     if (!toastMessage) return;
@@ -679,8 +873,84 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
   }, [toastMessage]);
 
   useEffect(() => {
+    if (!previewAttachment) return;
+
     let cancelled = false;
-    setSummaryLoading(true);
+    let objectUrl: string | null = null;
+    const rawUrl = previewAttachment.url || "";
+    const inferredMime = inferAttachmentMimeType(
+      previewAttachment.name,
+      previewAttachment.mimeType || previewAttachment.file?.type,
+      rawUrl,
+    );
+
+    if (previewAttachment.file) {
+      const localFile = previewAttachment.file;
+      objectUrl = URL.createObjectURL(localFile);
+      const localUrl = objectUrl;
+      Promise.resolve().then(() => {
+        if (cancelled) return;
+        setPreviewState({
+          id: previewAttachment.id,
+          url: localUrl,
+          mime: inferredMime,
+          loading: false,
+          error: null,
+        });
+      });
+      return () => {
+        cancelled = true;
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+      };
+    }
+
+    if (!rawUrl || rawUrl.startsWith("data:") || rawUrl.startsWith("blob:")) {
+      return;
+    }
+
+    const loadAttachment = async () => {
+      try {
+        const response = await fetch(rawUrl, { credentials: "same-origin", cache: "no-store" });
+        if (!response.ok) {
+          throw new Error(`Unable to load attachment (HTTP ${response.status}).`);
+        }
+        const contentType = response.headers.get("content-type") || "";
+        const blob = await response.blob();
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(blob);
+        setPreviewState({
+          id: previewAttachment.id,
+          url: objectUrl,
+          mime: inferAttachmentMimeType(
+            previewAttachment.name,
+            previewAttachment.mimeType || contentType || blob.type,
+            rawUrl,
+          ),
+          loading: false,
+          error: null,
+        });
+      } catch (err) {
+        if (!cancelled) {
+          setPreviewState({
+            id: previewAttachment.id,
+            url: null,
+            mime: inferredMime,
+            loading: false,
+            error: err instanceof Error ? err.message : "Unable to load attachment.",
+          });
+        }
+      }
+    };
+
+    void loadAttachment();
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [previewAttachment]);
+
+  useEffect(() => {
+    let cancelled = false;
     const load = async () => {
       try {
         const data = selectedComplaintId
@@ -719,19 +989,19 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
             parsedHearing = null;
           }
         }
-        setFormData((prev) => ({
-          ...prev,
+        const nextFormData: FormDataState = {
+          ...INITIAL,
           caseRef: data.caseRef,
-          currentStatus: data.investigation?.current_status || prev.currentStatus,
-          hearing1: parsedHearing?.hearing1 || prev.hearing1,
-          hearing2: parsedHearing?.hearing2 || prev.hearing2,
+          currentStatus: data.investigation?.current_status || INITIAL.currentStatus,
+          hearing1: parsedHearing?.hearing1 || INITIAL.hearing1,
+          hearing2: parsedHearing?.hearing2 || INITIAL.hearing2,
           hasSecondHearing: Boolean(parsedHearing?.hasSecondHearing),
-          respondentStatement: data.investigation?.summary_respondent || prev.respondentStatement,
-          complainantStatement: data.investigation?.summary_complainant || prev.complainantStatement,
-          evidenceSummary: data.investigation?.summary_evidence_witness || prev.evidenceSummary,
-          recommendedAction: data.investigation?.recommended_action || prev.recommendedAction,
-          actionDetails: data.investigation?.action_matrix || prev.actionDetails,
-          officerRemarks: data.investigation?.case_note || prev.officerRemarks,
+          respondentStatement: data.investigation?.summary_respondent || INITIAL.respondentStatement,
+          complainantStatement: data.investigation?.summary_complainant || INITIAL.complainantStatement,
+          evidenceSummary: data.investigation?.summary_evidence_witness || INITIAL.evidenceSummary,
+          recommendedAction: data.investigation?.recommended_action || INITIAL.recommendedAction,
+          actionDetails: data.investigation?.action_matrix || INITIAL.actionDetails,
+          officerRemarks: data.investigation?.case_note || INITIAL.officerRemarks,
           guardianNotified: Boolean(
             data.investigation?.guardian_notified === 1 ||
             data.investigation?.guardian_notified === true,
@@ -739,20 +1009,20 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
           guardianName:
             data.investigation?.guardian_name ||
             data.investigation?.personinvolved_name ||
-            prev.guardianName,
+            INITIAL.guardianName,
           guardianContact:
             data.investigation?.guardian_contact ||
             data.investigation?.personinvolved_contact ||
-            prev.guardianContact,
-          guardianNotifiedDate: data.investigation?.guardian_notified_date || prev.guardianNotifiedDate,
+            INITIAL.guardianContact,
+          guardianNotifiedDate: data.investigation?.guardian_notified_date || INITIAL.guardianNotifiedDate,
           writtenNoticeIssued: Boolean(
             data.investigation?.written_notice_issued === 1 ||
             data.investigation?.written_notice_issued === true,
           ),
-          writtenNoticeIssuedAt: data.investigation?.written_notice_issued_at || prev.writtenNoticeIssuedAt,
+          writtenNoticeIssuedAt: data.investigation?.written_notice_issued_at || INITIAL.writtenNoticeIssuedAt,
           statutoryFramework: data.investigation?.statutory_framework || inferredFramework,
           investigatingOfficer: data.investigation?.investigating_officer || currentActorName,
-          approvingAuthority: data.investigation?.approving_authority || prev.approvingAuthority,
+          approvingAuthority: data.investigation?.approving_authority || INITIAL.approvingAuthority,
           personsNotified: data.investigation
             ? [
               {
@@ -761,7 +1031,7 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
                 contact: data.investigation.personinvolved_contact || "",
               },
             ].filter((p) => p.name || p.role || p.contact)
-            : prev.personsNotified,
+            : INITIAL.personsNotified,
           respondents: data.respondents.map((r, index) => ({
             ...r,
             contactNo:
@@ -771,33 +1041,43 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
                 ? sanitizeRespondentPhone(data.investigation?.contact_number || "") || r.contactNumber
                 : r.contactNumber,
           })),
-        }));
+        };
+        setFormData(nextFormData);
+        setBaselineDraftJson(JSON.stringify(extractInvDraftFields(nextFormData)));
+        setPendingDraftState({
+          key: draftStorageKey,
+          draft: readStoredInvDraft(draftStorageKey),
+        });
       } catch (err) {
         if (!cancelled) {
           console.warn("Complaint API unavailable, using fallback:", err);
           const fallback = buildSampleComplaintSummary(selectedComplaintId || "1", config.roleLabel);
           setSummary(fallback);
-          setFormData((prev) => ({
-            ...prev,
+          const fallbackFormData: FormDataState = {
+            ...INITIAL,
             caseRef: fallback.caseRef,
             respondents: fallback.respondents,
-          }));
+          };
+          setFormData(fallbackFormData);
+          setBaselineDraftJson(JSON.stringify(extractInvDraftFields(fallbackFormData)));
+          setPendingDraftState({
+            key: draftStorageKey,
+            draft: readStoredInvDraft(draftStorageKey),
+          });
         }
       } finally {
         if (!cancelled) setSummaryLoading(false);
       }
     };
-    void load();
+    const loadTimer = window.setTimeout(() => {
+      setSummaryLoading(true);
+      void load();
+    }, 0);
     return () => {
       cancelled = true;
+      window.clearTimeout(loadTimer);
     };
-  }, [selectedComplaintId, config.roleLabel]);
-
-  useEffect(() => {
-    if (formData.currentStatus === "Resolved" && currentStep > 2) {
-      setCurrentStep(2);
-    }
-  }, [formData.currentStatus, currentStep]);
+  }, [selectedComplaintId, config.roleLabel, draftStorageKey]);
 
   const goToStep = (nextStep: number) => {
     if (nextStep === currentStep) return;
@@ -977,6 +1257,13 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
       }
 
       window.dispatchEvent(new CustomEvent("svms_incident_updated"));
+      try {
+        sessionStorage.removeItem(draftStorageKey);
+      } catch {
+        // Ignore storage cleanup errors
+      }
+      setBaselineDraftJson(currentDraftJson);
+      setPendingDraftState({ key: draftStorageKey, draft: null });
       setToastMessage(
         effectiveStatus === "Resolved"
           ? "Investigation completed and synced to student profile."
@@ -1209,13 +1496,6 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
     ];
   }, [formData]);
 
-  const PHASE_SUBTITLES = [
-    "Parties, contacts & case intake",
-    "Statements & evidence summary",
-    "Status, hearings & notifications",
-    "Sanction matrix & final sign-off",
-  ];
-
   const investigationStages = useMemo(
     () =>
       visiblePhases.map((label, idx) => ({
@@ -1273,6 +1553,71 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
                 </Link>
               }
             />
+
+            {pendingDraft && !summaryLoading && (
+              <PopupAlertBanner
+                kind="info"
+                title="Unsaved Investigation Draft Recovered"
+                message={`Found unsaved edits${pendingDraft.savedAt ? ` from ${new Date(pendingDraft.savedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""} for this case. New file attachments must be re-selected manually.`}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="rpt-btn rpt-btn-primary rpt-btn-sm"
+                    onClick={() => {
+                      const f = pendingDraft.fields;
+                      setFormData((prev) => ({
+                        ...prev,
+                        currentStatus: f.currentStatus ?? prev.currentStatus,
+                        hearing1: f.hearing1 ?? prev.hearing1,
+                        hearing2: f.hearing2 ?? prev.hearing2,
+                        hasSecondHearing: Boolean(f.hasSecondHearing),
+                        personsNotified: Array.isArray(f.personsNotified) ? f.personsNotified : prev.personsNotified,
+                        guardianNotified: Boolean(f.guardianNotified),
+                        guardianName: f.guardianName ?? prev.guardianName,
+                        guardianContact: f.guardianContact ?? prev.guardianContact,
+                        guardianNotifiedDate: f.guardianNotifiedDate ?? prev.guardianNotifiedDate,
+                        statutoryFramework: f.statutoryFramework ?? prev.statutoryFramework,
+                        investigatingOfficer: f.investigatingOfficer ?? prev.investigatingOfficer,
+                        approvingAuthority: f.approvingAuthority ?? prev.approvingAuthority,
+                        respondentStatement: f.respondentStatement ?? prev.respondentStatement,
+                        complainantStatement: f.complainantStatement ?? prev.complainantStatement,
+                        evidenceSummary: f.evidenceSummary ?? prev.evidenceSummary,
+                        recommendedAction: f.recommendedAction ?? prev.recommendedAction,
+                        actionDetails: f.actionDetails ?? prev.actionDetails,
+                        officerRemarks: f.officerRemarks ?? prev.officerRemarks,
+                        certified: Boolean(f.certified),
+                        respondents: prev.respondents.map((r) => {
+                          const savedContact = f.respondentContacts?.find((c) => c.id === r.id);
+                          return savedContact
+                            ? { ...r, contactNo: savedContact.contactNo, contactNumber: savedContact.contactNumber }
+                            : r;
+                        }),
+                      }));
+                      const maxStep = f.currentStatus === "Resolved" ? 2 : 3;
+                      setCurrentStep(Math.min(pendingDraft.currentStep, maxStep));
+                      setPendingDraftState({ key: draftStorageKey, draft: null });
+                    }}
+                  >
+                    Restore Unsaved Draft
+                  </button>
+                  <button
+                    type="button"
+                    className="rpt-btn rpt-btn-ghost rpt-btn-sm"
+                    onClick={() => {
+                      try {
+                        sessionStorage.removeItem(draftStorageKey);
+                      } catch {
+                        // Ignore storage errors
+                      }
+                      setPendingDraftState({ key: draftStorageKey, draft: null });
+                    }}
+                  >
+                    Discard Draft
+                  </button>
+                </div>
+              </PopupAlertBanner>
+            )}
 
             {alertMessage && (
               <PopupAlertBanner
@@ -1360,9 +1705,30 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
                           </div>
 
                           <div className="rpt-form-grid-3">
-                            <SummaryGridItem label="Complainant" value={summary.complainant.fullName} />
-                            <SummaryGridItem label="Department / Level" value={`${summary.complainant.department || "—"} ${summary.complainant.yearLevel ? `• ${summary.complainant.yearLevel}` : ""}`} />
-                            <SummaryGridItem label="Complainant Contact" value={summary.complainant.contactNumber} />
+                            <SummaryGridItem
+                              label="Complainant"
+                              value={
+                                /^(anonymous|confidential)/i.test(summary.complainant.fullName || summary.complainant.relationship || "")
+                                  ? "Anonymous Informant (Confidential — No Account)"
+                                  : summary.complainant.fullName
+                              }
+                            />
+                            <SummaryGridItem
+                              label="Department / Level"
+                              value={
+                                /^(anonymous|confidential)/i.test(summary.complainant.fullName || summary.complainant.relationship || "")
+                                  ? "Confidential (Routed by Respondent)"
+                                  : `${summary.complainant.department || "—"} ${summary.complainant.yearLevel ? `• ${summary.complainant.yearLevel}` : ""}`
+                              }
+                            />
+                            <SummaryGridItem
+                              label="Complainant Contact"
+                              value={
+                                /^(anonymous|confidential)/i.test(summary.complainant.fullName || summary.complainant.relationship || "")
+                                  ? "Protected / Withheld"
+                                  : summary.complainant.contactNumber
+                              }
+                            />
                           </div>
 
                           {summary.incident.supportingEvidence.length > 0 && (
@@ -1372,20 +1738,30 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
                               </span>
                               <div className="rpt-file-list">
                                 {summary.incident.supportingEvidence.map((ev) => (
-                                  <a
+                                  <button
                                     key={ev.id}
-                                    href={ev.url}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="rpt-file-item"
-                                    style={{ textDecoration: "none", color: "#047857", fontWeight: 600 }}
+                                    type="button"
+                                    className="rpt-file-item rpt-file-item--btn"
+                                    onClick={() =>
+                                      openAttachmentPreview({
+                                        id: ev.id,
+                                        name: ev.name || "Supporting Evidence",
+                                        mimeType: ev.mimeType || "",
+                                        url: ev.url,
+                                      })
+                                    }
                                   >
-                                    <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                                      <Paperclip size={14} />
-                                      {ev.name}
+                                    <span style={{ display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                                      <Paperclip size={14} aria-hidden="true" />
+                                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                        {ev.name}
+                                      </span>
                                     </span>
-                                    <span style={{ fontSize: 12 }}>View Attachment</span>
-                                  </a>
+                                    <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, flexShrink: 0 }}>
+                                      <Eye size={13} aria-hidden="true" />
+                                      <span>View Attachment</span>
+                                    </span>
+                                  </button>
                                 ))}
                               </div>
                             </div>
@@ -1714,19 +2090,38 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
                                     ({formatBytes(file.size)})
                                   </span>
                                 </span>
-                                <button
-                                  type="button"
-                                  className="rpt-btn rpt-btn-ghost rpt-btn-sm"
-                                  onClick={() =>
-                                    handleUpdate({
-                                      evidenceFiles: formData.evidenceFiles.filter(
-                                        (f) => f.id !== file.id,
-                                      ),
-                                    })
-                                  }
-                                >
-                                  <Trash2 size={14} color="#be123c" />
-                                </button>
+                                <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                                  <button
+                                    type="button"
+                                    className="rpt-btn rpt-btn-ghost rpt-btn-sm"
+                                    onClick={() =>
+                                      openAttachmentPreview({
+                                        id: file.id,
+                                        name: file.name,
+                                        mimeType: file.type,
+                                        file: file.file,
+                                      })
+                                    }
+                                    title="Preview attachment in-app"
+                                  >
+                                    <Eye size={14} aria-hidden="true" />
+                                    <span>View</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="rpt-btn rpt-btn-ghost rpt-btn-sm"
+                                    aria-label={`Remove ${file.name}`}
+                                    onClick={() =>
+                                      handleUpdate({
+                                        evidenceFiles: formData.evidenceFiles.filter(
+                                          (f) => f.id !== file.id,
+                                        ),
+                                      })
+                                    }
+                                  >
+                                    <Trash2 size={14} color="#be123c" />
+                                  </button>
+                                </div>
                               </div>
                             ))}
                           </div>
@@ -1763,11 +2158,13 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
                             <UnifiedSelect
                               className="rpt-select"
                               value={formData.currentStatus}
-                              onChange={(e) =>
-                                handleUpdate({
-                                  currentStatus: e.target.value as InvestigationStatus,
-                                })
-                              }
+                              onChange={(e) => {
+                                const nextStatus = e.target.value as InvestigationStatus;
+                                handleUpdate({ currentStatus: nextStatus });
+                                if (nextStatus === "Resolved" && currentStep > 2) {
+                                  goToStep(2);
+                                }
+                              }}
                             >
                               {STATUSES.map((s) => (
                                 <option key={s} value={s}>
@@ -2202,6 +2599,85 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
           </div>
         </main>
       </div>
+
+      {(() => {
+        const activeState = previewAttachment && previewState?.id === previewAttachment.id ? previewState : null;
+        const activeUrl = activeState?.url || null;
+        const activeMime = activeState?.mime || "application/octet-stream";
+        return (
+          <UnifiedModal
+            open={Boolean(previewAttachment)}
+            isClosing={attachmentModal.isClosing}
+            onClose={attachmentModal.requestClose}
+            size="xl"
+            tone="emerald"
+            title={previewAttachment?.name || "Evidence Attachment"}
+            subtitle={activeMime}
+            icon={<Eye size={18} />}
+            zIndex={1200}
+            closeLabel="Close attachment preview"
+            headerRight={
+              previewAttachment && (activeUrl || previewAttachment.url) ? (
+                <a
+                  className="svms-popup-btn svms-popup-btn--secondary svms-popup-btn--sm"
+                  href={activeUrl || previewAttachment.url}
+                  download={previewAttachment.name}
+                >
+                  <Download size={14} aria-hidden="true" />
+                  <span>Download</span>
+                </a>
+              ) : undefined
+            }
+            footer={
+              <button
+                type="button"
+                className="svms-popup-btn svms-popup-btn--primary"
+                onClick={attachmentModal.requestClose}
+              >
+                Close Preview
+              </button>
+            }
+          >
+            {previewAttachment && (
+              <div className="rpt-evidence-preview-content">
+                {activeState?.loading && <p role="status">Loading attachment...</p>}
+                {activeState?.error && (
+                  <div style={{ width: "min(480px, 90%)" }}>
+                    <PopupAlertBanner kind="error" compact message={activeState.error} />
+                  </div>
+                )}
+                {activeUrl && activeMime.startsWith("image/") && (
+                  <img src={activeUrl} alt={previewAttachment.name} />
+                )}
+                {activeUrl && activeMime === "application/pdf" && (
+                  <iframe src={activeUrl} title={previewAttachment.name} />
+                )}
+                {activeUrl && activeMime.startsWith("video/") && (
+                  <video src={activeUrl} controls aria-label={previewAttachment.name} />
+                )}
+                {activeUrl &&
+                  !activeMime.startsWith("image/") &&
+                  activeMime !== "application/pdf" &&
+                  !activeMime.startsWith("video/") && (
+                    <div style={{ textAlign: "center", padding: 24 }}>
+                      <p style={{ margin: "0 0 12px", fontSize: 13, color: "#475569" }}>
+                        Inline preview is not supported for <strong>{activeMime}</strong>.
+                      </p>
+                      <a
+                        className="svms-popup-btn svms-popup-btn--primary"
+                        href={activeUrl}
+                        download={previewAttachment.name}
+                      >
+                        <Download size={14} aria-hidden="true" />
+                        <span>Download Attachment</span>
+                      </a>
+                    </div>
+                  )}
+              </div>
+            )}
+          </UnifiedModal>
+        );
+      })()}
 
       <UnifiedModal
         open={isSubmitted}

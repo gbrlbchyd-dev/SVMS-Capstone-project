@@ -50,12 +50,12 @@ const EVENT_TYPES = [
 ];
 
 const CATEGORY_COLORS: Record<CalendarCategory, { dot: string; bg: string; text: string; label: string }> = {
-  hearing: { dot: "#059669", bg: "#ecfdf5", text: "#047857", label: "Hearing" },
-  custom: { dot: "#4f46e5", bg: "#eef2ff", text: "#4338ca", label: "Schedule" },
-  incident: { dot: "#d97706", bg: "#fffbeb", text: "#b45309", label: "Incident" },
-  appeal: { dot: "#e11d48", bg: "#fff1f2", text: "#be123c", label: "Appeal" },
-  holiday: { dot: "#dc2626", bg: "#fef2f2", text: "#b91c1c", label: "Holiday" },
-  academic: { dot: "#0284c7", bg: "#f0f9ff", text: "#0369a1", label: "Academic" },
+  hearing: { dot: "#12472d", bg: "#f2f7f4", text: "#12472d", label: "Hearing" },
+  custom: { dot: "#475569", bg: "#f1f5f9", text: "#334155", label: "Schedule" },
+  incident: { dot: "#b45309", bg: "#fffbeb", text: "#b45309", label: "Incident" },
+  appeal: { dot: "#be123c", bg: "#fff1f2", text: "#be123c", label: "Appeal" },
+  holiday: { dot: "#b91c1c", bg: "#fef2f2", text: "#b91c1c", label: "Holiday" },
+  academic: { dot: "#0369a1", bg: "#f0f9ff", text: "#0369a1", label: "Academic" },
 };
 
 function toLocalYmd(date = new Date()): string {
@@ -120,7 +120,9 @@ export default function HeaderCalendarMenu() {
   const [savingEvent, setSavingEvent] = useState(false);
   const [formError, setFormError] = useState("");
 
-  isOpenRef.current = isOpen;
+  useEffect(() => {
+    isOpenRef.current = isOpen;
+  }, [isOpen]);
 
   const fetchCalendarEvents = useCallback(async (summaryOnly = false, silent = false) => {
     if (!silent) setLoading(true);
@@ -166,13 +168,17 @@ export default function HeaderCalendarMenu() {
   }, []);
 
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) return;
+    const timer = window.setTimeout(() => {
       void fetchCalendarEvents(false, true);
-    }
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [isOpen, fetchCalendarEvents]);
 
   useEffect(() => {
-    void fetchCalendarEvents(false, true);
+    const initTimer = window.setTimeout(() => {
+      void fetchCalendarEvents(false, true);
+    }, 0);
     const interval = window.setInterval(() => {
       if (!document.hidden) void fetchCalendarEvents(!isOpenRef.current, true);
     }, 30_000);
@@ -187,6 +193,7 @@ export default function HeaderCalendarMenu() {
     window.addEventListener("svms_incident_updated", onYearOrIncidentChange);
     window.addEventListener("svms-school-year-change", onYearOrIncidentChange);
     return () => {
+      window.clearTimeout(initTimer);
       window.clearInterval(interval);
       window.removeEventListener("focus", guardedRefresh);
       document.removeEventListener("visibilitychange", guardedRefresh);
@@ -865,185 +872,6 @@ export default function HeaderCalendarMenu() {
           onDismiss={() => setCalendarToast("")}
         />
       )}
-
-      <style>{`
-        .header-calendar { position: relative; display: inline-flex; align-items: center; flex-shrink: 0; }
-        .header-calendar__btn {
-          box-sizing: border-box; position: relative; display: inline-flex; align-items: center; justify-content: center;
-          width: 36px; height: 36px; flex-shrink: 0; padding: 0; margin: 0; border-radius: 10px;
-          border: 1px solid rgba(255, 255, 255, 0.2); background: rgba(255, 255, 255, 0.11);
-          color: #ffffff; cursor: pointer;
-          transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
-        }
-        .header-calendar__btn:hover { background: rgba(255, 255, 255, 0.2); border-color: rgba(255, 255, 255, 0.36); }
-        .header-calendar__btn:focus-visible { outline: none; box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.36); }
-        .header-calendar__btn:active .header-calendar__icon { transform: scale(0.92); }
-        .header-calendar__btn.is-active { background: rgba(255, 255, 255, 0.24); border-color: rgba(255, 255, 255, 0.55); box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.22); }
-        .header-calendar__icon { transition: color 140ms ease; }
-        .header-calendar__btn.is-active .header-calendar__icon { color: #ffffff; }
-        .header-calendar__badge {
-          box-sizing: border-box; position: absolute; top: -5px; right: -5px; min-width: 18px; height: 18px;
-          padding: 0 5px; border-radius: 6px; background: #059669;
-          color: #ffffff; font-size: 10.5px; font-weight: 700; line-height: 1; border: 2px solid #14532d;
-          font-variant-numeric: tabular-nums;
-          display: inline-flex; align-items: center; justify-content: center;
-        }
-        .header-calendar__popover {
-          position: absolute; top: calc(100% + 10px); right: 0;
-          width: min(504px, calc(100vw - 24px)); max-height: min(745px, calc(100vh - 76px));
-          background: #ffffff; color: #0f172a; border: 1px solid #cbd5e1; border-radius: 12px;
-          box-shadow: 0 18px 40px -12px rgba(15, 23, 42, 0.2), 0 4px 10px -2px rgba(15, 23, 42, 0.06);
-          z-index: 1060; display: flex; flex-direction: column; overflow: hidden;
-          transform-origin: top right;
-          animation: hcPopIn 160ms cubic-bezier(0.22, 1, 0.36, 1);
-        }
-        .header-calendar__popover.is-closing {
-          animation: hcPopOut 130ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
-          pointer-events: none;
-        }
-        @keyframes hcPopIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
-        @keyframes hcPopOut { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(-4px); } }
-        .hc-head {
-          padding: 12px 14px 10px; background: #ffffff;
-          border-bottom: 1px solid #e2e8f0; display: flex; flex-direction: column; gap: 8px; flex-shrink: 0;
-        }
-        .hc-head-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
-        .hc-head-subrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
-        .hc-head-left { display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1 1 auto; }
-        .hc-head-icon {
-          width: 28px; height: 28px; border-radius: 8px; background: #ecfdf5; color: #047857;
-          border: 1px solid #bbf7d0; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
-        }
-        .hc-head-title-row { display: flex; align-items: center; gap: 7px; min-width: 0; }
-        .hc-head-title { font-size: 13.5px; font-weight: 700; color: #072214; white-space: nowrap; }
-        .hc-sy-pill {
-          font-size: 10.5px; font-weight: 700; padding: 2px 7px; border-radius: 6px;
-          background: #f0fdf4; color: #14532d; border: 1px solid #bbf7d0; white-space: nowrap; font-variant-numeric: tabular-nums; flex-shrink: 0;
-        }
-        .hc-head-sub { font-size: 11px; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; min-width: 0; flex: 1 1 auto; }
-        .hc-head-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
-        .hc-chip-btn {
-          display: inline-flex; align-items: center; gap: 4px; height: 27px; padding: 0 8px;
-          border-radius: 6px; border: 1px solid #cbd5e1; background: #ffffff; color: #334155;
-          font-size: 11px; font-weight: 600; cursor: pointer; white-space: nowrap; font-variant-numeric: tabular-nums;
-          transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
-        }
-        .hc-chip-btn:hover { background: #f8fafc; border-color: #94a3b8; }
-        .hc-chip-btn.is-alert-active { background: #fffbeb; border-color: #f59e0b; color: #b45309; }
-        .hc-chip-btn.is-primary { background: #12472d; border-color: #12472d; color: #ffffff; }
-        .hc-chip-btn.is-primary:hover { background: #0e3824; }
-        .hc-close-btn {
-          width: 27px; height: 27px; border-radius: 6px; border: 1px solid transparent; background: transparent;
-          color: #64748b; display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
-          transition: background-color 140ms ease, color 140ms ease;
-        }
-        .hc-close-btn:hover { background: #f1f5f9; color: #0f172a; }
-        .hc-filters {
-          display: flex; align-items: center; flex-wrap: wrap; gap: 5px; padding: 7px 14px; border-bottom: 1px solid #e2e8f0; flex-shrink: 0; background: #f8fafc;
-        }
-        .hc-filter-pill {
-          display: inline-flex; align-items: center; gap: 5px;
-          padding: 3px 8px; border-radius: 6px; border: 1px solid #cbd5e1; background: #ffffff;
-          color: #475569; font-size: 10.8px; font-weight: 600; white-space: nowrap; cursor: pointer;
-          transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
-        }
-        .hc-filter-pill:hover:not(.is-active) { background: #f1f5f9; border-color: #94a3b8; color: #0f172a; }
-        .hc-filter-pill.is-active { background: #f0fdf4; border-color: #12472d; color: #12472d; }
-        .hc-filter-count { font-size: 10px; font-weight: 700; opacity: 0.78; font-variant-numeric: tabular-nums; }
-        .hc-month-bar { display: flex; align-items: center; justify-content: space-between; padding: 6px 14px 3px; flex-shrink: 0; }
-        .hc-month-label { font-size: 13px; font-weight: 700; color: #0f172a; }
-        .hc-nav-btn {
-          width: 27px; height: 27px; border-radius: 7px; border: 1px solid #e2ebe6; background: #ffffff;
-          color: #334155; display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
-          transition: background-color 140ms ease, border-color 140ms ease;
-        }
-        .hc-nav-btn:hover { background: #f8faf9; border-color: #cbd5e1; }
-        .hc-grid {
-          display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; padding: 3px 14px 6px; flex-shrink: 0;
-        }
-        .hc-month-stage { animation: hcAgendaReveal 130ms cubic-bezier(0.22, 1, 0.36, 1); }
-        .hc-weekday { text-align: center; font-size: 10.5px; font-weight: 700; color: #64748b; padding: 2px 0; }
-        .hc-day {
-          box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
-          height: 32px; padding: 0; border-radius: 8px; border: 1px solid transparent; background: transparent;
-          font-size: 12px; line-height: 1; font-weight: 600; font-variant-numeric: tabular-nums; color: #1e293b; cursor: pointer;
-          transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
-        }
-        .hc-day:hover { background: #f1f7f4; }
-        .hc-day:focus-visible { outline: none; box-shadow: 0 0 0 2px rgba(4, 120, 87, 0.32); }
-        .hc-day.is-outside { color: #94a3b8; font-weight: 500; }
-        .hc-day.is-holiday { background: #fef2f2; border-color: #fecaca; color: #b91c1c; font-weight: 700; }
-        .hc-day.is-today { border-color: #16a34a; background: #f0fdf4; color: #14532d; font-weight: 700; }
-        .hc-day.is-selected { background: #12472d; color: #ffffff; border-color: #12472d; }
-        .hc-day.is-selected .hc-dot { box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.85); }
-        .hc-dots { display: flex; gap: 2px; height: 6px; align-items: center; flex-shrink: 0; }
-        .hc-dot { width: 5px; height: 5px; border-radius: 999px; flex-shrink: 0; }
-        .hc-agenda-wrap {
-          border-top: 1px solid #e2e8f0; background: #f8fafc; padding: 10px 14px 12px;
-          overflow-y: auto; scrollbar-gutter: stable; flex: 0 0 282px; height: 282px;
-        }
-        .hc-agenda-stage { animation: hcAgendaReveal 140ms cubic-bezier(0.22, 1, 0.36, 1); }
-        @keyframes hcAgendaReveal {
-          from { opacity: 0.72; transform: translateY(3px); }
-          to { opacity: 1; transform: none; }
-        }
-        @media (prefers-reduced-motion: reduce) {
-          .header-calendar__popover, .header-calendar__popover.is-closing, .header-calendar__btn.is-active .header-calendar__icon,
-          .hc-month-stage, .hc-agenda-stage { animation: none !important; transition: none !important; }
-        }
-        .hc-agenda-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: #334155; margin-bottom: 8px; }
-        .hc-agenda-head span { color: #64748b; font-weight: 600; font-size: 11px; }
-        .hc-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; font-size: 12px; color: #64748b; padding: 18px 8px; text-align: center; }
-        .hc-jump-next-btn {
-          display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border-radius: 6px;
-          border: 1px solid #cbd5e1; background: #ffffff; color: #12472d; font-size: 11.2px; font-weight: 600;
-          cursor: pointer; max-width: 100%; transition: background-color 140ms ease, border-color 140ms ease;
-        }
-        .hc-jump-next-btn:hover { background: #f0fdf4; border-color: #86efac; }
-        .hc-jump-next-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .hc-agenda-list { display: flex; flex-direction: column; gap: 7px; }
-        .hc-agenda-item {
-          display: flex; align-items: flex-start; gap: 9px; padding: 8px 10px;
-          background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px;
-        }
-        .hc-item-bar { width: 3px; align-self: stretch; border-radius: 2px; flex-shrink: 0; }
-        .hc-item-body { flex: 1 1 auto; min-width: 0; }
-        .hc-item-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 3px; }
-        .hc-item-pill { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 5px; }
-        .hc-item-dept { font-size: 10.5px; color: #64748b; font-weight: 600; }
-        .hc-item-title { font-size: 12.2px; font-weight: 700; color: #0f172a; line-height: 1.35; }
-        .hc-item-meta { display: flex; gap: 10px; font-size: 11px; color: #475569; margin-top: 3px; flex-wrap: wrap; }
-        .hc-item-meta span { display: inline-flex; align-items: center; gap: 3px; }
-        .hc-item-notes { font-size: 11.2px; color: #64748b; margin-top: 3px; line-height: 1.4; }
-        .hc-item-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
-        .hc-open-case-btn {
-          display: inline-flex; align-items: center; gap: 3px; padding: 3px 7px; border-radius: 6px;
-          border: 1px solid #bbf7d0; background: #f0fdf4; color: #12472d; font-size: 11px; font-weight: 700; cursor: pointer;
-        }
-        .hc-open-case-btn:hover { background: #dcfce7; }
-        .hc-del-btn {
-          width: 24px; height: 24px; border-radius: 6px; border: 1px solid transparent; background: transparent;
-          color: #94a3b8; display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
-        }
-        .hc-del-btn:hover { background: #fff1f2; color: #be123c; }
-        .hc-add-form { display: flex; flex-direction: column; gap: 6px; }
-        .hc-form-title { font-size: 12px; font-weight: 700; color: #0f172a; }
-        .hc-holiday-warn {
-          padding: 6px 9px; border-radius: 6px; background: #fef2f2; border: 1px solid #fecaca;
-          color: #b91c1c; font-size: 11.2px; line-height: 1.4;
-        }
-        .hc-conflict-hint {
-          padding: 6px 9px; border-radius: 6px; background: #fffbeb; border: 1px solid #fde68a;
-          color: #92400e; font-size: 11.2px; line-height: 1.4;
-        }
-        .hc-form-err { font-size: 11.5px; font-weight: 600; color: #dc2626; }
-        .hc-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
-        .hc-input, .hc-textarea {
-          width: 100%; box-sizing: border-box; padding: 6px 9px; border-radius: 8px;
-          border: 1px solid #cbd5e1; background: #ffffff; font-size: 12px; color: #0f172a; font-family: inherit;
-        }
-        .hc-form-actions { display: flex; justify-content: flex-end; gap: 6px; }
-      `}</style>
     </div>
   );
 }

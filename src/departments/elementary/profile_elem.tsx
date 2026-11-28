@@ -4,7 +4,7 @@ export default function ElementaryProfile() {
   return (
     <AdminProfileSettings
       moduleName="Elementary - Profile"
-      accent="#86efac"
+      accent="#12472d"
       forcedSidebarVariant="elementary"
       forcedDepartment="Elementary"
     />

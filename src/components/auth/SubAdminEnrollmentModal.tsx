@@ -15,7 +15,6 @@ import {
   QrCode,
   ScanLine,
   ShieldCheck,
-  Smartphone,
   UserRound,
 } from "lucide-react";
 import QRCode from "qrcode";
@@ -36,7 +35,6 @@ type Props = {
 };
 
 type AccountForm = {
-  employeeId: string;
   fullName: string;
   position: string;
   username: string;
@@ -52,7 +50,7 @@ type SetupResponse = {
 
 type CreatedAccount = {
   id: number;
-  employee_id: string;
+  employee_id?: string | null;
   username: string;
   full_name: string;
   position: string;
@@ -62,9 +60,8 @@ type CreatedAccount = {
 };
 
 const initialForm: AccountForm = {
-  employeeId: "",
   fullName: "",
-  position: "Guidance Counselor",
+  position: "Sub Admin",
   username: "",
   email: "",
   password: "",
@@ -109,7 +106,7 @@ function getPasswordAssessment(password: string) {
 
 function getInitials(name: string) {
   const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return "GC";
+  if (parts.length === 0) return "SA";
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0] || ""}${parts[parts.length - 1][0] || ""}`.toUpperCase();
 }
@@ -118,7 +115,6 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
   const [form, setForm] = useState<AccountForm>(initialForm);
   const [setup, setSetup] = useState<SetupResponse | null>(null);
   const [setupIdentityKey, setSetupIdentityKey] = useState("");
-  const [qrCode, setQrCode] = useState("");
   const [verificationCode, setVerificationCode] = useState("");
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
   const [stage, setStage] = useState<1 | 2 | 3 | 4>(1);
@@ -151,15 +147,16 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
     };
   }, []);
 
+  const [qrRecord, setQrRecord] = useState<{ otpauthUrl: string; dataUrl: string } | null>(null);
+  const qrCode = setup?.otpauthUrl && qrRecord?.otpauthUrl === setup.otpauthUrl ? qrRecord.dataUrl : "";
+
   useEffect(() => {
-    if (!setup) {
-      setQrCode("");
-      return;
-    }
+    if (!setup?.otpauthUrl) return;
+    const otpauthUrl = setup.otpauthUrl;
     let cancelled = false;
-    QRCode.toDataURL(setup.otpauthUrl, { width: 220, margin: 2 })
+    QRCode.toDataURL(otpauthUrl, { width: 220, margin: 2 })
       .then((dataUrl: string) => {
-        if (!cancelled) setQrCode(dataUrl);
+        if (!cancelled) setQrRecord({ otpauthUrl, dataUrl });
       })
       .catch((qrError: unknown) => {
         console.error("Could not generate Sub Admin authenticator QR code:", qrError);
@@ -170,18 +167,18 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
     return () => {
       cancelled = true;
     };
-  }, [setup]);
+  }, [setup?.otpauthUrl]);
 
-  const trimmedEmployeeId = form.employeeId.trim();
   const trimmedUsername = form.username.trim();
   const trimmedEmail = form.email.trim().toLowerCase();
-  const currentIdentityKey = `${trimmedEmployeeId.toLowerCase()}|${trimmedUsername.toLowerCase()}|${trimmedEmail}`;
+  const currentIdentityKey = `${trimmedUsername.toLowerCase()}|${trimmedEmail}`;
   const passwordInfo = useMemo(() => getPasswordAssessment(form.password), [form.password]);
   const passwordsMatch = Boolean(form.confirmPassword) && form.password === form.confirmPassword;
   const passwordsMismatch = Boolean(form.confirmPassword) && form.password !== form.confirmPassword;
+  const setupSecret = setup?.secret || "";
   const formattedSecret = useMemo(
-    () => (setup?.secret ? setup.secret.replace(/(.{4})/g, "$1 ").trim() : ""),
-    [setup?.secret],
+    () => (setupSecret ? setupSecret.replace(/(.{4})/g, "$1 ").trim() : ""),
+    [setupSecret],
   );
 
   const update = (field: keyof AccountForm, value: string) => {
@@ -191,12 +188,8 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
 
   const prepareSetup = async () => {
     setError("");
-    if (!trimmedEmployeeId) {
-      setError("Enter the counselor's employee ID.");
-      return;
-    }
     if (form.fullName.trim().length < 2) {
-      setError("Enter the counselor's full name.");
+      setError("Enter the sub-admin's full name.");
       return;
     }
     if (trimmedUsername.length < 3 || /\s/.test(trimmedUsername)) {
@@ -208,11 +201,11 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
       return;
     }
     if (form.password.length < 8) {
-      setError("Use a temporary password with at least 8 characters.");
+      setError("Use a password with at least 8 characters.");
       return;
     }
     if (form.password !== form.confirmPassword) {
-      setError("The temporary passwords do not match.");
+      setError("The passwords do not match.");
       return;
     }
 
@@ -227,7 +220,6 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          employee_id: trimmedEmployeeId,
           username: trimmedUsername,
           email: trimmedEmail,
           department,
@@ -260,10 +252,9 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          employee_id: trimmedEmployeeId,
           username: trimmedUsername,
           full_name: form.fullName.trim(),
-          role: form.position.trim() || "Guidance Counselor",
+          role: form.position.trim() || "Sub Admin",
           email: trimmedEmail,
           department,
           password: form.password,
@@ -285,7 +276,7 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
       setError(
         creationError instanceof Error
           ? creationError.message
-          : "Could not create the counselor account.",
+          : "Could not create the Sub Admin account.",
       );
     } finally {
       setBusy(false);
@@ -314,7 +305,7 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
 
   const copyAllRecoveryCodes = async () => {
     if (!recoveryCodes || recoveryCodes.length === 0) return;
-    const header = `MFMC SVMS - Department Counselor Backup Recovery Keys\nEmployee ID: ${trimmedEmployeeId}\nName: ${form.fullName}\nUsername: ${trimmedUsername}\nDepartment: ${department}\nGenerated: ${new Date().toLocaleDateString()}\n\n`;
+    const header = `MFMC SVMS - Sub Admin Backup Recovery Keys\nName: ${form.fullName}\nUsername: ${trimmedUsername}\nDepartment: ${department}\nGenerated: ${new Date().toLocaleDateString()}\n\n`;
     const body = recoveryCodes.map((c, i) => `${i + 1}. ${c}`).join("\n");
     try {
       await navigator.clipboard.writeText(header + body);
@@ -332,7 +323,6 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
       "============================================================",
       "MARCELINO FULE MEMORIAL COLLEGE - SVMS BACKUP RECOVERY KEYS",
       "============================================================",
-      `Employee ID: ${trimmedEmployeeId}`,
       `Name: ${form.fullName}`,
       `Username: ${trimmedUsername}`,
       `Department: ${department}`,
@@ -340,7 +330,7 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
       "",
       "IMPORTANT NOTICE:",
       "- Each key can be used only ONCE to sign in if phone authenticator access is lost.",
-      "- Give these keys securely to the assigned department counselor.",
+      "- Give these keys securely to the assigned sub-admin.",
       "",
       "BACKUP RECOVERY KEYS:",
       ...recoveryCodes.map((c, idx) => `  [${idx + 1}]  ${c}`),
@@ -365,15 +355,15 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
 
   const subtitleByStage =
     stage === 1
-      ? `Enter the profile and temporary sign-in details for the ${department} Guidance Counselor.`
+      ? `Enter the profile and sign-in details for the ${department} Sub Admin.`
       : stage === 2
-        ? "Scan the QR code using the counselor's phone authenticator app."
+        ? "Scan the QR code using the sub-admin's mobile authenticator app."
         : stage === 3
-          ? "Enter the 6-digit code from the counselor's authenticator app to finish creating the account."
+          ? "Enter the 6-digit code from the authenticator app to verify and create the account."
           : "Save or download these 5 single-use backup recovery keys before closing.";
 
   const stepperNode = (
-    <nav className="assoc-wiz-stepper" aria-label="Department counselor setup progress">
+    <nav className="assoc-wiz-stepper" aria-label="Sub Admin setup progress">
       <ol className="assoc-wiz-steps">
         {[
           { step: 1 as const, label: "Account Details", Icon: UserRound },
@@ -510,7 +500,7 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
                 "Creating Account..."
               ) : (
                 <>
-                  Verify & Create Counselor
+                  Verify &amp; Add Sub Admin
                   <CheckCircle2 size={15} />
                 </>
               )}
@@ -554,8 +544,8 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
       busy={busy}
       size="lg"
       tone="emerald"
-      eyebrow={`${department} Department Setup`}
-      title="Add Department Counselor"
+      className="assoc-subadmin-modal"
+      title={`Add Sub Admin · ${department}`}
       subtitle={subtitleByStage}
       icon={<ShieldCheck size={19} />}
       subHeader={stepperNode}
@@ -570,47 +560,16 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
             <div className="svms-popup-section-head">
               <h3 className="svms-popup-section-title">
                 <UserRound size={14} />
-                Counselor Profile & Sign-In Details
+                Profile Details
               </h3>
               <span className="assoc-role-tag">
-                <Building2 size={12} style={{ marginRight: 4, verticalAlign: "text-bottom" }} />
+                <Building2 size={12} aria-hidden="true" />
                 {department}
               </span>
             </div>
             <div className="svms-popup-section-body">
               <div className="svms-popup-grid">
                 <div className="svms-popup-field">
-                  <label className="svms-popup-label" htmlFor="subadmin-emp-id">
-                    Employee ID <span className="svms-popup-req">*</span>
-                  </label>
-                  <input
-                    id="subadmin-emp-id"
-                    className="svms-popup-input"
-                    required
-                    autoFocus
-                    placeholder="e.g., EMP-2026-014"
-                    value={form.employeeId}
-                    onChange={(event) => update("employeeId", event.target.value)}
-                  />
-                  <span className="svms-popup-hint">School employee or faculty ID number.</span>
-                </div>
-
-                <div className="svms-popup-field">
-                  <label className="svms-popup-label" htmlFor="subadmin-position">
-                    Job Title / Position <span className="svms-popup-req">*</span>
-                  </label>
-                  <input
-                    id="subadmin-position"
-                    className="svms-popup-input"
-                    required
-                    placeholder="e.g., Registered Guidance Counselor (RGC)"
-                    value={form.position}
-                    onChange={(event) => update("position", event.target.value)}
-                  />
-                  <span className="svms-popup-hint">Shown on reports and official certificates.</span>
-                </div>
-
-                <div className="svms-popup-field svms-popup-span-full">
                   <label className="svms-popup-label" htmlFor="subadmin-fullname">
                     Full Name <span className="svms-popup-req">*</span>
                   </label>
@@ -618,6 +577,7 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
                     id="subadmin-fullname"
                     className="svms-popup-input"
                     required
+                    autoFocus
                     autoComplete="name"
                     placeholder="e.g., Maria Clara Reyes"
                     value={form.fullName}
@@ -625,6 +585,19 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
                       handleFormalNameInput(event.target, (val) => update("fullName", val))
                     }
                   />
+                </div>
+
+                <div className="svms-popup-field">
+                  <label className="svms-popup-label" htmlFor="subadmin-position">
+                    Position
+                  </label>
+                  <input
+                    id="subadmin-position"
+                    className="svms-popup-input"
+                    value={form.position}
+                    readOnly
+                  />
+                  <span className="svms-popup-hint">Fixed role assigned for department sub-admins.</span>
                 </div>
 
                 <div className="svms-popup-field">
@@ -636,7 +609,7 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
                     className="svms-popup-input"
                     required
                     autoComplete="username"
-                    placeholder="e.g., mreyes.guidance"
+                    placeholder="e.g., mreyes.subadmin"
                     value={form.username}
                     onChange={(event) => update("username", event.target.value)}
                   />
@@ -657,16 +630,28 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
                     required
                     type="email"
                     autoComplete="email"
-                    placeholder="counselor@mfmc.edu.ph"
+                    placeholder="subadmin@mfmc.edu.ph"
                     value={form.email}
                     onChange={(event) => update("email", event.target.value)}
                   />
                   <span className="svms-popup-hint">Used for account identification and contact.</span>
                 </div>
+              </div>
+            </div>
+          </div>
 
+          <div className="svms-popup-section">
+            <div className="svms-popup-section-head">
+              <h3 className="svms-popup-section-title">
+                <KeyRound size={14} />
+                Password &amp; Recovery Settings
+              </h3>
+            </div>
+            <div className="svms-popup-section-body">
+              <div className="svms-popup-grid">
                 <div className="svms-popup-field">
                   <label className="svms-popup-label" htmlFor="subadmin-password">
-                    Temporary Password <span className="svms-popup-req">*</span>
+                    Password <span className="svms-popup-req">*</span>
                   </label>
                   <div className="assoc-pw-wrap">
                     <input
@@ -722,7 +707,7 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
                       type={showConfirmPassword ? "text" : "password"}
                       minLength={8}
                       autoComplete="new-password"
-                      placeholder="Re-enter temporary password"
+                      placeholder="Re-enter password"
                       value={form.confirmPassword}
                       onChange={(event) => update("confirmPassword", event.target.value)}
                     />
@@ -760,7 +745,7 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
                     value={department}
                     readOnly
                   />
-                  <span className="svms-popup-hint">Counselor will manage records for {department}.</span>
+                  <span className="svms-popup-hint">Manages student records for {department}.</span>
                 </div>
 
                 <div className="svms-popup-field">
@@ -794,15 +779,11 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
         <>
           <div className="assoc-qr-grid">
             <div className="assoc-qr-instructions">
-              <div className="assoc-qr-eyebrow">
-                <Smartphone size={14} />
-                Link Authenticator App
-              </div>
-              <h3>Scan QR code on the counselor&apos;s phone</h3>
+              <h3>Scan QR code on the authenticator app</h3>
               <ol className="assoc-qr-steps">
                 <li>
                   Open <strong>Google Authenticator</strong>, <strong>Microsoft Authenticator</strong>, or{" "}
-                  <strong>Duo</strong> on the counselor&apos;s mobile phone.
+                  <strong>Duo</strong> on the sub-admin&apos;s mobile phone.
                 </li>
                 <li>
                   Tap <strong>+ Add account</strong> and choose <strong>Scan a QR code</strong>.
@@ -814,7 +795,7 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
 
               <div className="assoc-secret-card">
                 <div className="assoc-secret-head">
-                  <span>Manual Setup Key (if phone camera cannot scan)</span>
+                  <span>Manual Setup Key (if camera cannot scan)</span>
                   <button type="button" onClick={() => void copySecret()} className="assoc-copy-btn">
                     {copiedSecret ? <Check size={13} /> : <Copy size={13} />}
                     {copiedSecret ? "Copied" : "Copy key"}
@@ -827,7 +808,7 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
             <div className="assoc-qr-frame-card">
               <div className="assoc-qr-box">
                 {qrCode ? (
-                  <img src={qrCode} alt="Department counselor authenticator setup QR code" />
+                  <img src={qrCode} alt="Sub-admin authenticator setup QR code" />
                 ) : (
                   <div className="assoc-qr-loading">
                     <QrCode size={28} />
@@ -849,14 +830,10 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
         <>
           <div className="assoc-verify-grid">
             <div className="assoc-verify-card">
-              <div className="assoc-qr-eyebrow">
-                <ShieldCheck size={14} />
-                Confirm 6-Digit Code
-              </div>
-              <h3>Enter the 6-digit code from the app</h3>
+              <h3>Enter the 6-digit authenticator code</h3>
               <p>
-                Type the current 6-digit code shown in the counselor&apos;s authenticator app. A new code
-                is generated every 30 seconds.
+                Type the current 6-digit code shown in the sub-admin&apos;s authenticator app. A new
+                code is generated every 30 seconds.
               </p>
 
               <div className="svms-popup-field">
@@ -885,12 +862,13 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
                     if (error) setError("");
                   }}
                 />
+                <span className="assoc-otp-count">{verificationCode.length}/6 digits</span>
               </div>
 
               <PopupAlertBanner
                 kind="info"
                 compact
-                message="The counselor account is saved only after this 6-digit code is verified."
+                message="The account is created only after this 6-digit code is verified."
               />
             </div>
 
@@ -901,10 +879,10 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
               </span>
               <strong>{form.fullName}</strong>
               <span className="assoc-summary-handle">
-                @{trimmedUsername} · {form.position || "Guidance Counselor"}
+                @{trimmedUsername} · {form.position || "Sub Admin"}
               </span>
               <span className="assoc-summary-email">
-                <Building2 size={12} /> {department} ({trimmedEmployeeId})
+                <Building2 size={12} /> {department}
               </span>
               <span className="assoc-summary-email">
                 <Mail size={12} /> {trimmedEmail}
@@ -940,8 +918,8 @@ export default function SubAdminEnrollmentModal({ department, onClose, onCreated
         <>
           <PopupAlertBanner
             kind="success"
-            title={`${department} Counselor Account Created`}
-            message={`${form.fullName} (@${trimmedUsername}) is now active with 2FA. Save or download these ${recoveryCodes.length} single-use backup recovery keys (${recoveryKeyLength} characters each) and give them to the counselor.`}
+            title={`${department} Sub Admin Account Created`}
+            message={`${form.fullName} (@${trimmedUsername}) is now active with 2FA. Save or download these ${recoveryCodes.length} single-use backup recovery keys (${recoveryKeyLength} characters each) before closing.`}
           />
 
           <div className="svms-popup-section">

@@ -535,7 +535,7 @@ export async function createOfficialPdfDocument(
     pdf.setTextColor(...OFFICIAL_PDF_COLORS.ink);
     pdf.text(titleLines, margin, curY + 9.4);
 
-    let afterTitleY = curY + 9.4 + Math.max(1, titleLines.length) * 5.2;
+    const afterTitleY = curY + 9.4 + Math.max(1, titleLines.length) * 5.2;
     if (options.offenseTheme) {
       pdf.setFillColor(...options.offenseTheme.pdf.accent);
       pdf.rect(margin, curY + 5.2, contentWidth, 0.5, "F");

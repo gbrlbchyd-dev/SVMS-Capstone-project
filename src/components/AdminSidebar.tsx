@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
@@ -549,29 +549,27 @@ export default function AdminSidebar({
 
   // Keep the group containing the active route expanded when sidebar is open
   useEffect(() => {
-    if (!isExpanded) {
-      setOpenGroups({});
-      return;
-    }
-    const nextOpen: Record<string, boolean> = {};
-    for (const section of visibleSections) {
-      for (const entry of section.entries) {
-        if (isSidebarGroup(entry) && isEntryActive(entry, currentPath)) {
-          nextOpen[entry.label] = true;
+    const t = window.setTimeout(() => {
+      if (!isExpanded) {
+        setOpenGroups({});
+        setFloatingTooltip(null);
+        setConfirmLogout(false);
+        return;
+      }
+      const nextOpen: Record<string, boolean> = {};
+      for (const section of visibleSections) {
+        for (const entry of section.entries) {
+          if (isSidebarGroup(entry) && isEntryActive(entry, currentPath)) {
+            nextOpen[entry.label] = true;
+          }
         }
       }
-    }
-    setOpenGroups((prev) => ({ ...prev, ...nextOpen }));
+      setOpenGroups((prev) => ({ ...prev, ...nextOpen }));
+    }, 0);
+    return () => window.clearTimeout(t);
   }, [currentPath, isExpanded, visibleSections]);
 
-  useEffect(() => {
-    if (!isExpanded) {
-      setFloatingTooltip(null);
-      setConfirmLogout(false);
-    }
-  }, [isExpanded]);
-
-  const setExpanded = (next: boolean) => {
+  const setExpanded = useCallback((next: boolean) => {
     setInternalExpanded(next);
     setFloatingTooltip(null);
     if (typeof window !== "undefined") {
@@ -584,7 +582,7 @@ export default function AdminSidebar({
       setOpenGroups({});
       setConfirmLogout(false);
     }
-  };
+  }, [onHoverChange, onToggleExpand]);
 
   const toggleExpanded = () => {
     setExpanded(!isExpanded);
@@ -620,7 +618,7 @@ export default function AdminSidebar({
       window.removeEventListener("svms_sidebar_toggle", handleExternalToggle as EventListener);
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [isExpanded]);
+  }, [isExpanded, setExpanded]);
 
   const showFloatingTooltip = (
     el: HTMLElement,

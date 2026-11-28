@@ -6,6 +6,7 @@ import UnifiedSelect from "../components/UnifiedSelect";
 import { UnifiedDatePicker } from "../components/UnifiedDateTimePicker";
 import { FloatingPopupToast, PopupAlertBanner, UnifiedModal } from "../components/PopupSystem";
 import { useModalClosing } from "../lib/useModalClosing";
+import { useDebouncedValue, useWorkspaceSearchShortcut } from "../components/TableEnhancements";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -19,6 +20,7 @@ import {
   Eye,
   FileCheck2,
   FileText,
+  RotateCcw,
   Save,
   Search,
   ShieldAlert,
@@ -711,84 +713,87 @@ export default function ViolationProfile() {
     };
   }, [params.studentId]);
 
-  const convertToDisplayViolations = (
-    dbViolations: StudentViolationDbRecord[],
-    complaintRecords: ComplaintDbRecord[],
-    investigationRecords: InvestigationDbRecord[],
-    startIndex = 0,
-  ): ViolationRecord[] =>
-    dbViolations.map((v, rowIndex) => {
-      const index = startIndex + rowIndex;
-      const complaintId = Number(v.complaint_id);
-      const complaintRecord = complaintId
-        ? complaintRecords.find((record) => Number(record.complaint_id) === complaintId) ?? null
-        : null;
-      const investigationRecord = complaintId
-        ? investigationRecords.find((record) => Number(record.complaint_id) === complaintId) || null
-        : null;
-      const effectiveResolved =
-        isResolvedViolation(v.status) || isResolvedViolation(investigationRecord?.current_status);
+  const displayViolations = useMemo<ViolationRecord[]>(() => {
+    const convertToDisplayViolations = (
+      dbViolations: StudentViolationDbRecord[],
+      complaintRecords: ComplaintDbRecord[],
+      investigationRecords: InvestigationDbRecord[],
+      startIndex = 0,
+    ): ViolationRecord[] =>
+      dbViolations.map((v, rowIndex) => {
+        const index = startIndex + rowIndex;
+        const complaintId = Number(v.complaint_id);
+        const complaintRecord = complaintId
+          ? complaintRecords.find((record) => Number(record.complaint_id) === complaintId) ?? null
+          : null;
+        const investigationRecord = complaintId
+          ? investigationRecords.find((record) => Number(record.complaint_id) === complaintId) || null
+          : null;
+        const effectiveResolved =
+          isResolvedViolation(v.status) || isResolvedViolation(investigationRecord?.current_status);
 
-      return {
-        recordId: Number(v.violation_id || v.id) || null,
-        attempt: String(index + 1) + (index === 0 ? "st" : index === 1 ? "nd" : index === 2 ? "rd" : "th"),
-        violation: v.violation_type || v.violation || "—",
-        sanction: v.sanction?.trim() || investigationRecord?.recommended_action?.trim() || "—",
-        resolvedDate: effectiveResolved
-          ? formatDisplayDate(
-            v.date_resolved || investigationRecord?.date_resolved || investigationRecord?.date_filed,
-          )
-          : "—",
-        status: effectiveResolved ? "Resolved" : "Pending",
-        complaintRecord,
-        investigationRecord,
-        complaint: {
-          complainantName: complaintRecord?.complainant_name || "—",
-          dateInc:
-            complaintRecord?.date_of_incident ||
-            complaintRecord?.incident_date ||
-            v.date_incident ||
-            v.dateOfIncident ||
-            "—",
-          location: complaintRecord?.incident_location || v.place_incident || "—",
-          details: complaintRecord?.complaint_details || "",
-          evidence: complaintRecord?.evidence_file || v.evidence || "—",
-          evidenceFiles: complaintRecord?.evidence_files || [],
-        },
-      };
-    });
+        return {
+          recordId: Number(v.violation_id || v.id) || null,
+          attempt: String(index + 1) + (index === 0 ? "st" : index === 1 ? "nd" : index === 2 ? "rd" : "th"),
+          violation: v.violation_type || v.violation || "—",
+          sanction: v.sanction?.trim() || investigationRecord?.recommended_action?.trim() || "—",
+          resolvedDate: effectiveResolved
+            ? formatDisplayDate(
+              v.date_resolved || investigationRecord?.date_resolved || investigationRecord?.date_filed,
+            )
+            : "—",
+          status: effectiveResolved ? "Resolved" : "Pending",
+          complaintRecord,
+          investigationRecord,
+          complaint: {
+            complainantName: complaintRecord?.complainant_name || "—",
+            dateInc:
+              complaintRecord?.date_of_incident ||
+              complaintRecord?.incident_date ||
+              v.date_incident ||
+              v.dateOfIncident ||
+              "—",
+            location: complaintRecord?.incident_location || v.place_incident || "—",
+            details: complaintRecord?.complaint_details || "",
+            evidence: complaintRecord?.evidence_file || v.evidence || "—",
+            evidenceFiles: complaintRecord?.evidence_files || [],
+          },
+        };
+      });
 
-  const violationBackedRecords = convertToDisplayViolations(
-    violations,
-    complaints,
-    investigations,
-  );
-  const representedComplaintIds = new Set(
-    violations.flatMap((record) => record.complaint_id ? [Number(record.complaint_id)] : []),
-  );
-  const complaintOnlyRows: StudentViolationDbRecord[] = complaints
-    .filter((complaint) => !representedComplaintIds.has(complaint.complaint_id))
-    .map((complaint) => {
-      const inv = investigations.find(
-        (record) => Number(record.complaint_id) === Number(complaint.complaint_id),
-      );
-      return {
-        complaint_id: complaint.complaint_id,
-        violation_type: complaint.violation_type || "Complaint on file",
-        sanction: inv?.recommended_action?.trim() || undefined,
-        status: inv?.current_status || "Pending",
-        date_resolved: inv?.date_resolved || undefined,
-      };
-    });
-  const displayViolations = [
-    ...violationBackedRecords,
-    ...convertToDisplayViolations(
-      complaintOnlyRows,
+    const violationBacked = convertToDisplayViolations(
+      violations,
       complaints,
       investigations,
-      violationBackedRecords.length,
-    ),
-  ];
+    );
+    const representedIds = new Set(
+      violations.flatMap((record) => record.complaint_id ? [Number(record.complaint_id)] : []),
+    );
+    const complaintOnly: StudentViolationDbRecord[] = complaints
+      .filter((complaint) => !representedIds.has(complaint.complaint_id))
+      .map((complaint) => {
+        const inv = investigations.find(
+          (record) => Number(record.complaint_id) === Number(complaint.complaint_id),
+        );
+        return {
+          complaint_id: complaint.complaint_id,
+          violation_type: complaint.violation_type || "Complaint on file",
+          sanction: inv?.recommended_action?.trim() || undefined,
+          status: inv?.current_status || "Pending",
+          date_resolved: inv?.date_resolved || undefined,
+        };
+      });
+
+    return [
+      ...violationBacked,
+      ...convertToDisplayViolations(
+        complaintOnly,
+        complaints,
+        investigations,
+        violationBacked.length,
+      ),
+    ];
+  }, [violations, complaints, investigations]);
   const currentViolationStatus = displayViolations.length > 0
     ? (displayViolations.some((item) => item.status === "Pending")
       ? getCurrentViolationStatus(
@@ -970,8 +975,18 @@ export default function ViolationProfile() {
     }
   };
 
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const debouncedSearchQuery = useDebouncedValue(searchQuery, 250);
+  const [pageState, setPageState] = useState({ id: params.studentId, page: 1 });
+  const currentPage = pageState.id === params.studentId ? pageState.page : 1;
+  const setCurrentPage = (nextPage: number) => setPageState({ id: params.studentId, page: nextPage });
+  useWorkspaceSearchShortcut(searchInputRef, () => {
+    setSearchQuery("");
+    setPageState({ id: params.studentId, page: 1 });
+  });
+
   const filteredViolations = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = String(debouncedSearchQuery ?? "").trim().toLowerCase();
     return displayViolations.filter((v) => {
       if (statusFilter !== "all" && v.status !== statusFilter) return false;
       if (!q) return true;
@@ -983,22 +998,17 @@ export default function ViolationProfile() {
         )
         : "";
       return (
-        v.violation.toLowerCase().includes(q) ||
-        v.sanction.toLowerCase().includes(q) ||
-        v.status.toLowerCase().includes(q) ||
-        v.attempt.toLowerCase().includes(q) ||
-        linkedRef.toLowerCase().includes(q)
+        String(v.violation ?? "").toLowerCase().includes(q) ||
+        String(v.sanction ?? "").toLowerCase().includes(q) ||
+        String(v.status ?? "").toLowerCase().includes(q) ||
+        String(v.attempt ?? "").toLowerCase().includes(q) ||
+        String(linkedRef ?? "").toLowerCase().includes(q)
       );
     });
-  }, [displayViolations, statusFilter, searchQuery]);
+  }, [displayViolations, statusFilter, debouncedSearchQuery]);
 
-  const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const [pageSize, setPageSize] = useState(25);
   const tableScrollRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [params.studentId, statusFilter, searchQuery, pageSize]);
 
   const totalPages = Math.max(1, Math.ceil(filteredViolations.length / pageSize));
   const safePage = Math.min(currentPage, totalPages);
@@ -2193,7 +2203,7 @@ export default function ViolationProfile() {
   if (loading) {
     return (
       <>
-        <AppHeader moduleName="Student Profile" accent="#22c55e" />
+        <AppHeader moduleName="Student Profile" accent="#12472d" />
         <div className="vp-wrapper">
           <style>{cssStyles}</style>
           <div className="vp-shell">
@@ -2212,7 +2222,7 @@ export default function ViolationProfile() {
   if (fetchError || !student) {
     return (
       <>
-        <AppHeader moduleName="Student Profile" accent="#22c55e" />
+        <AppHeader moduleName="Student Profile" accent="#12472d" />
         <div className="vp-wrapper">
           <style>{cssStyles}</style>
           <div className="vp-shell">
@@ -2232,7 +2242,7 @@ export default function ViolationProfile() {
     <>
       <AppHeader
         moduleName={`${currentRole.includes("sub") ? "Department Admin" : "Super Admin"} - Student Profile`}
-        accent="#22c55e"
+        accent="#12472d"
       />
       <div className="vp-wrapper">
         <style>{cssStyles}</style>
@@ -2650,7 +2660,10 @@ export default function ViolationProfile() {
                       role="tab"
                       aria-selected={statusFilter === tab.key}
                       className={`vp-filter-btn${statusFilter === tab.key ? " is-active" : ""}`}
-                      onClick={() => setStatusFilter(tab.key)}
+                      onClick={() => {
+                        setStatusFilter(tab.key);
+                        setCurrentPage(1);
+                      }}
                     >
                       {tab.label}
                     </button>
@@ -2660,10 +2673,15 @@ export default function ViolationProfile() {
                 <div className="vp-search-box">
                   <Search size={14} aria-hidden="true" />
                   <input
+                    ref={searchInputRef}
                     type="text"
                     placeholder="Filter violation, ref, sanction…"
+                    title="Press / or Ctrl+K to focus search"
                     value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setCurrentPage(1);
+                    }}
                     aria-label="Filter violation records"
                   />
                 </div>
@@ -2706,6 +2724,21 @@ export default function ViolationProfile() {
                               ? "No violation records found for this student."
                               : "No violation records matched the current filter."}
                           </span>
+                          {displayViolations.length > 0 && (statusFilter !== "all" || searchQuery.trim()) && (
+                            <button
+                              type="button"
+                              className="vp-btn vp-btn-ghost vp-btn-sm"
+                              style={{ marginTop: 6 }}
+                              onClick={() => {
+                                setStatusFilter("all");
+                                setSearchQuery("");
+                                setCurrentPage(1);
+                              }}
+                            >
+                              <RotateCcw size={13} aria-hidden="true" />
+                              <span>Reset Filters</span>
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -2882,6 +2915,7 @@ export default function ViolationProfile() {
                 currentPage={safePage}
                 totalItems={filteredViolations.length}
                 pageSize={pageSize}
+                pageSizeOptions={[10, 25, 50, 100]}
                 itemLabel="records"
                 onPageChange={handlePageChange}
                 onPageSizeChange={handlePageSizeChange}

@@ -40,7 +40,12 @@ const IS_SMOKE_TEST = process.argv.includes("--smoke-test");
 
 if (IS_SMOKE_TEST) {
   try {
-    const smokeUserData = fs.mkdtempSync(path.join(os.tmpdir(), "svms-smoke-profile-"));
+    const customUserData = process.env.SVMS_USER_DATA_DIR
+      ? path.resolve(process.env.SVMS_USER_DATA_DIR)
+      : "";
+    const smokeUserData =
+      customUserData || fs.mkdtempSync(path.join(os.tmpdir(), "svms-smoke-profile-"));
+    fs.mkdirSync(smokeUserData, { recursive: true });
     app.setPath("userData", smokeUserData);
   } catch (_) {}
 }
@@ -99,6 +104,13 @@ function resolveAppPaths() {
 
   if (!app.isPackaged) {
     const dbDir = path.join(appRoot, "db");
+    const customDbPath = process.env.SVMS_DB_PATH ? path.resolve(process.env.SVMS_DB_PATH) : "";
+    const customEvidenceDir = process.env.SVMS_EVIDENCE_DIR
+      ? path.resolve(process.env.SVMS_EVIDENCE_DIR)
+      : "";
+    const customHandbookDir = process.env.SVMS_HANDBOOK_DIR
+      ? path.resolve(process.env.SVMS_HANDBOOK_DIR)
+      : "";
     return {
       appRoot,
       iconPath,
@@ -106,8 +118,10 @@ function resolveAppPaths() {
       distDir: path.join(appRoot, "dist"),
       seedDbPath: path.join(dbDir, "sqlite.db"),
       seedEvidenceDir: path.join(dbDir, "evidences"),
-      activeDbPath: path.join(dbDir, "sqlite.db"),
-      activeEvidenceDir: path.join(dbDir, "evidences"),
+      seedHandbookDir: path.join(dbDir, "handbooks"),
+      activeDbPath: customDbPath || path.join(dbDir, "sqlite.db"),
+      activeEvidenceDir: customEvidenceDir || path.join(dbDir, "evidences"),
+      activeHandbookDir: customHandbookDir || path.join(dbDir, "handbooks"),
       logFilePath: path.join(app.getPath("userData"), "svms-developer-diagnostics.log"),
     };
   }
@@ -125,8 +139,10 @@ function resolveAppPaths() {
     distDir: path.join(appRoot, "dist"),
     seedDbPath: path.join(seedResourceDbDir, "sqlite.db"),
     seedEvidenceDir: path.join(seedResourceDbDir, "evidences"),
+    seedHandbookDir: path.join(seedResourceDbDir, "handbooks"),
     activeDbPath: path.join(writableDbDir, "sqlite.db"),
     activeEvidenceDir: path.join(writableDbDir, "evidences"),
+    activeHandbookDir: path.join(writableDbDir, "handbooks"),
     logFilePath: path.join(userDataRoot, "svms-developer-diagnostics.log"),
   };
 }
@@ -187,26 +203,55 @@ async function resolveOrCreateVaultMasterKey(dbDir) {
   if (!safeStorage) {
     return "";
   }
-  try {
-    const canEncrypt =
-      typeof safeStorage.isAsyncEncryptionAvailable === "function"
-        ? await safeStorage.isAsyncEncryptionAvailable()
-        : typeof safeStorage.isEncryptionAvailable === "function"
-          ? safeStorage.isEncryptionAvailable()
-          : false;
-    if (!canEncrypt) return "";
+  const canEncrypt =
+    typeof safeStorage.isAsyncEncryptionAvailable === "function"
+      ? await safeStorage.isAsyncEncryptionAvailable()
+      : typeof safeStorage.isEncryptionAvailable === "function"
+        ? safeStorage.isEncryptionAvailable()
+        : false;
+  if (!canEncrypt) return "";
 
-    const keyDir = IS_SMOKE_TEST ? app.getPath("userData") : dbDir;
-    fs.mkdirSync(keyDir, { recursive: true });
-    const keyFilePath = path.join(keyDir, ".svms-vault.key.dpapi");
-    if (fs.existsSync(keyFilePath)) {
+  const keyDir = IS_SMOKE_TEST ? app.getPath("userData") : dbDir;
+  fs.mkdirSync(keyDir, { recursive: true });
+  const keyFilePath = path.join(keyDir, ".svms-vault.key.dpapi");
+
+  if (fs.existsSync(keyFilePath)) {
+    try {
       const sealed = fs.readFileSync(keyFilePath);
-      const unsealed =
+      const rawDecrypted =
         typeof safeStorage.decryptStringAsync === "function"
-          ? (await safeStorage.decryptStringAsync(sealed)).trim()
-          : safeStorage.decryptString(sealed).trim();
-      if (unsealed.length >= 32) return unsealed;
+          ? await safeStorage.decryptStringAsync(sealed)
+          : safeStorage.decryptString(sealed);
+      const unsealed = (
+        typeof rawDecrypted === "string"
+          ? rawDecrypted
+          : rawDecrypted && typeof rawDecrypted.result === "string"
+            ? rawDecrypted.result
+            : ""
+      ).trim();
+      if (unsealed.length >= 32) {
+        if (rawDecrypted && typeof rawDecrypted === "object" && rawDecrypted.shouldReEncrypt) {
+          const reSealed =
+            typeof safeStorage.encryptStringAsync === "function"
+              ? await safeStorage.encryptStringAsync(unsealed)
+              : safeStorage.encryptString(unsealed);
+          fs.writeFileSync(keyFilePath, reSealed, { mode: 0o600 });
+          pushBackendLog("INFO", `[Security] Re-sealed DPAPI master vault key at ${keyFilePath}`);
+        }
+        return unsealed;
+      }
+      pushBackendLog("ERROR", `[Security] Existing DPAPI vault key at ${keyFilePath} unsealed empty or truncated.`);
+      return "";
+    } catch (err) {
+      pushBackendLog(
+        "ERROR",
+        `[Security] Failed to unseal existing DPAPI vault key at ${keyFilePath}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return "";
     }
+  }
+
+  try {
     const freshKey = crypto.randomBytes(32).toString("hex");
     const sealed =
       typeof safeStorage.encryptStringAsync === "function"
@@ -288,6 +333,29 @@ function createRollingRecoverySnapshot(activeDbPath, { minIntervalMs = 0 } = {})
   }
 }
 
+function copyDirectoryContents(srcDir, destDir, { overwrite = false } = {}) {
+  if (!srcDir || !destDir || srcDir === destDir || !fs.existsSync(srcDir)) return;
+  try {
+    fs.mkdirSync(destDir, { recursive: true });
+    for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+      const srcPath = path.join(srcDir, entry.name);
+      const destPath = path.join(destDir, entry.name);
+      if (entry.isDirectory()) {
+        copyDirectoryContents(srcPath, destPath, { overwrite });
+      } else if (entry.isFile()) {
+        if (overwrite || !fs.existsSync(destPath)) {
+          fs.copyFileSync(srcPath, destPath);
+        }
+      }
+    }
+  } catch (err) {
+    pushBackendLog(
+      "WARN",
+      `[Desktop] Could not sync resource directory ${srcDir} -> ${destDir}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
 function ensureWritableDatabase(paths, forceOverwrite = false) {
   const dbDir = path.dirname(paths.activeDbPath);
   if (!fs.existsSync(dbDir)) {
@@ -296,8 +364,18 @@ function ensureWritableDatabase(paths, forceOverwrite = false) {
   if (!fs.existsSync(paths.activeEvidenceDir)) {
     fs.mkdirSync(paths.activeEvidenceDir, { recursive: true });
   }
+  if (paths.activeHandbookDir && !fs.existsSync(paths.activeHandbookDir)) {
+    fs.mkdirSync(paths.activeHandbookDir, { recursive: true });
+  }
   hardenDirectoryAcl(dbDir);
   hardenDirectoryAcl(paths.activeEvidenceDir);
+  if (paths.activeHandbookDir) {
+    hardenDirectoryAcl(paths.activeHandbookDir);
+  }
+  copyDirectoryContents(paths.seedEvidenceDir, paths.activeEvidenceDir, { overwrite: forceOverwrite });
+  if (paths.seedHandbookDir && paths.activeHandbookDir) {
+    copyDirectoryContents(paths.seedHandbookDir, paths.activeHandbookDir, { overwrite: forceOverwrite });
+  }
 
   const stampPath = path.join(dbDir, ".seed-db-stamp.json");
   const currentSeedSignature = getSeedDatabaseSignature(paths.seedDbPath);
@@ -342,15 +420,9 @@ function ensureWritableDatabase(paths, forceOverwrite = false) {
     }
   }
 
-  const seedChanged =
-    Boolean(currentSeedSignature) &&
-    paths.seedDbPath !== paths.activeDbPath &&
-    previousSeedSignature !== currentSeedSignature;
-
   const needsSeed =
     forceOverwrite ||
-    dbMissingOrEmpty ||
-    seedChanged;
+    dbMissingOrEmpty;
 
   if (needsSeed && fs.existsSync(paths.seedDbPath) && paths.seedDbPath !== paths.activeDbPath) {
     for (const suffix of ["-wal", "-shm"]) {
@@ -599,7 +671,10 @@ async function startBackendServer() {
 
   pushBackendLog("INFO", `[Desktop] Starting embedded Express + SQLite backend (${paths.serverScript})...`);
 
-  const vaultMasterKey = app.isPackaged
+  const canEnableDpapiInDev =
+    process.env.SVMS_ENABLE_DPAPI_VAULT === "1" && Boolean(process.env.SVMS_DB_PATH);
+  const enableDpapiVault = app.isPackaged || canEnableDpapiInDev;
+  const vaultMasterKey = enableDpapiVault
     ? await resolveOrCreateVaultMasterKey(path.dirname(paths.activeDbPath))
     : "";
   const backendEnv = {
@@ -607,7 +682,10 @@ async function startBackendServer() {
     ELECTRON_RUN_AS_NODE: "1",
     PORT: String(BACKEND_PORT),
     SVMS_DB_PATH: paths.activeDbPath,
+    SVMS_SEED_DB_PATH: paths.seedDbPath,
     SVMS_EVIDENCE_DIR: paths.activeEvidenceDir,
+    SVMS_HANDBOOK_DIR: paths.activeHandbookDir,
+    SVMS_BUNDLED_HANDBOOK_DIR: paths.seedHandbookDir,
     SVMS_DIST_DIR: paths.distDir,
   };
   if (vaultMasterKey) {
@@ -615,7 +693,7 @@ async function startBackendServer() {
     if (!backendEnv.SVMS_TOTP_MASTER_KEY) {
       backendEnv.SVMS_TOTP_MASTER_KEY = vaultMasterKey;
     }
-    if (app.isPackaged) {
+    if (enableDpapiVault) {
       backendEnv.SVMS_ALLOW_DPAPI_DB_REKEY = "1";
     }
   }

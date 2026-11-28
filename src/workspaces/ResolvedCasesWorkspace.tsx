@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   CheckCircle2,
@@ -13,10 +13,13 @@ import {
   RotateCcw,
   Search,
   ShieldAlert,
+  UserRound,
+  Users,
   X,
 } from "lucide-react";
 import AppHeader from "../components/AppHeader";
 import CaseReferencePill from "../components/CaseReferencePill";
+import ExportMenuButton from "../components/ExportMenuButton";
 import { FloatingPopupToast, PopupAlertBanner, UnifiedModal } from "../components/PopupSystem";
 import ReportShellHeader from "../components/ReportShellHeader";
 import TablePagination from "../components/TablePagination";
@@ -27,6 +30,7 @@ import {
   SortableTh,
   TableLoadingRows,
   TablePanelControls,
+  useDebouncedValue,
   useTableLayoutPrefs,
   useWorkspaceSearchShortcut,
   type FilterChipItem,
@@ -93,11 +97,15 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
   const isSuperAdmin = !fixedDepartment;
 
   const [dossiers, setDossiers] = useState<ResolvedCaseDossier[]>([]);
+  const [studentDirectory, setStudentDirectory] = useState<
+    Array<{ student_id: number; student_number?: string | null; full_name?: string | null }>
+  >([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [toastMessage, setToastMessage] = useState("");
   const [toastKind, setToastKind] = useState<"success" | "error">("success");
   const [previewDossier, setPreviewDossier] = useState<ResolvedCaseDossier | null>(null);
+  const [previewGroupDossiers, setPreviewGroupDossiers] = useState<ResolvedCaseDossier[]>([]);
   const [exportingId, setExportingId] = useState<number | "archive" | null>(null);
   const [appealDraftStatus, setAppealDraftStatus] = useState<string>("Under Appeal");
   const [appealDraftBody, setAppealDraftBody] = useState<string>("School Head");
@@ -105,17 +113,18 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
   const [savingAppeal, setSavingAppeal] = useState(false);
   const [appealFeedback, setAppealFeedback] = useState<{ kind: "success" | "error"; text: string } | null>(null);
 
-  useEffect(() => {
-    if (!previewDossier) return;
+  const openDossierPreview = (dossier: ResolvedCaseDossier, groupList?: ResolvedCaseDossier[]) => {
+    setPreviewDossier(dossier);
+    setPreviewGroupDossiers(groupList && groupList.length > 1 ? groupList : []);
     setAppealDraftStatus(
-      previewDossier.appealStatus && previewDossier.appealStatus !== "None"
-        ? previewDossier.appealStatus
+      dossier.appealStatus && dossier.appealStatus !== "None"
+        ? dossier.appealStatus
         : "Under Appeal",
     );
-    setAppealDraftBody(previewDossier.appealBody || "School Head");
-    setAppealDraftNotes(previewDossier.appealNotes || "");
+    setAppealDraftBody(dossier.appealBody || "School Head");
+    setAppealDraftNotes(dossier.appealNotes || "");
     setAppealFeedback(null);
-  }, [previewDossier]);
+  };
 
   const handleSaveCaseAppeal = async () => {
     if (!previewDossier || previewDossier.complaintId <= 0 || savingAppeal) return;
@@ -180,13 +189,19 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
 
   const [search, setSearch] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
-  useWorkspaceSearchShortcut(searchInputRef, () => setSearch(""));
   const [departmentFilter, setDepartmentFilter] = useState("all");
   const [tierFilter, setTierFilter] = useState<OffenseTierFilter>("all");
   const [quickFilter, setQuickFilter] = useState<QuickFilterKey>("all");
+  const [viewGrouping, setViewGrouping] = useState<"students" | "cases">("students");
   const [sortBy, setSortBy] = useState<SortOption>("newest");
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const [pageState, setPageState] = useState({ role, page: 1 });
+  const page = pageState.role === role ? pageState.page : 1;
+  const setPage = (nextPage: number) => setPageState({ role, page: nextPage });
+  useWorkspaceSearchShortcut(searchInputRef, () => {
+    setSearch("");
+    setPageState({ role, page: 1 });
+  });
+  const [pageSize, setPageSize] = useState(25);
   const tableScrollRef = useRef<HTMLDivElement>(null);
   const { railCollapsed, toggleRail, dense, toggleDense } = useTableLayoutPrefs("resolved-cases");
 
@@ -196,6 +211,17 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
     activeTierIndex,
     `${role}:resolved-tier:${tierFilter}`,
   );
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  useEffect(() => {
+    const onRefresh = () => setRefreshTick((t) => t + 1);
+    window.addEventListener("svms_incident_updated", onRefresh);
+    window.addEventListener("svms:students-imported", onRefresh);
+    return () => {
+      window.removeEventListener("svms_incident_updated", onRefresh);
+      window.removeEventListener("svms:students-imported", onRefresh);
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -204,16 +230,22 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
         setLoading(true);
         setLoadError("");
         const deptQuery = fixedDepartment ? `?department=${encodeURIComponent(fixedDepartment)}` : "";
-        const [cmpRes, vioRes] = await Promise.all([
+        const [cmpRes, vioRes, stuRes] = await Promise.all([
           fetch("/api/complaints", { cache: "no-store" }),
           fetch(`/api/violations${deptQuery}`, { cache: "no-store" }),
+          fetch(`/api/students${deptQuery}`, { cache: "no-store" }),
         ]);
         if (!cmpRes.ok) {
           throw new Error(`Failed to load complaints archive (${cmpRes.status})`);
         }
         const complaints: Array<Record<string, unknown>> = await cmpRes.json();
         const violations: Array<Record<string, unknown>> = vioRes.ok ? await vioRes.json() : [];
+        const studentsPayload: Array<{ student_id: number; student_number?: string | null; full_name?: string | null }> =
+          stuRes.ok ? await stuRes.json() : [];
         if (cancelled) return;
+        if (Array.isArray(studentsPayload)) {
+          setStudentDirectory(studentsPayload);
+        }
         if (!Array.isArray(complaints)) {
           throw new Error("Unexpected complaints payload received.");
         }
@@ -246,10 +278,33 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
           })
           .map((c) => mapComplaintToResolvedDossier(c));
 
-        const combined = [...resolvedComplaints, ...standaloneResolvedViolations]
+        const combinedRaw = [...resolvedComplaints, ...standaloneResolvedViolations]
           .filter((d) => !fixedDepartment || isDepartmentMatch(d.department, fixedDepartment));
 
-        setDossiers(combined);
+        const seenComplaintIds = new Set<number>();
+        const seenResolvedSignatures = new Set<string>();
+        const deduped = combinedRaw.filter((item) => {
+          if (item.complaintId > 0) {
+            if (seenComplaintIds.has(item.complaintId)) return false;
+            seenComplaintIds.add(item.complaintId);
+          }
+          const stuPart = item.primaryStudentId
+            ? `id:${item.primaryStudentId}`
+            : item.primaryStudentNumber
+              ? `num:${item.primaryStudentNumber.trim().toLowerCase()}`
+              : `name:${String(item.primaryStudentName || item.respondentSummary || "").trim().replace(/\s+/g, " ").toLowerCase()}`;
+          const sig = [
+            stuPart,
+            String(item.category || "").trim().toLowerCase(),
+            String(item.complaintDetails || "").trim().toLowerCase(),
+            String(item.incidentDate || item.dateResolved || "").trim().slice(0, 10),
+          ].join("|");
+          if (seenResolvedSignatures.has(sig)) return false;
+          seenResolvedSignatures.add(sig);
+          return true;
+        });
+
+        setDossiers(deduped);
       } catch (err) {
         if (!cancelled) {
           console.error("Failed to load resolved cases:", err);
@@ -261,17 +316,55 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
       }
     };
 
-    void loadResolved();
+    const loadTimer = window.setTimeout(() => {
+      void loadResolved();
+    }, 0);
     return () => {
       cancelled = true;
+      window.clearTimeout(loadTimer);
     };
-  }, [fixedDepartment]);
+  }, [fixedDepartment, refreshTick]);
 
   useEffect(() => {
     if (!toastMessage) return;
     const t = window.setTimeout(() => setToastMessage(""), 3200);
     return () => window.clearTimeout(t);
   }, [toastMessage]);
+
+  const resolveStudentProfileId = useCallback((
+    dossier: ResolvedCaseDossier,
+    party?: { studentId?: number | null; studentNumber?: string; name?: string },
+  ): number | null => {
+    const directId = party ? party.studentId : dossier.primaryStudentId;
+    if (directId != null && Number.isFinite(Number(directId)) && Number(directId) > 0) {
+      return Number(directId);
+    }
+    const targetNum = String((party ? party.studentNumber : dossier.primaryStudentNumber) || "")
+      .trim()
+      .toLowerCase();
+    if (targetNum && targetNum !== "n/a") {
+      const byNum = studentDirectory.find(
+        (s) => String(s.student_number || "").trim().toLowerCase() === targetNum,
+      );
+      if (byNum?.student_id) return Number(byNum.student_id);
+    }
+    const targetName = String((party ? party.name : dossier.primaryStudentName || dossier.respondentSummary) || "")
+      .trim()
+      .replace(/\s+/g, " ")
+      .toLowerCase();
+    if (targetName && targetName !== "respondent on file" && targetName !== "student on file") {
+      const byName = studentDirectory.find(
+        (s) => String(s.full_name || "").trim().replace(/\s+/g, " ").toLowerCase() === targetName,
+      );
+      if (byName?.student_id) return Number(byName.student_id);
+    }
+    return null;
+  }, [studentDirectory]);
+
+  const openStudentProfile = (studentId: number) => {
+    setPreviewDossier(null);
+    navigate(`/profile/${studentId}`, { state: { returnTo: config.routes.resolved } });
+  };
 
   const telemetry = useMemo(() => {
     const depts = new Set(dossiers.map((d) => d.department).filter(Boolean));
@@ -292,10 +385,10 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
     };
   }, [dossiers]);
 
-  const deferredSearch = useDeferredValue(search);
+  const debouncedSearch = useDebouncedValue(search, 250);
 
   const filteredAndSorted = useMemo(() => {
-    const q = deferredSearch.trim().toLowerCase();
+    const q = debouncedSearch.trim().toLowerCase();
     const filtered = dossiers.filter((d) => {
       if (isSuperAdmin && departmentFilter !== "all" && !isDepartmentMatch(d.department, departmentFilter)) {
         return false;
@@ -335,14 +428,55 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
       }
       return toTime(b.dateResolved || b.dateFiled) - toTime(a.dateResolved || a.dateFiled);
     });
-  }, [dossiers, isSuperAdmin, departmentFilter, tierFilter, quickFilter, deferredSearch, sortBy]);
+  }, [dossiers, isSuperAdmin, departmentFilter, tierFilter, quickFilter, debouncedSearch, sortBy]);
 
-  useEffect(() => {
-    setPage(1);
-  }, [search, departmentFilter, tierFilter, quickFilter, sortBy, role, pageSize]);
+  const groupedResolvedStudents = useMemo(() => {
+    const tierRank: Record<"LO" | "MO" | "GO", number> = { LO: 1, MO: 2, GO: 3 };
+    const map = new Map<string, ResolvedCaseDossier[]>();
+    filteredAndSorted.forEach((dossier) => {
+      const resolvedId = dossier.primaryStudentId || resolveStudentProfileId(dossier);
+      const stuNum = String(dossier.primaryStudentNumber || "").trim().toLowerCase();
+      const stuName = String(dossier.primaryStudentName || dossier.respondentSummary || "")
+        .trim()
+        .replace(/\s+/g, " ")
+        .toLowerCase();
+      const key = resolvedId
+        ? `id:${resolvedId}`
+        : stuNum && stuNum !== "n/a"
+          ? `num:${stuNum}`
+          : stuName
+            ? `name:${stuName}`
+            : `case:${dossier.complaintId}:${dossier.caseRef}`;
+      const bucket = map.get(key);
+      if (bucket) bucket.push(dossier);
+      else map.set(key, [dossier]);
+    });
 
-  const totalPages = Math.max(1, Math.ceil(filteredAndSorted.length / pageSize));
+    return Array.from(map.entries()).map(([key, items]) => {
+      const sorted = [...items].sort(
+        (a, b) => toTime(b.dateResolved || b.dateFiled) - toTime(a.dateResolved || a.dateFiled),
+      );
+      let highest: "LO" | "MO" | "GO" = "LO";
+      sorted.forEach((item) => {
+        const code = classifyCaseOffense(item.category, item.complaintDetails, item.caseRef).code;
+        if (tierRank[code] > tierRank[highest]) highest = code;
+      });
+      return {
+        key,
+        leadDossier: sorted[0],
+        dossiers: sorted,
+        highestTier: highest,
+      };
+    });
+  }, [filteredAndSorted, resolveStudentProfileId]);
+
+  const totalTableItems = viewGrouping === "students" ? groupedResolvedStudents.length : filteredAndSorted.length;
+  const totalPages = Math.max(1, Math.ceil(totalTableItems / pageSize));
   const safePage = Math.min(page, totalPages);
+  const paginatedGroups = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return groupedResolvedStudents.slice(start, start + pageSize);
+  }, [groupedResolvedStudents, safePage, pageSize]);
   const paginatedCases = useMemo(() => {
     const start = (safePage - 1) * pageSize;
     return filteredAndSorted.slice(start, start + pageSize);
@@ -359,28 +493,53 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
     setDepartmentFilter("all");
     setTierFilter("all");
     setQuickFilter("all");
+    setPage(1);
   };
 
   const activeFilterChips: FilterChipItem[] = useMemo(() => {
     const chips: FilterChipItem[] = [];
     if (tierFilter !== "all") {
-      chips.push({ key: "tier", label: `Tier: ${tierFilter}`, onRemove: () => setTierFilter("all") });
+      chips.push({
+        key: "tier",
+        label: `Tier: ${tierFilter}`,
+        onRemove: () => {
+          setTierFilter("all");
+          setPageState({ role, page: 1 });
+        },
+      });
     }
     if (isSuperAdmin && departmentFilter !== "all") {
-      chips.push({ key: "dept", label: `Dept: ${departmentFilter}`, onRemove: () => setDepartmentFilter("all") });
+      chips.push({
+        key: "dept",
+        label: `Dept: ${departmentFilter}`,
+        onRemove: () => {
+          setDepartmentFilter("all");
+          setPageState({ role, page: 1 });
+        },
+      });
     }
     if (quickFilter !== "all") {
       chips.push({
         key: "quick",
         label: quickFilter === "with-action" ? "Has Sanction" : "Has Evidence",
-        onRemove: () => setQuickFilter("all"),
+        onRemove: () => {
+          setQuickFilter("all");
+          setPageState({ role, page: 1 });
+        },
       });
     }
     if (search.trim()) {
-      chips.push({ key: "q", label: `Search: "${search.trim()}"`, onRemove: () => setSearch("") });
+      chips.push({
+        key: "q",
+        label: `Search: "${search.trim()}"`,
+        onRemove: () => {
+          setSearch("");
+          setPageState({ role, page: 1 });
+        },
+      });
     }
     return chips;
-  }, [tierFilter, isSuperAdmin, departmentFilter, quickFilter, search]);
+  }, [tierFilter, isSuperAdmin, departmentFilter, quickFilter, search, role]);
 
   const actorLabel = isSuperAdmin ? "Super Admin" : `${config.roleLabel} Guidance Office`;
 
@@ -542,26 +701,14 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
               }
               actions={
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                  <button
-                    type="button"
-                    className="rpt-btn rpt-btn-secondary"
+                  <ExportMenuButton
+                    label="Export Data"
+                    buttonClassName="rpt-btn rpt-btn-secondary"
                     disabled={exportingId !== null || filteredAndSorted.length === 0}
-                    onClick={() => void handleExportArchiveCsv()}
-                    title="Export resolved cases archive in official MFMC CSV format"
-                  >
-                    <Download size={15} aria-hidden="true" />
-                    <span>Export CSV</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="rpt-btn rpt-btn-secondary"
-                    disabled={exportingId !== null || filteredAndSorted.length === 0}
-                    onClick={() => void handleExportArchiveExcel()}
-                    title="Export resolved cases archive in official MFMC Excel (.xlsx) format"
-                  >
-                    <Download size={15} aria-hidden="true" />
-                    <span>Export Excel</span>
-                  </button>
+                    title="Export resolved cases archive in official MFMC Excel (.xlsx) or CSV format"
+                    onExportExcel={handleExportArchiveExcel}
+                    onExportCsv={handleExportArchiveCsv}
+                  />
                   <button
                     type="button"
                     className="rpt-btn rpt-btn-primary"
@@ -593,7 +740,10 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
               <button
                 type="button"
                 className={`rpt-kpi-tile ${quickFilter === "all" ? "is-active" : ""}`}
-                onClick={() => setQuickFilter("all")}
+                onClick={() => {
+                  setQuickFilter("all");
+                  setPage(1);
+                }}
               >
                 <span className="rpt-kpi-icon is-emerald" aria-hidden="true">
                   <CheckCircle2 size={16} />
@@ -607,9 +757,10 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
               <button
                 type="button"
                 className={`rpt-kpi-tile ${quickFilter === "with-action" ? "is-active" : ""}`}
-                onClick={() =>
-                  setQuickFilter((prev) => (prev === "with-action" ? "all" : "with-action"))
-                }
+                onClick={() => {
+                  setQuickFilter((prev) => (prev === "with-action" ? "all" : "with-action"));
+                  setPage(1);
+                }}
               >
                 <span className="rpt-kpi-icon is-teal" aria-hidden="true">
                   <FileCheck2 size={16} />
@@ -623,9 +774,10 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
               <button
                 type="button"
                 className={`rpt-kpi-tile ${quickFilter === "with-evidence" ? "is-active" : ""}`}
-                onClick={() =>
-                  setQuickFilter((prev) => (prev === "with-evidence" ? "all" : "with-evidence"))
-                }
+                onClick={() => {
+                  setQuickFilter((prev) => (prev === "with-evidence" ? "all" : "with-evidence"));
+                  setPage(1);
+                }}
               >
                 <span className="rpt-kpi-icon is-amber" aria-hidden="true">
                   <Paperclip size={16} />
@@ -647,7 +799,9 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                     <span className="rpt-panel-meta">
-                      Showing {filteredAndSorted.length} of {dossiers.length}
+                      {viewGrouping === "students"
+                        ? `${groupedResolvedStudents.length} student${groupedResolvedStudents.length === 1 ? "" : "s"} (${filteredAndSorted.length} cases)`
+                        : `Showing ${filteredAndSorted.length} of ${dossiers.length}`}
                     </span>
                     <TablePanelControls
                       dense={dense}
@@ -658,24 +812,65 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                   </div>
                 </div>
 
-                {/* Offense Tier Quick Filter Tabs */}
+                {/* Offense Tier Quick Filter Tabs + Grouping Mode */}
                 <div className="rpt-toolbar">
-                  <div className="rpt-seg-tabs" role="tablist" aria-label="Filter resolved cases by offense tier">
-                    <span className="rpt-seg-thumb" style={tierThumbStyle} aria-hidden="true" />
-                    {TIER_TABS.map((tab, idx) => (
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap", width: "100%" }}>
+                    <div className="rpt-seg-tabs" role="tablist" aria-label="Filter resolved cases by offense tier">
+                      <span className="rpt-seg-thumb" style={tierThumbStyle} aria-hidden="true" />
+                      {TIER_TABS.map((tab, idx) => (
+                        <button
+                          key={tab.key}
+                          ref={setTierRef(idx)}
+                          type="button"
+                          role="tab"
+                          aria-selected={tierFilter === tab.key}
+                          className={`rpt-seg-btn ${tierFilter === tab.key ? "is-active" : ""}`}
+                          onClick={() => {
+                            setTierFilter(tab.key);
+                            setPage(1);
+                          }}
+                        >
+                          <span>{tab.label}</span>
+                          <span className="rpt-seg-count">{telemetry.tierCounts[tab.key]}</span>
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="rpt-seg-tabs" role="tablist" aria-label="Resolved case row grouping">
                       <button
-                        key={tab.key}
-                        ref={setTierRef(idx)}
                         type="button"
                         role="tab"
-                        aria-selected={tierFilter === tab.key}
-                        className={`rpt-seg-btn ${tierFilter === tab.key ? "is-active" : ""}`}
-                        onClick={() => setTierFilter(tab.key)}
+                        aria-selected={viewGrouping === "students"}
+                        className={`rpt-seg-btn ${viewGrouping === "students" ? "is-active" : ""}`}
+                        style={{
+                          background: viewGrouping === "students" ? "#ffffff" : "transparent",
+                          boxShadow: viewGrouping === "students" ? "0 1px 2px rgba(15, 23, 42, 0.08)" : "none",
+                        }}
+                        onClick={() => {
+                          setViewGrouping("students");
+                          setPage(1);
+                        }}
                       >
-                        <span>{tab.label}</span>
-                        <span className="rpt-seg-count">{telemetry.tierCounts[tab.key]}</span>
+                        <Users size={13} aria-hidden="true" />
+                        <span>By Student</span>
                       </button>
-                    ))}
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={viewGrouping === "cases"}
+                        className={`rpt-seg-btn ${viewGrouping === "cases" ? "is-active" : ""}`}
+                        style={{
+                          background: viewGrouping === "cases" ? "#ffffff" : "transparent",
+                          boxShadow: viewGrouping === "cases" ? "0 1px 2px rgba(15, 23, 42, 0.08)" : "none",
+                        }}
+                        onClick={() => {
+                          setViewGrouping("cases");
+                          setPage(1);
+                        }}
+                      >
+                        <span>By Case</span>
+                      </button>
+                    </div>
                   </div>
 
                   <div className="rpt-toolbar-controls" style={{ width: "100%", justifyContent: "space-between" }}>
@@ -689,7 +884,10 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                           placeholder="Search case ID, respondent, complainant, or sanction..."
                           title="Press / or Ctrl+K to focus search"
                           value={search}
-                          onChange={(e) => setSearch(e.target.value)}
+                          onChange={(e) => {
+                            setSearch(e.target.value);
+                            setPage(1);
+                          }}
                           aria-label="Search resolved cases"
                         />
                         {search && (
@@ -697,7 +895,10 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                             type="button"
                             className="rpt-search-clear"
                             aria-label="Clear search"
-                            onClick={() => setSearch("")}
+                            onClick={() => {
+                              setSearch("");
+                              setPage(1);
+                            }}
                           >
                             <X size={13} />
                           </button>
@@ -709,7 +910,10 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                           className="rpt-filter-select"
                           aria-label="Filter resolved cases by department"
                           value={departmentFilter}
-                          onChange={(e) => setDepartmentFilter(e.target.value)}
+                          onChange={(e) => {
+                            setDepartmentFilter(e.target.value);
+                            setPage(1);
+                          }}
                         >
                           <option value="all">All Departments</option>
                           {DEPARTMENT_OPTIONS.map((dept) => (
@@ -724,7 +928,10 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                         className="rpt-filter-select"
                         aria-label="Sort resolved cases"
                         value={sortBy}
-                        onChange={(e) => setSortBy(e.target.value as SortOption)}
+                        onChange={(e) => {
+                          setSortBy(e.target.value as SortOption);
+                          setPage(1);
+                        }}
                       >
                         <option value="newest">Latest Resolved First</option>
                         <option value="oldest">Oldest Resolved First</option>
@@ -766,7 +973,10 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                           label="Respondent & Offense"
                           active={sortBy === "az"}
                           direction="asc"
-                          onClick={() => setSortBy("az")}
+                          onClick={() => {
+                            setSortBy("az");
+                            setPage(1);
+                          }}
                         />
                         <th>Complainant</th>
                         {isSuperAdmin && <th style={{ padding: "11px 6px" }}>Department</th>}
@@ -776,7 +986,10 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                           active={sortBy === "newest" || sortBy === "oldest"}
                           direction={sortBy === "oldest" ? "asc" : "desc"}
                           style={{ padding: "11px 8px" }}
-                          onClick={() => setSortBy((prev) => (prev === "newest" ? "oldest" : "newest"))}
+                          onClick={() => {
+                            setSortBy((prev) => (prev === "newest" ? "oldest" : "newest"));
+                            setPage(1);
+                          }}
                         />
                         <th style={{ textAlign: "right", padding: "11px 12px 11px 6px" }}>Soft Copy</th>
                       </tr>
@@ -822,6 +1035,156 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                             </div>
                           </td>
                         </tr>
+                      ) : viewGrouping === "students" ? (
+                        paginatedGroups.map((grp) => {
+                          const dossier = grp.leadDossier;
+                          const caseCount = grp.dossiers.length;
+                          const theme = classifyCaseOffense(
+                            dossier.category,
+                            dossier.complaintDetails,
+                            dossier.caseRef,
+                          );
+                          return (
+                            <tr
+                              key={grp.key}
+                              className="is-clickable"
+                              onClick={() => openDossierPreview(dossier, grp.dossiers)}
+                            >
+                              <td style={{ padding: "11px 8px 11px 12px" }}>
+                                <CaseReferencePill
+                                  caseRef={dossier.caseRef}
+                                  category={dossier.category}
+                                  details={dossier.complaintDetails}
+                                />
+                              </td>
+                              <td>
+                                <span className="rpt-cell-primary" title={dossier.respondentSummary}>
+                                  {dossier.respondentSummary}
+                                </span>
+                                <span
+                                  className="rpt-cell-sub"
+                                  title={`${dossier.category} (${theme.label})`}
+                                  style={{ color: theme.ui.text, fontWeight: 600 }}
+                                >
+                                  {dossier.category}
+                                </span>
+                                {caseCount > 1 && (
+                                  <div className="rpt-repeat-badge-row" style={{ marginTop: 4 }}>
+                                    <span
+                                      className="rpt-repeat-pill"
+                                      style={{ background: "#ecfdf5", color: "#047857", borderColor: "#a7f3d0" }}
+                                    >
+                                      {caseCount} Resolved Cases
+                                    </span>
+                                  </div>
+                                )}
+                                <div className="svms-mobile-meta">
+                                  <span>Resolved: {formatDateShort(dossier.dateResolved || dossier.dateFiled)}</span>
+                                  {dossier.recommendedAction && <span>{dossier.recommendedAction}</span>}
+                                </div>
+                              </td>
+                              <td>
+                                <span className="rpt-cell-primary" title={dossier.complainantName}>
+                                  {dossier.complainantName || "—"}
+                                </span>
+                                {dossier.complainantStudentNumber && (
+                                  <span className="rpt-cell-sub">{dossier.complainantStudentNumber}</span>
+                                )}
+                              </td>
+                              {isSuperAdmin && (
+                                <td style={{ padding: "11px 6px" }}>
+                                  <DepartmentPill department={dossier.department} />
+                                </td>
+                              )}
+                              <td style={{ padding: "9px 8px" }}>
+                                <div style={{ display: "flex", flexDirection: "column", gap: 4, alignItems: "flex-start" }}>
+                                  <span
+                                    className="rpt-badge rpt-badge--resolved rpt-badge--clamp"
+                                    title={dossier.recommendedAction || dossier.status}
+                                  >
+                                    {dossier.recommendedAction || dossier.status}
+                                  </span>
+                                  {dossier.appealStatus && dossier.appealStatus !== "None" && (
+                                    <span
+                                      className="rpt-badge"
+                                      style={{
+                                        background:
+                                          dossier.appealStatus === "Appeal Overturned"
+                                            ? "#fef2f2"
+                                            : dossier.appealStatus === "Under Appeal"
+                                              ? "#fffbeb"
+                                              : "#eff6ff",
+                                        color:
+                                          dossier.appealStatus === "Appeal Overturned"
+                                            ? "#b91c1c"
+                                            : dossier.appealStatus === "Under Appeal"
+                                              ? "#b45309"
+                                              : "#1d4ed8",
+                                        borderColor: "#cbd5e1",
+                                      }}
+                                    >
+                                      {dossier.appealStatus}
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="rpt-cell-mono" style={{ padding: "11px 8px" }}>
+                                {formatDateShort(dossier.dateResolved || dossier.dateFiled)}
+                              </td>
+                              <td style={{ textAlign: "right", whiteSpace: "nowrap", padding: "11px 12px 11px 6px" }}>
+                                <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                                  {(() => {
+                                    const profileId = resolveStudentProfileId(dossier);
+                                    return profileId ? (
+                                      <button
+                                        type="button"
+                                        className="rpt-btn rpt-btn-ghost rpt-btn-sm"
+                                        style={{ padding: "4px 7px" }}
+                                        title="View student disciplinary profile"
+                                        aria-label={`View student profile for ${dossier.respondentSummary}`}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          openStudentProfile(profileId);
+                                        }}
+                                      >
+                                        <UserRound size={13} color="#047857" />
+                                        <span>Profile</span>
+                                      </button>
+                                    ) : null;
+                                  })()}
+                                  <button
+                                    type="button"
+                                    className="rpt-btn rpt-btn-ghost rpt-btn-sm"
+                                    style={{ padding: "4px 7px" }}
+                                    title={caseCount > 1 ? `Inspect all ${caseCount} resolved cases` : "Inspect full resolved dossier"}
+                                    aria-label={`View soft copy dossier for ${dossier.caseRef}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      openDossierPreview(dossier, grp.dossiers);
+                                    }}
+                                  >
+                                    <Eye size={13} color="#047857" />
+                                    <span>View</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="rpt-btn rpt-btn-secondary rpt-btn-sm"
+                                    style={{ padding: "4px 8px" }}
+                                    disabled={exportingId !== null}
+                                    aria-label={`Download PDF soft copy for ${dossier.caseRef}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void handleDownloadCaseSoftCopy(dossier);
+                                    }}
+                                  >
+                                    <Download size={13} color="#047857" />
+                                    <span>{exportingId === dossier.complaintId ? "..." : "PDF"}</span>
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
                       ) : (
                         paginatedCases.map((dossier) => {
                           const theme = classifyCaseOffense(
@@ -833,7 +1196,7 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                             <tr
                               key={dossier.complaintId}
                               className="is-clickable"
-                              onClick={() => setPreviewDossier(dossier)}
+                              onClick={() => openDossierPreview(dossier)}
                             >
                               <td style={{ padding: "11px 8px 11px 12px" }}>
                                 <CaseReferencePill
@@ -908,6 +1271,25 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                               </td>
                               <td style={{ textAlign: "right", whiteSpace: "nowrap", padding: "11px 12px 11px 6px" }}>
                                 <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                                  {(() => {
+                                    const profileId = resolveStudentProfileId(dossier);
+                                    return profileId ? (
+                                      <button
+                                        type="button"
+                                        className="rpt-btn rpt-btn-ghost rpt-btn-sm"
+                                        style={{ padding: "4px 7px" }}
+                                        title="View student disciplinary profile"
+                                        aria-label={`View student profile for ${dossier.respondentSummary}`}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          openStudentProfile(profileId);
+                                        }}
+                                      >
+                                        <UserRound size={13} color="#047857" />
+                                        <span>Profile</span>
+                                      </button>
+                                    ) : null;
+                                  })()}
                                   <button
                                     type="button"
                                     className="rpt-btn rpt-btn-ghost rpt-btn-sm"
@@ -916,7 +1298,7 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                                     aria-label={`View soft copy dossier for ${dossier.caseRef}`}
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      setPreviewDossier(dossier);
+                                      openDossierPreview(dossier);
                                     }}
                                   >
                                     <Eye size={13} color="#047857" />
@@ -946,12 +1328,13 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                   </table>
                 </div>
 
-                {!loading && filteredAndSorted.length > 0 && (
+                {!loading && totalTableItems > 0 && (
                   <TablePagination
                     currentPage={safePage}
-                    totalItems={filteredAndSorted.length}
+                    totalItems={totalTableItems}
                     pageSize={pageSize}
-                    itemLabel="resolved cases"
+                    pageSizeOptions={[10, 25, 50, 100]}
+                    itemLabel={viewGrouping === "students" ? "students" : "resolved cases"}
                     onPageChange={(nextPage) => {
                       setPage(Math.min(Math.max(1, nextPage), totalPages));
                       tableScrollRef.current?.scrollTo({ top: 0 });
@@ -1010,7 +1393,10 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                         <button
                           key={tier.code}
                           type="button"
-                          onClick={() => setTierFilter(isActive ? "all" : tier.code)}
+                          onClick={() => {
+                            setTierFilter(isActive ? "all" : tier.code);
+                            setPage(1);
+                          }}
                           style={{
                             display: "flex",
                             alignItems: "center",
@@ -1101,6 +1487,19 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
             footer={
               previewDossier ? (
                 <>
+                  {(() => {
+                    const modalProfileId = resolveStudentProfileId(previewDossier);
+                    return modalProfileId ? (
+                      <button
+                        type="button"
+                        className="svms-popup-btn svms-popup-btn--secondary"
+                        onClick={() => openStudentProfile(modalProfileId)}
+                      >
+                        <UserRound size={15} aria-hidden="true" />
+                        <span>View Student Profile</span>
+                      </button>
+                    ) : null;
+                  })()}
                   <button
                     type="button"
                     className="svms-popup-btn svms-popup-btn--secondary"
@@ -1127,6 +1526,39 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
           >
             {previewDossier && (
               <>
+                {previewGroupDossiers.length > 1 && (
+                  <div className="svms-popup-section" style={{ marginBottom: 12 }}>
+                    <div className="svms-popup-section-head">
+                      <h3 className="svms-popup-section-title">
+                        Resolved Offense Timeline ({previewGroupDossiers.length} Cases)
+                      </h3>
+                    </div>
+                    <div
+                      className="svms-popup-section-body"
+                      style={{ display: "flex", flexWrap: "wrap", gap: 6, padding: "10px 12px" }}
+                    >
+                      {previewGroupDossiers.map((item) => {
+                        const activeItem =
+                          item.complaintId === previewDossier.complaintId &&
+                          item.caseRef === previewDossier.caseRef;
+                        return (
+                          <button
+                            key={`${item.complaintId}-${item.caseRef}`}
+                            type="button"
+                            className={`rpt-btn rpt-btn-sm ${activeItem ? "rpt-btn-primary" : "rpt-btn-secondary"}`}
+                            onClick={() => openDossierPreview(item, previewGroupDossiers)}
+                            title={`${item.category} · Resolved ${formatDateShort(item.dateResolved || item.dateFiled)}`}
+                          >
+                            <span>{item.caseRef}</span>
+                            <span style={{ opacity: 0.85, fontSize: 11 }}>
+                              · {item.category} ({formatDateShort(item.dateResolved || item.dateFiled)})
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
                 <div className="svms-popup-grid">
                   <div className="rpt-repeater-card">
                     <span className="rpt-kv-label">Status &amp; Offense</span>
@@ -1159,32 +1591,48 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                     <h3 className="svms-popup-section-title">Parties Involved ({previewDossier.parties.length})</h3>
                   </div>
                   <div className="svms-popup-section-body" style={{ gap: 8 }}>
-                    {previewDossier.parties.map((p, idx) => (
-                      <div
-                        key={`${p.roleLabel}-${p.name}-${idx}`}
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          gap: 10,
-                          padding: "6px 10px",
-                          borderRadius: 6,
-                          background: "#f8faf9",
-                          border: "1px solid #e2ece6",
-                          fontSize: 12.5,
-                          flexWrap: "wrap",
-                        }}
-                      >
-                        <span>
-                          <strong style={{ color: "#047857" }}>{p.roleLabel}:</strong> {p.name}
-                        </span>
-                        <span style={{ color: "#64748b", fontSize: 12 }}>
-                          {[p.studentNumber, p.department, p.yearSection, p.contact]
-                            .filter(Boolean)
-                            .join(" • ") || "—"}
-                        </span>
-                      </div>
-                    ))}
+                    {previewDossier.parties.map((p, idx) => {
+                      const partyProfileId = resolveStudentProfileId(previewDossier, p);
+                      return (
+                        <div
+                          key={`${p.roleLabel}-${p.name}-${idx}`}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 10,
+                            padding: "6px 10px",
+                            borderRadius: 6,
+                            background: "#f8faf9",
+                            border: "1px solid #e2ece6",
+                            fontSize: 12.5,
+                            flexWrap: "wrap",
+                          }}
+                        >
+                          <span>
+                            <strong style={{ color: "#047857" }}>{p.roleLabel}:</strong> {p.name}
+                          </span>
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: 8, color: "#64748b", fontSize: 12 }}>
+                            <span>
+                              {[p.studentNumber, p.department, p.yearSection, p.contact]
+                                .filter(Boolean)
+                                .join(" • ") || "—"}
+                            </span>
+                            {partyProfileId && (
+                              <button
+                                type="button"
+                                className="rpt-btn rpt-btn-ghost rpt-btn-sm"
+                                style={{ padding: "2px 6px", height: 22, fontSize: 11 }}
+                                onClick={() => openStudentProfile(partyProfileId)}
+                              >
+                                <UserRound size={11} color="#047857" />
+                                <span>Profile</span>
+                              </button>
+                            )}
+                          </span>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
 

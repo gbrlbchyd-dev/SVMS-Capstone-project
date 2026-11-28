@@ -69,6 +69,36 @@ function syncDbFile(srcDbPath, destDbPath) {
   fs.copyFileSync(srcDbPath, destDbPath);
 }
 
+async function createSanitizedSeedDb(srcDbPath, destSeedPath) {
+  if (!fs.existsSync(srcDbPath)) return null;
+  fs.mkdirSync(path.dirname(destSeedPath), { recursive: true });
+  for (const suffix of ["", "-wal", "-shm"]) {
+    const target = `${destSeedPath}${suffix}`;
+    if (fs.existsSync(target)) fs.rmSync(target, { force: true });
+    const src = `${srcDbPath}${suffix}`;
+    if (fs.existsSync(src)) fs.copyFileSync(src, target);
+  }
+  await new Promise((resolve, reject) => {
+    const db = openSvmsDatabase(destSeedPath, (openErr) => {
+      if (openErr) return reject(openErr);
+      db.serialize(() => {
+        db.run("UPDATE admin SET last_totp_step = 0", () => {});
+        db.run("UPDATE sub_admin SET last_totp_step = 0", () => {});
+        db.run("DELETE FROM auth_sessions", () => {});
+        db.run("DELETE FROM auth_challenges", () => {});
+        db.run("DELETE FROM login_rate_limits", () => {});
+        db.run("PRAGMA wal_checkpoint(TRUNCATE)", () => {
+          db.close((closeErr) => (closeErr ? reject(closeErr) : resolve()));
+        });
+      });
+    });
+  });
+  for (const suffix of ["-wal", "-shm"]) {
+    fs.rmSync(`${destSeedPath}${suffix}`, { force: true });
+  }
+  return destSeedPath;
+}
+
 async function checkpointSourceDatabase(srcDbPath) {
   if (!fs.existsSync(srcDbPath)) return;
   if (!fs.existsSync(`${srcDbPath}-wal`) && !isPlaintextSqliteFile(srcDbPath)) return;
@@ -105,6 +135,8 @@ async function main() {
   const buildDirSrc = path.join(repoRoot, "build");
   const dbFileSrc = path.join(repoRoot, "db", "sqlite.db");
   await checkpointSourceDatabase(dbFileSrc);
+  const stagedSeedPath =
+    (await createSanitizedSeedDb(dbFileSrc, path.join(buildDirSrc, "seed-sqlite.db"))) || dbFileSrc;
   const dbEvidencesSrc = path.join(repoRoot, "db", "evidences");
   const dbHandbooksSrc = path.join(repoRoot, "db", "handbooks");
 
@@ -137,6 +169,9 @@ async function main() {
     copyRecursive(serverDirSrc, path.join(appDir, "server"), true);
     copyRecursive(electronDirSrc, path.join(appDir, "electron"), true);
     copyRecursive(buildDirSrc, path.join(appDir, "build"), true);
+    for (const suffix of ["", "-wal", "-shm"]) {
+      fs.rmSync(path.join(appDir, "build", `seed-sqlite.db${suffix}`), { force: true });
+    }
 
     const pkgJsonSrc = path.join(repoRoot, "package.json");
     if (fs.existsSync(pkgJsonSrc)) {
@@ -155,7 +190,7 @@ async function main() {
       "node-addon-api",
     ]);
 
-    syncDbFile(dbFileSrc, path.join(resourcesDbDir, "sqlite.db"));
+    syncDbFile(stagedSeedPath, path.join(resourcesDbDir, "sqlite.db"));
     copyRecursive(dbEvidencesSrc, path.join(resourcesDbDir, "evidences"), false);
     copyRecursive(dbHandbooksSrc, path.join(resourcesDbDir, "handbooks"), false);
 
@@ -166,13 +201,13 @@ async function main() {
   const userDataRoot = process.env.APPDATA ? path.join(process.env.APPDATA, "SVMS Desktop") : "";
   if (userDataRoot && fs.existsSync(userDataRoot)) {
     const userDataDbDir = path.join(userDataRoot, "db");
-    if (fs.existsSync(userDataDbDir) && fs.existsSync(dbFileSrc)) {
+    if (fs.existsSync(userDataDbDir) && fs.existsSync(stagedSeedPath)) {
       const activeDbDest = path.join(userDataDbDir, "sqlite.db");
       try {
-        syncDbFile(dbFileSrc, activeDbDest);
+        syncDbFile(stagedSeedPath, activeDbDest);
         copyRecursive(dbEvidencesSrc, path.join(userDataDbDir, "evidences"), false);
         copyRecursive(dbHandbooksSrc, path.join(userDataDbDir, "handbooks"), false);
-        const seedSig = getSeedDatabaseSignature(dbFileSrc);
+        const seedSig = getSeedDatabaseSignature(stagedSeedPath);
         if (seedSig) {
           fs.writeFileSync(path.join(userDataDbDir, ".seed-db-stamp.json"), seedSig, "utf8");
         }

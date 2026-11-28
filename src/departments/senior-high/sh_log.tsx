@@ -4,7 +4,7 @@ export default function ShLog() {
   return (
     <ActivityLogWorkspace
       moduleName="Senior High School - Activity Log"
-      accent="#bef264"
+      accent="#12472d"
       sidebarVariant="senior-high"
       departmentLabel="Senior High School"
     />

@@ -20,6 +20,7 @@ import { Smartphone, ShieldCheck, X, QrCode, Wifi } from "lucide-react";
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 interface Step1Data {
+  isAnonymous: boolean;
   fullName: string;
   role: string;
   contactNumber: string;
@@ -323,69 +324,90 @@ function Step1({
   return (
     <>
       <div className="section-block">
-        <div className="section-header">
-          <PersonIcon /> Complainant information
+        <div className="section-header" style={{ justifyContent: "space-between" }}>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <PersonIcon /> Complainant information
+          </span>
+          <span style={{ fontSize: ".72rem", fontWeight: 700, color: data.isAnonymous ? "#12472d" : "#475569" }}>
+            {data.isAnonymous ? "Anonymous (No Account)" : "Identified Reporter"}
+          </span>
         </div>
-        <div className="row-1" style={{ marginBottom: 14 }}>
-          <div className="field">
-            <label>Full name</label>
-            <input
-              placeholder="Type a name and press Enter…"
-              value={data.fullName}
-              onChange={(e) =>
-                handleFormalNameInput(e.target, (fullName) => onChange({ ...data, fullName }))
-              }
-            />
-          </div>
-        </div>
-        <div className="row-2" style={{ marginBottom: 14 }}>
-          <div className="field">
-            <label>Role / relationship</label>
-            <UnifiedSelect
-              className={data.role ? "has-value" : ""}
-              value={data.role}
-              onChange={(e) => onChange({ ...data, role: e.target.value })}
-            >
-              <option value="">Select</option>
-              <option>Student</option>
-              <option>Faculty</option>
-              <option>Staff</option>
-              <option>Parent / Guardian</option>
-              <option>Other</option>
-            </UnifiedSelect>
-          </div>
-          <div className="field">
-            <label>Contact number</label>
-            <input
-              type="text"
-              inputMode="numeric"
-              maxLength={CONTACT_NUMBER_MAX_DIGITS}
-              placeholder="09XXXXXXXXX"
-              value={data.contactNumber}
-              onChange={(e) =>
-                onChange({ ...data, contactNumber: sanitizeContactNumber(e.target.value) })
-              }
-            />
-          </div>
-        </div>
-        <div className="row-2">
-          <div className="field">
-            <label>Email address</label>
-            <input
-              placeholder="yourexample@gmail.com"
-              value={data.email}
-              onChange={set("email")}
-            />
-          </div>
-          <div className="field">
-            <label>Section / Department</label>
-            <input
-              placeholder="e.g. ICT / 2nd Year / E"
-              value={data.section}
-              onChange={set("section")}
-            />
-          </div>
-        </div>
+
+        <label className="cert-box" style={{ marginBottom: data.isAnonymous ? 0 : 14 }}>
+          <input
+            type="checkbox"
+            checked={data.isAnonymous}
+            onChange={(e) => onChange({ ...data, isAnonymous: e.target.checked })}
+          />
+          <p>
+            <strong>Submit as Anonymous Informant (Recommended)</strong> — Your name, contact info, and student details will not be collected or stored as an SVMS account.
+          </p>
+        </label>
+
+        {!data.isAnonymous && (
+          <>
+            <div className="row-1" style={{ marginBottom: 14 }}>
+              <div className="field">
+                <label>Full name *</label>
+                <input
+                  placeholder="Type a name and press Enter…"
+                  value={data.fullName}
+                  onChange={(e) =>
+                    handleFormalNameInput(e.target, (fullName) => onChange({ ...data, fullName }))
+                  }
+                />
+              </div>
+            </div>
+            <div className="row-2" style={{ marginBottom: 14 }}>
+              <div className="field">
+                <label>Role / relationship</label>
+                <UnifiedSelect
+                  className={data.role ? "has-value" : ""}
+                  value={data.role}
+                  onChange={(e) => onChange({ ...data, role: e.target.value })}
+                >
+                  <option value="">Select</option>
+                  <option>Student</option>
+                  <option>Faculty</option>
+                  <option>Staff</option>
+                  <option>Parent / Guardian</option>
+                  <option>Other</option>
+                </UnifiedSelect>
+              </div>
+              <div className="field">
+                <label>Contact number</label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={CONTACT_NUMBER_MAX_DIGITS}
+                  placeholder="09XXXXXXXXX"
+                  value={data.contactNumber}
+                  onChange={(e) =>
+                    onChange({ ...data, contactNumber: sanitizeContactNumber(e.target.value) })
+                  }
+                />
+              </div>
+            </div>
+            <div className="row-2">
+              <div className="field">
+                <label>Email address</label>
+                <input
+                  placeholder="yourexample@gmail.com"
+                  value={data.email}
+                  onChange={set("email")}
+                />
+              </div>
+              <div className="field">
+                <label>Section / Department</label>
+                <input
+                  placeholder="e.g. ICT / 2nd Year / E"
+                  value={data.section}
+                  onChange={set("section")}
+                />
+              </div>
+            </div>
+          </>
+        )}
       </div>
 
       <div className="section-block">
@@ -764,6 +786,7 @@ export default function ComplaintForm() {
   const [toastNotice, setToastNotice] = useState<{ kind: PopupKind; title?: string; message: string } | null>(null);
 
   const [step1, setStep1] = useState<Step1Data>({
+    isAnonymous: true,
     fullName: "",
     role: "",
     contactNumber: "",
@@ -813,7 +836,7 @@ export default function ComplaintForm() {
       });
       return;
     }
-    if (!step1.fullName.trim()) {
+    if (!step1.isAnonymous && !step1.fullName.trim()) {
       setToastNotice({
         kind: "warning",
         title: "Missing Complainant",
@@ -838,11 +861,13 @@ export default function ComplaintForm() {
 
     try {
       const payload = {
-        complainant_name: step1.fullName,
-        complainant_role: step1.role,
-        complainant_contact: step1.contactNumber,
-        complainant_email: step1.email,
-        complainant_section: step1.section,
+        is_anonymous: step1.isAnonymous,
+        complainant_name: step1.isAnonymous ? "Anonymous Informant" : step1.fullName,
+        complainant_role: step1.isAnonymous ? "Anonymous Informant" : (step1.role || "Student"),
+        complainant_contact: step1.isAnonymous ? "" : step1.contactNumber,
+        complainant_email: step1.isAnonymous ? "" : step1.email,
+        complainant_department: "",
+        complainant_section: step1.isAnonymous ? "" : step1.section,
         respondents: [{
           name: step1.respondName,
           department: step1.respondentDept,
@@ -926,7 +951,7 @@ export default function ComplaintForm() {
                 stepNumber: 1,
                 label: "Parties Involved",
                 subtitle: "Complainant, respondent & witnesses",
-                done: Boolean(step1.fullName.trim() && step1.respondName.trim()),
+                done: Boolean((step1.isAnonymous || step1.fullName.trim()) && step1.respondName.trim()),
               },
               {
                 id: "incident",

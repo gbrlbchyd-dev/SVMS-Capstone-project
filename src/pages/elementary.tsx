@@ -7,7 +7,7 @@ export default function Elementary() {
       title="Elementary Department"
       moduleName="Super Admin - Elementary Department"
       returnTo="/elementary"
-      accent="#86efac"
+      accent="#12472d"
     />
   );
 }

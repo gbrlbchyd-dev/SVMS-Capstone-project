@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type * as XLSXTypes from "xlsx";
 import UnifiedSelect from "./UnifiedSelect";
 import { PopupAlertBanner, UnifiedModal } from "./PopupSystem";
@@ -350,7 +350,9 @@ async function parseFlexibleTextRows(rawText: string): Promise<Record<string, un
       if (lines.length > 0) {
         try {
           return lines.map((l) => JSON.parse(l));
-        } catch { }
+        } catch {
+          // Ignore malformed JSONL lines and fall through to tabular parsers
+        }
       }
     }
   }
@@ -403,8 +405,12 @@ export default function StudentDatabaseImportModal({
   const [selectedSheet, setSelectedSheet] = useState<string>("__ALL__");
   const [workbookRef, setWorkbookRef] = useState<XLSXTypes.WorkBook | null>(null);
 
-  const [columnMap, setColumnMap] = useState<Partial<Record<FieldKey, string>>>({});
-  const [fallbackDepartment, setFallbackDepartment] = useState<string>(defaultDepartment);
+  const [columnOverrides, setColumnOverrides] = useState<{
+    key: string;
+    map: Partial<Record<FieldKey, string>>;
+  }>({ key: "", map: {} });
+  const [customFallbackDept, setCustomFallbackDept] = useState<string | null>(null);
+  const fallbackDepartment = customFallbackDept ?? defaultDepartment;
   const [importMode, setImportMode] = useState<"upsert" | "insert_only">("upsert");
   const [rolloverAction, setRolloverAction] = useState<
     "none" | "mark_graduated_seniors" | "mark_missing_inactive"
@@ -423,12 +429,6 @@ export default function StudentDatabaseImportModal({
     totalProcessed: number;
   } | null>(null);
 
-  useEffect(() => {
-    if (defaultDepartment) {
-      setFallbackDepartment(defaultDepartment);
-    }
-  }, [defaultDepartment]);
-
   const availableHeaders = useMemo(() => {
     const set = new Set<string>();
     rawRows.slice(0, 50).forEach((row) => {
@@ -439,13 +439,13 @@ export default function StudentDatabaseImportModal({
     return Array.from(set);
   }, [rawRows]);
 
-  useEffect(() => {
-    if (availableHeaders.length > 0) {
-      setColumnMap(autoDetectColumnMap(availableHeaders));
-    } else {
-      setColumnMap({});
-    }
-  }, [availableHeaders]);
+  const headersSignature = availableHeaders.join("|");
+  const autoDetectedColumns = useMemo(
+    () => (availableHeaders.length > 0 ? autoDetectColumnMap(availableHeaders) : {}),
+    [availableHeaders],
+  );
+  const columnMap =
+    columnOverrides.key === headersSignature ? columnOverrides.map : autoDetectedColumns;
 
   const extractRowsFromWorkbook = async (wb: XLSXTypes.WorkBook, targetSheet: string) => {
     const XLSX = await import("xlsx");
@@ -948,7 +948,7 @@ export default function StudentDatabaseImportModal({
               className="rpt-select"
               style={{ height: 32, padding: "0 10px", fontSize: 12, width: "auto" }}
               value={fallbackDepartment}
-              onChange={(e) => setFallbackDepartment(e.target.value)}
+              onChange={(e) => setCustomFallbackDept(e.target.value)}
             >
               <option value="">Auto-Infer from Grade/Year</option>
               <option value="Elementary">Elementary</option>
@@ -1185,9 +1185,12 @@ export default function StudentDatabaseImportModal({
                       style={{ height: 30, fontSize: 12, padding: "0 8px" }}
                       value={columnMap[key] || ""}
                       onChange={(e) =>
-                        setColumnMap((prev) => ({
-                          ...prev,
-                          [key]: e.target.value || undefined,
+                        setColumnOverrides((prev) => ({
+                          key: headersSignature,
+                          map: {
+                            ...(prev.key === headersSignature ? prev.map : autoDetectedColumns),
+                            [key]: e.target.value || undefined,
+                          },
                         }))
                       }
                     >

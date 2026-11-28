@@ -8,6 +8,7 @@ import {
   Clock,
   Download,
   Eye,
+  FileSpreadsheet,
   FileText,
   FileWarning,
   MoreHorizontal,
@@ -17,6 +18,7 @@ import {
   Search,
   ShieldAlert,
   UserPlus,
+  UserRound,
   Users,
 } from "lucide-react";
 import AppHeader from "../components/AppHeader";
@@ -141,6 +143,7 @@ const STATUS_TABS = [
   { key: "all", label: "All Active" },
   { key: "pending", label: "Pending" },
   { key: "review", label: "Under Review" },
+  { key: "resolved", label: "Resolved" },
 ] as const;
 
 type StatusTabKey = (typeof STATUS_TABS)[number]["key"];
@@ -281,6 +284,7 @@ export default function StudentViolationsWorkspace({
   const isSuperAdmin = !fixedDepartment;
 
   const [records, setRecords] = useState<ViolationRecord[]>([]);
+  const [resolvedRecords, setResolvedRecords] = useState<ViolationRecord[]>([]);
   const [availableStudents, setAvailableStudents] = useState<ViolationStudentOption[]>([]);
   const [availableViolationTypes, setAvailableViolationTypes] = useState<string[]>(DEFAULT_VIOLATION_TYPES);
   const [loading, setLoading] = useState(true);
@@ -297,10 +301,13 @@ export default function StudentViolationsWorkspace({
   const [tierFilter, setTierFilter] = useState<OffenseTierFilter>("all");
   const [flaggedOnly, setFlaggedOnly] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
-  const [viewGrouping, setViewGrouping] = useState<"cases" | "students">("cases");
+  const [viewGrouping, setViewGrouping] = useState<"cases" | "students">("students");
   const [sortBy, setSortBy] = useState<"newest" | "name" | "status">("newest");
-  const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
+  const filterScopeKey = `${role}|${recordSearch}|${statusFilter}|${departmentFilter}|${yearLevelFilter}|${tierFilter}|${flaggedOnly}|${categoryFilter}|${sortBy}|${viewGrouping}|${pageSize}`;
+  const [pageState, setPageState] = useState({ key: filterScopeKey, page: 1 });
+  const currentPage = pageState.key === filterScopeKey ? pageState.page : 1;
+  const setCurrentPage = (nextPage: number) => setPageState({ key: filterScopeKey, page: nextPage });
   const tableScrollRef = useRef<HTMLDivElement>(null);
   const { railCollapsed, toggleRail, dense, toggleDense } = useTableLayoutPrefs("student-violations");
   const [inspectRecord, setInspectRecord] = useState<ViolationRecord | null>(null);
@@ -417,11 +424,15 @@ export default function StudentViolationsWorkspace({
           });
           setOffenseCountsByKey(countsMap);
 
-          const resolvedCount = mapped.filter((rec) => isResolvedViolationRecord(rec)).length;
-          setResolvedArchiveCount(resolvedCount);
-          setRecords(
-            dedupeViolationRecords(mapped.filter((rec) => !isResolvedViolationRecord(rec))),
+          const resolvedList = dedupeViolationRecords(
+            mapped.filter((rec) => isResolvedViolationRecord(rec)),
           );
+          const activeList = dedupeViolationRecords(
+            mapped.filter((rec) => !isResolvedViolationRecord(rec)),
+          );
+          setResolvedRecords(resolvedList);
+          setResolvedArchiveCount(resolvedList.length);
+          setRecords(activeList);
         }
 
         if (typesResponse.ok) {
@@ -459,13 +470,22 @@ export default function StudentViolationsWorkspace({
   useEffect(() => {
     const onImported = () => setStudentRefreshTick((t) => t + 1);
     window.addEventListener("svms:students-imported", onImported);
-    return () => window.removeEventListener("svms:students-imported", onImported);
+    window.addEventListener("svms_incident_updated", onImported);
+    return () => {
+      window.removeEventListener("svms:students-imported", onImported);
+      window.removeEventListener("svms_incident_updated", onImported);
+    };
   }, []);
 
   const statusCounts = useMemo(() => {
-    const counts: Record<StatusTabKey, number> = { all: records.length, pending: 0, review: 0 };
+    const counts: Record<StatusTabKey, number> = {
+      all: records.length,
+      pending: 0,
+      review: 0,
+      resolved: resolvedRecords.length,
+    };
     records.forEach((rec) => {
-      const s = rec.status.trim().toLowerCase();
+      const s = String(rec.status ?? "").trim().toLowerCase();
       if (s.includes("review") || s.includes("investigat") || s.includes("ongoing") || s.includes("hearing")) {
         counts.review += 1;
       } else {
@@ -473,7 +493,7 @@ export default function StudentViolationsWorkspace({
       }
     });
     return counts;
-  }, [records]);
+  }, [records, resolvedRecords.length]);
 
   const topCategories = useMemo(() => {
     const map = new Map<string, number>();
@@ -495,19 +515,25 @@ export default function StudentViolationsWorkspace({
     return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
   }, [records]);
 
+  const sourceRecordsForFilter = statusFilter === "resolved" ? resolvedRecords : records;
+
   const filteredRecords = useMemo(() => {
-    const query = recordSearch.trim().toLowerCase();
-    const filtered = records.filter((record) => {
-      if (isResolvedViolationRecord(record)) {
+    const query = String(recordSearch ?? "").trim().toLowerCase();
+    const filtered = sourceRecordsForFilter.filter((record) => {
+      if (statusFilter !== "resolved" && isResolvedViolationRecord(record)) {
         return false;
       }
       if (isSuperAdmin && departmentFilter !== "All" && !isDepartmentMatch(record.department, departmentFilter)) {
         return false;
       }
-      if (!isSuperAdmin && yearLevelFilter !== "all" && record.yearLevel.toLowerCase() !== yearLevelFilter.toLowerCase()) {
+      if (
+        !isSuperAdmin &&
+        yearLevelFilter !== "all" &&
+        String(record.yearLevel ?? "").toLowerCase() !== yearLevelFilter.toLowerCase()
+      ) {
         return false;
       }
-      const s = record.status.trim().toLowerCase();
+      const s = String(record.status ?? "").trim().toLowerCase();
       if (statusFilter === "pending" && (s.includes("review") || s.includes("investigat") || s.includes("hearing"))) {
         return false;
       }
@@ -515,7 +541,7 @@ export default function StudentViolationsWorkspace({
         return false;
       }
       if (tierFilter !== "all") {
-        const theme = classifyCaseOffense(record.violation);
+        const theme = classifyCaseOffense(String(record.violation ?? ""));
         if (theme.code !== tierFilter) return false;
       }
       if (flaggedOnly) {
@@ -523,7 +549,8 @@ export default function StudentViolationsWorkspace({
         if (count < 3) return false;
       }
       if (categoryFilter !== "all") {
-        const cat = (record.violation.split(" - ")[0] || record.violation || "Uncategorized").trim();
+        const vText = String(record.violation ?? "");
+        const cat = (vText.split(" - ")[0] || vText || "Uncategorized").trim();
         if (cat.toLowerCase() !== categoryFilter.toLowerCase()) return false;
       }
       if (!query) return true;
@@ -536,17 +563,17 @@ export default function StudentViolationsWorkspace({
         record.violation,
         record.status,
         record.contactNo,
-      ].some((val) => val.toLowerCase().includes(query));
+      ].some((val) => String(val ?? "").toLowerCase().includes(query));
     });
 
     return [...filtered].sort((a, b) => {
-      if (sortBy === "name") return a.name.localeCompare(b.name);
-      if (sortBy === "status") return a.status.localeCompare(b.status);
+      if (sortBy === "name") return String(a.name ?? "").localeCompare(String(b.name ?? ""));
+      if (sortBy === "status") return String(a.status ?? "").localeCompare(String(b.status ?? ""));
       const tA = new Date(a.date).getTime() || 0;
       const tB = new Date(b.date).getTime() || 0;
       return tB - tA;
     });
-  }, [records, recordSearch, statusFilter, departmentFilter, yearLevelFilter, tierFilter, flaggedOnly, categoryFilter, offenseCountsByKey, sortBy, isSuperAdmin]);
+  }, [sourceRecordsForFilter, recordSearch, statusFilter, departmentFilter, yearLevelFilter, tierFilter, flaggedOnly, categoryFilter, offenseCountsByKey, sortBy, isSuperAdmin]);
 
   const departmentBreakdown = useMemo(() => {
     const flaggedKeys = new Set(
@@ -591,22 +618,6 @@ export default function StudentViolationsWorkspace({
       };
     });
   }, [filteredRecords]);
-
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [
-    recordSearch,
-    statusFilter,
-    departmentFilter,
-    yearLevelFilter,
-    tierFilter,
-    flaggedOnly,
-    categoryFilter,
-    sortBy,
-    viewGrouping,
-    pageSize,
-    role,
-  ]);
 
   const totalTableItems = viewGrouping === "students" ? groupedStudents.length : filteredRecords.length;
   const totalPages = Math.max(1, Math.ceil(totalTableItems / pageSize));
@@ -935,6 +946,13 @@ export default function StudentViolationsWorkspace({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             student_id: resolvedStudent.student_id,
+            student_number: resolvedStudent.student_number || form.studentNumber,
+            full_name: resolvedStudent.full_name || form.name,
+            gender: resolvedStudent.gender || form.sex,
+            year_level: resolvedStudent.year_level || selectedYear,
+            section: resolvedStudent.section || form.section,
+            department: effectiveDept,
+            contactNo: resolvedStudent.contactNo || form.contactNo,
             date_of_incident: form.date,
             violation_type: form.violationType,
             specific_violation: form.specificViolation,
@@ -1015,6 +1033,33 @@ export default function StudentViolationsWorkspace({
     }
   };
 
+  const resolveRecordStudentId = (rec: ViolationRecord): number | null => {
+    if (rec.studentId != null && Number.isFinite(Number(rec.studentId))) {
+      return Number(rec.studentId);
+    }
+    const numKey = String(rec.studentNumber || "").trim().toLowerCase();
+    if (numKey) {
+      const byNum = availableStudents.find(
+        (s) => String(s.student_number || "").trim().toLowerCase() === numKey,
+      );
+      if (byNum?.student_id != null) return Number(byNum.student_id);
+    }
+    const normName = normalizeLookupName(rec.name);
+    if (normName) {
+      const byName = availableStudents.find(
+        (s) => normalizeLookupName(s.full_name) === normName,
+      );
+      if (byName?.student_id != null) return Number(byName.student_id);
+    }
+    return null;
+  };
+
+  const openStudentProfile = (rec: ViolationRecord) => {
+    const sid = resolveRecordStudentId(rec);
+    if (!sid) return;
+    navigate(`/profile/${sid}`, { state: { returnTo: config.routes.sv } });
+  };
+
   return (
     <div className="rpt-shell-root">
       <AppHeader moduleName={`${config.roleLabel} - Student Violations`} accent={config.accent} />
@@ -1052,7 +1097,7 @@ export default function StudentViolationsWorkspace({
                     <span className="rpt-panel-meta">
                       {viewGrouping === "students"
                         ? `${groupedStudents.length} student${groupedStudents.length === 1 ? "" : "s"}`
-                        : `${filteredRecords.length} of ${records.length}`}
+                        : `${filteredRecords.length} of ${sourceRecordsForFilter.length}`}
                     </span>
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -1117,7 +1162,7 @@ export default function StudentViolationsWorkspace({
                             }}
                           >
                             <span className="rpt-actions-item__left">
-                              <Download size={14} aria-hidden="true" />
+                              <FileSpreadsheet size={14} aria-hidden="true" />
                               <span>Export Excel (.xlsx)</span>
                             </span>
                           </button>
@@ -1408,12 +1453,16 @@ export default function StudentViolationsWorkspace({
                                   <span
                                     className="rpt-repeat-pill"
                                     style={
-                                      totalCount < 3
-                                        ? { background: "#ecfdf5", color: "#065f46", borderColor: "#a7f3d0" }
-                                        : undefined
+                                      statusFilter === "resolved"
+                                        ? { background: "#ecfdf5", color: "#047857", borderColor: "#a7f3d0" }
+                                        : totalCount < 3
+                                          ? { background: "#ecfdf5", color: "#065f46", borderColor: "#a7f3d0" }
+                                          : undefined
                                     }
                                   >
-                                    {totalCount} Active Violation{totalCount === 1 ? "" : "s"}
+                                    {statusFilter === "resolved"
+                                      ? `${grp.records.length} Resolved Case${grp.records.length === 1 ? "" : "s"}`
+                                      : `${totalCount} ${totalCount >= 3 ? "Offenses (3+)" : totalCount === 1 ? "Active Violation" : "Active Violations"}`}
                                   </span>
                                 </div>
                               </td>
@@ -1427,17 +1476,31 @@ export default function StudentViolationsWorkspace({
                                   {tierTheme.shortLabel}
                                 </span>
                               </td>
-                              <td style={{ textAlign: "right" }} onClick={(e) => e.stopPropagation()}>
-                                <button
-                                  type="button"
-                                  className="rpt-btn rpt-btn-ghost rpt-btn-sm"
-                                  style={{ padding: "4px 8px" }}
-                                  onClick={() => setInspectRecord(lead)}
-                                  title="Inspect student violations"
-                                >
-                                  <Eye size={13} color="#047857" />
-                                  <span>Inspect</span>
-                                </button>
+                              <td style={{ textAlign: "right", whiteSpace: "nowrap" }} onClick={(e) => e.stopPropagation()}>
+                                <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                                  <button
+                                    type="button"
+                                    className="rpt-btn rpt-btn-ghost rpt-btn-sm"
+                                    style={{ padding: "4px 8px" }}
+                                    onClick={() => setInspectRecord(lead)}
+                                    title="Inspect student violations"
+                                  >
+                                    <Eye size={13} color="#047857" />
+                                    <span>Inspect</span>
+                                  </button>
+                                  {resolveRecordStudentId(lead) != null && (
+                                    <button
+                                      type="button"
+                                      className="rpt-btn rpt-btn-secondary rpt-btn-sm"
+                                      style={{ padding: "4px 8px" }}
+                                      onClick={() => openStudentProfile(lead)}
+                                      title="Open student disciplinary profile"
+                                    >
+                                      <UserRound size={13} color="#047857" />
+                                      <span>Profile</span>
+                                    </button>
+                                  )}
+                                </div>
                               </td>
                             </tr>
                           );
@@ -1643,7 +1706,14 @@ export default function StudentViolationsWorkspace({
                                 ? { background: "#fef2f2", borderColor: "#fecaca", color: "#991b1b" }
                                 : undefined
                             }
-                            onClick={() => setFlaggedOnly((cur) => !cur)}
+                            onClick={() => {
+                              setFlaggedOnly((cur) => {
+                                const next = !cur;
+                                if (next) setViewGrouping("students");
+                                return next;
+                              });
+                              setCurrentPage(1);
+                            }}
                             title="Click to filter list to students with 3 or more violations"
                           >
                             <span>Flagged (3+ Offenses)</span>
@@ -1993,24 +2063,43 @@ export default function StudentViolationsWorkspace({
       {(() => {
         if (!inspectRecord) return null;
         const studentKey = getStudentOffenseKey(inspectRecord);
-        const studentTimeline = records
-          .filter((r) => !isResolvedViolationRecord(r) && getStudentOffenseKey(r) === studentKey)
+        const isInspectingResolved = statusFilter === "resolved" || isResolvedViolationRecord(inspectRecord);
+        const sourceTimelinePool = isInspectingResolved ? resolvedRecords : records;
+        const studentTimeline = sourceTimelinePool
+          .filter((r) =>
+            (isInspectingResolved ? isResolvedViolationRecord(r) : !isResolvedViolationRecord(r)) &&
+            getStudentOffenseKey(r) === studentKey,
+          )
           .sort((a, b) => (new Date(b.date).getTime() || 0) - (new Date(a.date).getTime() || 0));
         const totalActive = studentTimeline.length;
+        const inspectStudentId = resolveRecordStudentId(inspectRecord);
         return (
           <UnifiedModal
             open={Boolean(inspectRecord)}
             onClose={() => setInspectRecord(null)}
             size="lg"
-            tone={totalActive >= 3 ? "danger" : "emerald"}
-            eyebrow="Active Violation Timeline"
-            title={`${inspectRecord.name} — Active Violation Timeline`}
+            tone={totalActive >= 3 && !isInspectingResolved ? "danger" : "emerald"}
+            eyebrow={isInspectingResolved ? "Resolved Violation Timeline" : "Active Violation Timeline"}
+            title={`${inspectRecord.name} — ${isInspectingResolved ? "Resolved History" : "Active Violation Timeline"}`}
             subtitle={`${inspectRecord.department} · ${inspectRecord.yearLevel || "—"}${inspectRecord.section ? ` (${inspectRecord.section})` : ""}`}
             icon={<FileText size={18} strokeWidth={2} />}
             closeLabel="Close inspection dialog"
             footer={
               <>
-                {isSuperAdmin && totalActive >= 3 && (
+                {inspectStudentId != null && (
+                  <button
+                    type="button"
+                    className="svms-popup-btn svms-popup-btn--secondary"
+                    onClick={() => {
+                      setInspectRecord(null);
+                      navigate(`/profile/${inspectStudentId}`, { state: { returnTo: config.routes.sv } });
+                    }}
+                  >
+                    <UserRound size={14} aria-hidden="true" />
+                    <span>View Student Profile</span>
+                  </button>
+                )}
+                {isSuperAdmin && !isInspectingResolved && totalActive >= 3 && (
                   <button
                     type="button"
                     className="svms-popup-btn svms-popup-btn--secondary"

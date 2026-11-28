@@ -531,7 +531,7 @@ export function UnifiedDatePicker({
 const HOURS_12 = Array.from({ length: 12 }, (_, idx) => idx + 1);
 const MINUTES_60 = Array.from({ length: 60 }, (_, idx) => idx);
 
-export interface UnifiedTimePickerProps extends BasePickerProps {}
+export type UnifiedTimePickerProps = BasePickerProps;
 
 export function UnifiedTimePicker({
   value = "",

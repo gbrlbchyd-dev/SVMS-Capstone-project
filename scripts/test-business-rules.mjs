@@ -5,7 +5,44 @@ import crypto from "node:crypto";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { openSvmsDatabase } from "../server/lib/encryptedSqlite.js";
+import { openSvmsDatabase, PORTABLE_APP_DB_SEED } from "../server/lib/encryptedSqlite.js";
+
+function computeTotpAtMs(base32Secret, nowMs) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = 0;
+  let value = 0;
+  const bytes = [];
+  for (const ch of base32Secret.toUpperCase().replace(/=+$/, "")) {
+    const idx = alphabet.indexOf(ch);
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((value >>> (bits - 8)) & 255);
+      bits -= 8;
+    }
+  }
+  const key = Buffer.from(bytes);
+  const step = Math.floor(nowMs / 30_000);
+  const counterBuf = Buffer.alloc(8);
+  counterBuf.writeBigUInt64BE(BigInt(step));
+  const digest = crypto.createHmac("sha1", key).update(counterBuf).digest();
+  const offset = digest[digest.length - 1] & 0x0f;
+  const binary =
+    ((digest[offset] & 0x7f) << 24) |
+    ((digest[offset + 1] & 0xff) << 16) |
+    ((digest[offset + 2] & 0xff) << 8) |
+    (digest[offset + 3] & 0xff);
+  return String(binary % 1_000_000).padStart(6, "0");
+}
+
+function encryptPortableTotpSecret(secret) {
+  const salt = crypto.createHash("sha256").update("SVMS-TOTP-SALT::MFMC-GLOBAL-V1").digest().subarray(0, 16);
+  const key = crypto.scryptSync(PORTABLE_APP_DB_SEED, salt, 32);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const ciphertext = Buffer.concat([cipher.update(secret, "utf8"), cipher.final()]);
+  return `enc:v1:${iv.toString("hex")}:${cipher.getAuthTag().toString("hex")}:${ciphertext.toString("hex")}`;
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -58,13 +95,17 @@ async function main() {
   );
   await new Promise((resolve) => db.close(resolve));
 
+  const tmpHandbookDir = path.join(tmpDir, "handbooks");
   const proc = spawn(process.execPath, [path.join(ROOT, "server.js")], {
     cwd: ROOT,
     env: {
       ...process.env,
+      NODE_ENV: "production",
       PORT: String(PORT),
       SVMS_DB_PATH: tmpDb,
       SVMS_EVIDENCE_DIR: path.join(tmpDir, "evidences"),
+      SVMS_HANDBOOK_DIR: tmpHandbookDir,
+      SVMS_BUNDLED_HANDBOOK_DIR: path.join(ROOT, "db", "handbooks"),
     },
     stdio: "ignore",
   });
@@ -308,6 +349,157 @@ async function main() {
       const chainPayload = await chainRes.json();
       assert.equal(chainPayload.valid, true, `Expected valid audit chain after Sub-Admin deletion: ${chainPayload.reason || ""}`);
       return `Deleted Sub-Admin #${targetSubAdmin.id} (${targetSubAdmin.username}); ${chainPayload.totalVerifiedRows} audit log rows verified`;
+    });
+
+    // 6. Cross-device 2FA login, replay rejection, decrypt diagnostic & HTTP cookie under NODE_ENV=production
+    let restoreAdminId = null;
+    let restoreCookie = "";
+    const restorePassword = "RulesBackupPass123!";
+    await runCheck("2FA login verifies portable TOTP under NODE_ENV=production, rejects replay, and flags unreadable secrets", async () => {
+      const salt = crypto.randomBytes(16).toString("hex");
+      const hashed = `scrypt$${salt}$${crypto.scryptSync(restorePassword, salt, 64).toString("hex")}`;
+      const plainTotpSecret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+      const encTotpSecret = encryptPortableTotpSecret(plainTotpSecret);
+      const testUsername = `qa_totp_${Date.now()}`;
+
+      const editDb = await new Promise((resolve, reject) => {
+        const conn = openSvmsDatabase(tmpDb, (err) => (err ? reject(err) : resolve(conn)));
+      });
+      const testEmployeeId = `QA-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
+      await new Promise((resolve, reject) =>
+        editDb.run(
+          "INSERT INTO admin (employee_id, username, full_name, email, department, role, password, is_active, two_factor_enabled, totp_secret, last_totp_step) VALUES (?, ?, ?, ?, 'All Departments', 'Super Admin', ?, 1, 1, ?, 0)",
+          [testEmployeeId, testUsername, "QA TOTP Admin", `${testUsername}@example.edu.ph`, hashed, encTotpSecret],
+          function (e) {
+            if (e) return reject(e);
+            restoreAdminId = this.lastID;
+            resolve();
+          },
+        ),
+      );
+      await new Promise((resolve) => editDb.close(resolve));
+
+      const timeRes = await (await fetch(`${BASE_URL}/api/auth/time-sync`)).json();
+      const serverNow = Number(timeRes.serverTimeMs || Date.now());
+      const validCode = computeTotpAtMs(plainTotpSecret, serverNow);
+
+      const login1 = await fetch(`${BASE_URL}/api/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: testUsername, password: restorePassword }),
+      });
+      assert.equal(login1.status, 200, `Expected HTTP 200 from /api/login, got ${login1.status}`);
+      const loginData1 = await login1.json();
+      assert.equal(loginData1.requiresTwoFactor, true);
+
+      const verify1 = await fetch(`${BASE_URL}/api/login/verify-2fa`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ challengeToken: loginData1.challengeToken, code: validCode, clockOffsetSec: 0 }),
+      });
+      assert.equal(verify1.status, 200, `Expected valid 6-digit TOTP to succeed, got ${verify1.status}`);
+      const setCookie = verify1.headers.get("set-cookie") || "";
+      assert(setCookie.includes("svms_session="), "Expected svms_session cookie on 2FA success");
+      assert(!/;\s*Secure\b/i.test(setCookie), `Expected non-Secure cookie on http://127.0.0.1 even with NODE_ENV=production: ${setCookie}`);
+      restoreCookie = setCookie.split(";")[0];
+
+      // Same step code replay must be rejected with an explicit replay explanation
+      const login2 = await (
+        await fetch(`${BASE_URL}/api/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username: testUsername, password: restorePassword }),
+        })
+      ).json();
+      const verifyReplay = await fetch(`${BASE_URL}/api/login/verify-2fa`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ challengeToken: login2.challengeToken, code: validCode }),
+      });
+      assert.equal(verifyReplay.status, 401, "Expected replay of consumed TOTP code to return 401");
+      const replayPayload = await verifyReplay.json();
+      assert(/replay rejected/i.test(replayPayload.error || ""), `Expected replay error, got: ${replayPayload.error}`);
+
+      // Calibrated clock offset (+75s code verified using +60s UI trim within ±60s drift)
+      const driftedCode = computeTotpAtMs(plainTotpSecret, serverNow + 75_000);
+      const verifyOffset = await fetch(`${BASE_URL}/api/login/verify-2fa`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ challengeToken: login2.challengeToken, code: driftedCode, clockOffsetSec: 60 }),
+      });
+      assert.equal(verifyOffset.status, 200, `Expected calibrated clockOffsetSec TOTP to succeed, got ${verifyOffset.status}`);
+
+      // Corrupted / wrong-host TOTP ciphertext must surface clear decryption error
+      const login3 = await (
+        await fetch(`${BASE_URL}/api/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username: testUsername, password: restorePassword }),
+        })
+      ).json();
+      const corruptDb = await new Promise((resolve, reject) => {
+        const conn = openSvmsDatabase(tmpDb, (err) => (err ? reject(err) : resolve(conn)));
+      });
+      await new Promise((resolve, reject) =>
+        corruptDb.run(
+          "UPDATE admin SET totp_secret = ? WHERE id = ?",
+          ["enc:v1:00112233445566778899aabb:00112233445566778899aabbccddeeff:deadbeef", restoreAdminId],
+          (e) => (e ? reject(e) : resolve()),
+        ),
+      );
+      await new Promise((resolve) => corruptDb.close(resolve));
+
+      const verifyCorrupt = await fetch(`${BASE_URL}/api/login/verify-2fa`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ challengeToken: login3.challengeToken, code: "123456" }),
+      });
+      assert.equal(verifyCorrupt.status, 401);
+      const corruptPayload = await verifyCorrupt.json();
+      assert(/cannot be decrypted/i.test(corruptPayload.error || ""), `Expected decrypt error detail, got: ${corruptPayload.error}`);
+
+      return "Verified RFC-6238 login, non-Secure loopback cookie under NODE_ENV=production, replay guard & decrypt diagnostic";
+    });
+
+    // 7. Packaged handbook seed path + live backup export / verify / restore round-trip
+    await runCheck("Packaged handbook seeding and live encrypted backup restore operate without file locks", async () => {
+      assert(restoreCookie && restoreAdminId, "Missing authenticated admin cookie from previous check");
+      const hbSimple = await fetch(`${BASE_URL}/api/handbook/simple`, { headers: { cookie: restoreCookie } });
+      assert.equal(hbSimple.status, 200, `Expected HTTP 200 from /api/handbook/simple, got ${hbSimple.status}`);
+      assert.equal(fs.existsSync(path.join(tmpHandbookDir, "default-2025.md")), true, "Expected default-2025.md seeded via SVMS_BUNDLED_HANDBOOK_DIR");
+      assert.equal(fs.existsSync(path.join(tmpHandbookDir, "master.md")), true, "Expected master.md created in SVMS_HANDBOOK_DIR");
+
+      // Disable 2FA on synthetic admin row so restore can proceed without waiting 30s for next TOTP step
+      const prepDb = await new Promise((resolve, reject) => {
+        const conn = openSvmsDatabase(tmpDb, (err) => (err ? reject(err) : resolve(conn)));
+      });
+      await new Promise((resolve, reject) =>
+        prepDb.run("UPDATE admin SET two_factor_enabled = 0 WHERE id = ?", [restoreAdminId], (e) => (e ? reject(e) : resolve())),
+      );
+      await new Promise((resolve) => prepDb.close(resolve));
+
+      const exportRes = await fetch(`${BASE_URL}/api/admin/database-backup`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", cookie: restoreCookie },
+        body: JSON.stringify({ password: restorePassword }),
+      });
+      assert.equal(exportRes.status, 200, `Expected HTTP 200 from database-backup, got ${exportRes.status}`);
+      const backupBuf = Buffer.from(await exportRes.arrayBuffer());
+      assert.equal(backupBuf.subarray(0, 8).toString("ascii"), "SVMSENC1");
+      const fileBase64 = backupBuf.toString("base64");
+
+      const restoreRes = await fetch(`${BASE_URL}/api/admin/backup/restore-encrypted`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", cookie: restoreCookie },
+        body: JSON.stringify({ password: restorePassword, fileBase64, mode: "restore" }),
+      });
+      assert.equal(restoreRes.status, 200, `Expected HTTP 200 from live backup restore, got ${restoreRes.status}`);
+      const restoreData = await restoreRes.json();
+      assert.equal(restoreData.restored, true);
+
+      const postRestoreCheck = await fetch(`${BASE_URL}/api/students`, { headers: { cookie: restoreCookie } });
+      assert.equal(postRestoreCheck.status, 200, "Expected live queries to succeed immediately after DB restore");
+      return "Bundled handbooks copied cleanly & live backup restore reopened DB without EBUSY";
     });
 
     const passedCount = results.filter((r) => r.passed).length;

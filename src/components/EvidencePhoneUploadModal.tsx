@@ -134,21 +134,24 @@ export default function EvidencePhoneUploadModal({
   }, [clearTimers, availableSlots]);
 
   useEffect(() => {
-    if (isOpen) {
-      void initSession();
-    } else {
-      clearTimers();
-      setSyncedItems((prev) => {
-        prev.forEach((item) => {
-          if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    const timer = window.setTimeout(() => {
+      if (isOpen) {
+        void initSession();
+      } else {
+        clearTimers();
+        setSyncedItems((prev) => {
+          prev.forEach((item) => {
+            if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+          });
+          return [];
         });
-        return [];
-      });
-      setSession(null);
-      setStatus("idle");
-      setErrorMsg("");
-    }
+        setSession(null);
+        setStatus("idle");
+        setErrorMsg("");
+      }
+    }, 0);
     return () => {
+      window.clearTimeout(timer);
       clearTimers();
     };
   }, [isOpen, initSession, clearTimers]);
@@ -276,7 +279,7 @@ export default function EvidencePhoneUploadModal({
 
   const handleCopyHash = (hash: string, key: string) => {
     if (!hash) return;
-    navigator.clipboard?.writeText(hash).catch(() => {});
+    navigator.clipboard?.writeText(hash).catch(() => { });
     setCopiedHashKey(key);
     window.setTimeout(() => setCopiedHashKey((cur) => (cur === key ? null : cur)), 1800);
   };

@@ -7,7 +7,7 @@ export default function College() {
       title="College Department"
       moduleName="Super Admin - College Department"
       returnTo="/college"
-      accent="#6ee7b7"
+      accent="#12472d"
     />
   );
 }

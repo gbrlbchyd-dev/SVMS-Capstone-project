@@ -87,12 +87,14 @@ export function useViolationSeverityCounts(
       void fetchCounts();
     }, 5_000);
     window.addEventListener("focus", refreshWhenVisible);
+    window.addEventListener("svms_incident_updated", fetchCounts);
     document.addEventListener("visibilitychange", refreshWhenVisible);
 
     return () => {
       isMounted = false;
       window.clearInterval(refreshInterval);
       window.removeEventListener("focus", refreshWhenVisible);
+      window.removeEventListener("svms_incident_updated", fetchCounts);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
     };
   }, [department, schoolYear]);

@@ -4,7 +4,7 @@ export default function JhLog() {
   return (
     <ActivityLogWorkspace
       moduleName="Junior High School - Activity Log"
-      accent="#5eead4"
+      accent="#12472d"
       sidebarVariant="junior-high"
       departmentLabel="Junior High School"
     />

@@ -7,7 +7,7 @@ export default function JuniorHigh() {
       title="Junior High School Department"
       moduleName="Super Admin - Junior High School Department"
       returnTo="/jh"
-      accent="#5eead4"
+      accent="#12472d"
     />
   );
 }

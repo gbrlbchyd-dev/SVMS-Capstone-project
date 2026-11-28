@@ -12,7 +12,6 @@ import {
   isSeniorHighDepartment,
 } from "../lib/shsStrands";
 import { createVisibilityRefreshGuard } from "../lib/refreshGuard";
-import { useViolationSeverityCounts } from "../lib/useViolationSeverityCounts";
 import {
   AcademicArchiveBanner,
   AcademicYearSelectorControl,
@@ -22,9 +21,9 @@ import {
   ArrowLeft,
   ArrowRight,
   Download,
-  FileSpreadsheet,
   ShieldAlert,
 } from "lucide-react";
+import ExportMenuButton from "../components/ExportMenuButton";
 import { getSidebarIcon } from "../lib/sidebarIcons";
 import {
   CASE_OFFENSE_ORDER,
@@ -60,10 +59,11 @@ interface DashboardMetrics {
   years: YearKey[];
   byYear: Record<YearKey, MetricsByYear>;
   trend: Array<{ year: YearKey; total: number }>;
+  departmentEnrolledCounts?: Record<Exclude<DeptKey, "All Departments">, number>;
   violatingStudentCounts: Record<Exclude<DeptKey, "All Departments">, number>;
   recordedViolationCounts: Record<Exclude<DeptKey, "All Departments">, number>;
   totalStudents: number;
-  genderCounts: { Male: number; Female: number };
+  genderCounts: { Male: number; Female: number; Unspecified?: number };
   recordCounts: { victims: number; witnesses: number; complaints: number; violations: number; violators: number };
 }
 
@@ -135,7 +135,7 @@ const DEPT_LINE_COLOR: Record<Exclude<DeptKey, "All Departments">, string> = {
   College: "#0f766e",
 };
 
-const GENDER_COLORS: Record<string, string> = { Male: "#12472d", Female: "#64748b" };
+const GENDER_COLORS: Record<string, string> = { Male: "#12472d", Female: "#64748b", Unspecified: "#cbd5e1" };
 const CASE_COLORS = ["#12472d", "#1e6b45", "#475569", "#64748b"];
 const CHART_TOOLTIP_STYLE = {
   background: "#0f172a",
@@ -163,17 +163,17 @@ const DEPT_OPTIONS: DeptKey[] = [
 
 const DASHBOARD_YEARS: YearKey[] = ["2025-2026", "2026-2027"];
 
-// Trimester (DepEd Basic Education) / Semester (College) violations
-function mockPeriodData(dept: Exclude<DeptKey, "All Departments">) {
-  const bases: Record<string, number[]> = {
-    Elementary: [12, 18, 14],    // 1st–3rd Term (Trimester)
-    "Junior High": [10, 15, 17], // 1st–3rd Term (Trimester)
-    "Senior High": [16, 14, 12], // 1st–3rd Term (Trimester)
-    College: [28, 33],           // 1st–2nd Semester
-  };
-  return DEPT_QUARTERS[dept].map((period, i) => ({
+// Trimester (DepEd Basic Education) / Semester (College) violations computed from real rows
+function buildDepartmentPeriodData(
+  dept: Exclude<DeptKey, "All Departments">,
+  deptRows: DashboardViolationRow[],
+) {
+  const periods = DEPT_QUARTERS[dept];
+  return periods.map((period) => ({
     period,
-    violations: bases[dept][i] ?? 0,
+    violations: deptRows.filter((row) =>
+      matchesDashPeriod(row.date_of_incident || row.created_at, period, periods),
+    ).length,
   }));
 }
 
@@ -184,10 +184,11 @@ const DEFAULT_METRICS: DashboardMetrics = {
     "2026-2027": { elem: 0, jh: 0, sh: 0, col: 0, male: 0, female: 0, total: 0 },
   },
   trend: [],
+  departmentEnrolledCounts: { Elementary: 0, "Junior High": 0, "Senior High": 0, College: 0 },
   violatingStudentCounts: { Elementary: 0, "Junior High": 0, "Senior High": 0, College: 0 },
   recordedViolationCounts: { Elementary: 0, "Junior High": 0, "Senior High": 0, College: 0 },
   totalStudents: 0,
-  genderCounts: { Male: 0, Female: 0 },
+  genderCounts: { Male: 0, Female: 0, Unspecified: 0 },
   recordCounts: { victims: 0, witnesses: 0, complaints: 0, violations: 0, violators: 0 },
 };
 
@@ -665,10 +666,10 @@ function OffenseLegendPills() {
 
 function normalizeDashDepartment(dept?: string | null): Exclude<DeptKey, "All Departments"> | null {
   const n = String(dept || "").trim().toLowerCase();
-  if (n.includes("elementary")) return "Elementary";
-  if (n.includes("junior high")) return "Junior High";
-  if (n.includes("senior high")) return "Senior High";
-  if (n.includes("college")) return "College";
+  if (n.includes("elementary") || n === "elem" || n === "primary") return "Elementary";
+  if (n.includes("junior high") || n === "jhs") return "Junior High";
+  if (n.includes("senior high") || n === "shs") return "Senior High";
+  if (n.includes("college") || n === "tertiary" || n === "higher education") return "College";
   return null;
 }
 
@@ -837,9 +838,8 @@ function matchesDashPeriod(
 function DepartmentView({
   dept,
   gradeCounts,
-  loadingGradeCounts: _loadingGradeCounts,
   violationRows,
-  selectedSchoolYear,
+  enrolledCount = 0,
   onBackToAll,
   onDrillDown,
   onOpenLocalDrillDown,
@@ -848,38 +848,40 @@ function DepartmentView({
   gradeCounts: GradeCountMap | null;
   loadingGradeCounts: boolean;
   violationRows: DashboardViolationRow[] | null;
+  enrolledCount?: number;
   selectedSchoolYear?: string;
   onBackToAll: () => void;
   onDrillDown: (target: DrillDownTarget) => void;
   onOpenLocalDrillDown: (target: DrillDownTarget, rows: DashboardViolationRow[]) => void;
 }) {
+  const [activeQuarter, setActiveQuarter] = useState("All");
   const quarters = DEPT_QUARTERS[dept];
-  const [activeQuarter, setActiveQuarter] = useState<string>("All");
   const lineColor = DEPT_LINE_COLOR[dept];
-  const periodData = mockPeriodData(dept);
-  const periodTitle = quarters[0].includes("Term")
-    ? "Trimester Term Summary"
-    : quarters[0].includes("Quarter")
-      ? "Quarter Term Summary"
-      : "Academic Semester Summary";
-  const { data: barData, error: violationTypesError } = useViolationSeverityCounts(
-    dept === "Junior High" ? "Junior High School" :
-      dept === "Senior High" ? "Senior High School" : dept,
-    selectedSchoolYear,
-  );
   const allDeptViolationRows = (violationRows || []).filter(
     (row) => normalizeDashDepartment(row.department) === dept,
   );
   const deptViolationRows = allDeptViolationRows.filter((row) =>
     matchesDashPeriod(row.date_of_incident || row.created_at, activeQuarter, quarters),
   );
+  const periodData = buildDepartmentPeriodData(dept, allDeptViolationRows);
+  const periodTitle = quarters[0].includes("Term")
+    ? "Trimester Term Summary"
+    : quarters[0].includes("Quarter")
+      ? "Quarter Term Summary"
+      : "Academic Semester Summary";
   const deptOffenseMetrics = buildOffenseTypeMetrics(deptViolationRows);
+  const barData = [
+    { label: "Minor" as const, display: "Light", count: deptOffenseMetrics.tierCounts.LO },
+    { label: "Major" as const, display: "Major", count: deptOffenseMetrics.tierCounts.MO },
+    { label: "Grave" as const, display: "Grave", count: deptOffenseMetrics.tierCounts.GO },
+  ];
   const grades = DEPT_GRADES[dept];
   const gradeCards = grades.map((grade) => ({
     grade,
     count: gradeCounts ? gradeCounts[grade] ?? 0 : 0,
   }));
-  const deptGradeTotal = gradeCards.reduce((sum, item) => sum + item.count, 0);
+  const unassignedGradeCount = gradeCounts ? Number(gradeCounts.Unassigned ?? 0) : 0;
+  const deptGradeTotal = gradeCards.reduce((sum, item) => sum + item.count, 0) + unassignedGradeCount;
 
   return (
     <div>
@@ -924,14 +926,31 @@ function DepartmentView({
           })}
         </div>
 
-        <Link
-          to={DEPT_ROSTER_ROUTE[dept]}
-          className="dash-ux-pill dash-ux-pill--roster"
-          title={`Open full ${dept} student violation roster`}
-        >
-          <span>Open {dept} Roster</span>
-          <ArrowRight size={13} aria-hidden="true" />
-        </Link>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className="dash-ux-pill"
+            onClick={() =>
+              onDrillDown({
+                scope: "enrolled",
+                department: dept,
+                title: `${dept} — Enrolled Students`,
+                subtitle: `Active enrolled students recorded under ${dept}`,
+              })
+            }
+            title={`Inspect all ${enrolledCount.toLocaleString()} enrolled ${dept} students`}
+          >
+            <span>{enrolledCount.toLocaleString()} Enrolled</span>
+          </button>
+          <Link
+            to={DEPT_ROSTER_ROUTE[dept]}
+            className="dash-ux-pill dash-ux-pill--roster"
+            title={`Open full ${dept} student violation roster`}
+          >
+            <span>Open {dept} Roster</span>
+            <ArrowRight size={13} aria-hidden="true" />
+          </Link>
+        </div>
       </div>
 
       <div className="grade-grid">
@@ -961,6 +980,30 @@ function DepartmentView({
             </button>
           );
         })}
+        {unassignedGradeCount > 0 && (
+          <button
+            type="button"
+            className="grade-card drillable-card"
+            onClick={() => onDrillDown({
+              scope: "grade",
+              department: dept,
+              value: "Unassigned",
+              title: `${dept} - Unspecified Grade/Year Violations`,
+              subtitle: `Active student offenses in ${dept} without a recorded grade or year level`,
+            })}
+            title="Inspect violations without a recorded grade/year level"
+          >
+            <div>
+              <p>Unspecified Level</p>
+              <h3>{unassignedGradeCount}</h3>
+            </div>
+            <div className="grade-card__foot">
+              <span className="grade-card__pct">
+                {deptGradeTotal > 0 ? Math.round((unassignedGradeCount / deptGradeTotal) * 100) : 0}% of dept
+              </span>
+            </div>
+          </button>
+        )}
       </div>
 
       {isSeniorHighDepartment(dept) && (
@@ -1045,8 +1088,10 @@ function DepartmentView({
                     stroke: "#ffffff",
                     strokeWidth: 2,
                     cursor: "pointer",
-                    onClick: (_e: any, payload: any) => {
-                      const periodVal = payload?.payload?.period;
+                    onClick: (_e: unknown, payload: unknown) => {
+                      const periodVal = (
+                        payload as { payload?: { period?: string } } | null | undefined
+                      )?.payload?.period;
                       if (periodVal) {
                         onDrillDown({
                           scope: "quarter",
@@ -1074,23 +1119,16 @@ function DepartmentView({
             </div>
           </div>
           <div className="chart-inner">
-            {violationTypesError && <p role="alert">{violationTypesError}</p>}
-            {!barData && !violationTypesError && (
-              <div className="svms-chart-empty" role="status">
-                <span className="svms-skeleton" style={{ width: "65%", height: 14 }} />
-                <span className="svms-skeleton" style={{ width: "45%", height: 12 }} />
-              </div>
-            )}
-            {barData && barData.every((d) => !d.count) ? (
+            {barData.every((d) => !d.count) ? (
               <div className="svms-chart-empty">
                 <strong>No violation types recorded in {dept}</strong>
                 <span>Offense breakdown bars will populate once cases are logged.</span>
               </div>
             ) : (
               <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 320, height: 198 }}>
-                <BarChart accessibilityLayer={false} data={barData || []} margin={{ top: 22, right: 12, left: -24, bottom: 0 }}>
+                <BarChart accessibilityLayer={false} data={barData} margin={{ top: 22, right: 12, left: -24, bottom: 0 }}>
                   <CartesianGrid stroke="#edf2f7" vertical={false} />
-                  <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#475569", fontWeight: 600 }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
+                  <XAxis dataKey="display" tick={{ fontSize: 11, fill: "#475569", fontWeight: 600 }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
                   <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
                   <Tooltip cursor={{ fill: "rgba(15,23,42,0.04)" }} contentStyle={CHART_TOOLTIP_STYLE} />
                   <Bar
@@ -1101,20 +1139,22 @@ function DepartmentView({
                     animationDuration={500}
                     animationEasing="ease-out"
                     animationBegin={80}
-                    onClick={(entry: any) => {
-                      if (entry && entry.label) {
+                    onClick={(entry: unknown) => {
+                      const raw = entry as { label?: string; display?: string; payload?: { label?: string; display?: string } } | null | undefined;
+                      const row = raw?.label ? raw : raw?.payload;
+                      if (row?.label) {
                         onDrillDown({
                           scope: "severity",
                           department: dept,
-                          value: entry.label,
-                          title: `${dept} - ${entry.label} Offenses`,
-                          subtitle: `Itemized log of ${entry.label.toLowerCase()} infractions in ${dept}`,
+                          value: row.label,
+                          title: `${dept} - ${row.display || row.label} Offenses`,
+                          subtitle: `Itemized log of ${(row.display || row.label).toLowerCase()} infractions in ${dept}`,
                         });
                       }
                     }}
                   >
                     <LabelList dataKey="count" position="top" offset={6} style={{ fontSize: 11, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }} />
-                    {(barData || []).map((entry, i) => (
+                    {barData.map((entry, i) => (
                       <Cell
                         key={entry.label || i}
                         fill={SEVERITY_BAR_COLOR_MAP[entry.label] || CASE_OFFENSE_THEMES.LO.ui.dot}
@@ -1131,20 +1171,20 @@ function DepartmentView({
             items={[
               {
                 key: "Minor",
-                label: `Light (${barData?.find((d) => d.label === "Minor")?.count ?? 0})`,
+                label: `Light (${barData.find((d) => d.label === "Minor")?.count ?? 0})`,
                 color: SEVERITY_BAR_COLOR_MAP.Minor,
                 onClick: () =>
                   onDrillDown({
                     scope: "severity",
                     department: dept,
                     value: "Minor",
-                    title: `${dept} - Minor Offenses`,
-                    subtitle: `Itemized log of minor infractions in ${dept}`,
+                    title: `${dept} - Light Offenses`,
+                    subtitle: `Itemized log of light infractions in ${dept}`,
                   }),
               },
               {
                 key: "Major",
-                label: `Major (${barData?.find((d) => d.label === "Major")?.count ?? 0})`,
+                label: `Major (${barData.find((d) => d.label === "Major")?.count ?? 0})`,
                 color: SEVERITY_BAR_COLOR_MAP.Major,
                 onClick: () =>
                   onDrillDown({
@@ -1157,7 +1197,7 @@ function DepartmentView({
               },
               {
                 key: "Grave",
-                label: `Grave (${barData?.find((d) => d.label === "Grave")?.count ?? 0})`,
+                label: `Grave (${barData.find((d) => d.label === "Grave")?.count ?? 0})`,
                 color: SEVERITY_BAR_COLOR_MAP.Grave,
                 onClick: () =>
                   onDrillDown({
@@ -1207,10 +1247,13 @@ function DepartmentView({
                 <Tooltip
                   cursor={{ fill: "rgba(15,23,42,0.04)" }}
                   contentStyle={CHART_TOOLTIP_STYLE}
-                  formatter={(value: any, _name: any, props: any) => [
-                    `${value} case(s) (${props?.payload?.percentage ?? 0}%)`,
-                    props?.payload?.type || "Offense Type",
-                  ]}
+                  formatter={(value: unknown, _name: unknown, props: unknown) => {
+                    const p = (props as { payload?: { percentage?: number; type?: string } } | null | undefined)?.payload;
+                    return [
+                      `${value ?? 0} case(s) (${p?.percentage ?? 0}%)`,
+                      p?.type || "Offense Type",
+                    ];
+                  }}
                 />
                 <Bar
                   dataKey="count"
@@ -1220,18 +1263,19 @@ function DepartmentView({
                   animationDuration={540}
                   animationEasing="ease-out"
                   animationBegin={100}
-                  onClick={(entry: any) => {
-                    if (entry?.type) {
+                  onClick={(entry: unknown) => {
+                    const row = entry as { type?: string; tierCode?: string } | null | undefined;
+                    if (row?.type) {
                       const matching = deptViolationRows.filter(
-                        (r) => (String(r.violation_type || "General Violation").trim() || "General Violation") === entry.type,
+                        (r) => (String(r.violation_type || "General Violation").trim() || "General Violation") === row.type,
                       );
                       onOpenLocalDrillDown(
                         {
                           scope: "offense_category",
                           department: dept,
-                          value: entry.type,
-                          title: `${dept} — ${entry.type}`,
-                          subtitle: `${matching.length} recorded case(s) (CASE-${entry.tierCode})`,
+                          value: row.type,
+                          title: `${dept} — ${row.type}`,
+                          subtitle: `${matching.length} recorded case(s) (CASE-${row.tierCode || "LO"})`,
                         },
                         matching,
                       );
@@ -1281,7 +1325,6 @@ function DepartmentView({
 // ─── OVERALL DASHBOARD VIEW ───────────────────────────────────────────────────
 
 function OverallView({
-  rawData: _rawData,
   dashboardMetrics,
   totalViolations,
   resolvedCount,
@@ -1291,7 +1334,7 @@ function OverallView({
   onDrillDown,
   onOpenLocalDrillDown,
 }: {
-  rawData: MetricsByYear;
+  rawData?: MetricsByYear;
   dashboardMetrics: DashboardMetrics;
   totalViolations: number;
   resolvedCount: number;
@@ -1314,6 +1357,9 @@ function OverallView({
   const genderData = [
     { name: "Male", value: dashboardMetrics.genderCounts.Male },
     { name: "Female", value: dashboardMetrics.genderCounts.Female },
+    ...(Number(dashboardMetrics.genderCounts.Unspecified || 0) > 0
+      ? [{ name: "Unspecified", value: Number(dashboardMetrics.genderCounts.Unspecified || 0) }]
+      : []),
   ];
 
   const allBarData = [
@@ -1386,7 +1432,9 @@ function OverallView({
                 <h3 className="stat-card__value">{deptVal.toLocaleString()}</h3>
               </div>
               <div className="stat-card__meta">
-                <span>{sharePct}% of institutional cases</span>
+                <span>
+                  {(dashboardMetrics.departmentEnrolledCounts?.[dept as Exclude<DeptKey, "All Departments">] ?? 0).toLocaleString()} enrolled · {sharePct}% of cases
+                </span>
               </div>
             </button>
           );
@@ -1489,9 +1537,10 @@ function OverallView({
                       animationDuration={560}
                       animationEasing="ease-out"
                       animationBegin={60}
-                      onClick={(entry: any) => {
-                        if (entry?.code) {
-                          openTierDrillDown(entry.code, entry.label);
+                      onClick={(entry: unknown) => {
+                        const row = entry as { code?: "LO" | "MO" | "GO"; label?: string } | null | undefined;
+                        if (row?.code && row?.label) {
+                          openTierDrillDown(row.code, row.label);
                         }
                       }}
                     >
@@ -1500,10 +1549,13 @@ function OverallView({
                       ))}
                     </Pie>
                     <Tooltip
-                      formatter={(val: any, _name: any, props: any) => [
-                        `${val} case(s) (${props?.payload?.percentage ?? 0}%)`,
-                        `CASE-${props?.payload?.code || ""}`,
-                      ]}
+                      formatter={(val: unknown, _name: unknown, props: unknown) => {
+                        const p = (props as { payload?: { percentage?: number; code?: string } } | null | undefined)?.payload;
+                        return [
+                          `${val ?? 0} case(s) (${p?.percentage ?? 0}%)`,
+                          `CASE-${p?.code || ""}`,
+                        ];
+                      }}
                       contentStyle={CHART_TOOLTIP_STYLE}
                     />
                   </PieChart>
@@ -1557,10 +1609,13 @@ function OverallView({
                   <Tooltip
                     cursor={{ fill: "rgba(15,23,42,0.04)" }}
                     contentStyle={CHART_TOOLTIP_STYLE}
-                    formatter={(value: any, _name: any, props: any) => [
-                      `${value} case(s) (${props?.payload?.percentage ?? 0}%)`,
-                      props?.payload?.type || "Offense Type",
-                    ]}
+                    formatter={(value: unknown, _name: unknown, props: unknown) => {
+                      const p = (props as { payload?: { percentage?: number; type?: string } } | null | undefined)?.payload;
+                      return [
+                        `${value ?? 0} case(s) (${p?.percentage ?? 0}%)`,
+                        p?.type || "Offense Type",
+                      ];
+                    }}
                   />
                   <Bar
                     dataKey="count"
@@ -1570,17 +1625,23 @@ function OverallView({
                     animationDuration={540}
                     animationEasing="ease-out"
                     animationBegin={100}
-                    onClick={(entry: any) => {
-                      if (entry?.type) {
+                    onClick={(entry: unknown) => {
+                      const raw = entry as {
+                        type?: string;
+                        tierCode?: string;
+                        payload?: { type?: string; tierCode?: string };
+                      } | null | undefined;
+                      const row = raw?.type ? raw : raw?.payload;
+                      if (row?.type) {
                         const matching = allViolationRows.filter(
-                          (r) => (String(r.violation_type || "General Violation").trim() || "General Violation") === entry.type,
+                          (r) => (String(r.violation_type || "General Violation").trim() || "General Violation") === row.type,
                         );
                         onOpenLocalDrillDown(
                           {
                             scope: "offense_category",
-                            value: entry.type,
-                            title: `Offense Type — ${entry.type}`,
-                            subtitle: `${matching.length} recorded case(s) across all departments (CASE-${entry.tierCode})`,
+                            value: row.type,
+                            title: `Offense Type — ${row.type}`,
+                            subtitle: `${matching.length} recorded case(s) across all departments (CASE-${row.tierCode || "ALL"})`,
                           },
                           matching,
                         );
@@ -1704,20 +1765,21 @@ function OverallView({
                         animationDuration={520}
                         animationEasing="ease-out"
                         animationBegin={90}
-                        onClick={(entry: any) => {
-                          if (entry && entry.dept) {
+                        onClick={(entry: unknown) => {
+                          const row = entry as { dept?: string } | null | undefined;
+                          if (row?.dept) {
                             const catMap: Record<string, string> = {
                               "Total Victims": "victims",
                               "Total Witnesses": "witnesses",
                               "Total Complaints": "complaints",
                               "Total Students Violators": "violators",
                             };
-                            const catKey = catMap[entry.dept] || "violators";
+                            const catKey = catMap[row.dept] || "violators";
                             onDrillDown({
                               scope: "category",
                               value: catKey,
-                              title: `${entry.dept} - Detailed Roster`,
-                              subtitle: `Itemized log of ${entry.dept.toLowerCase()}`,
+                              title: `${row.dept} - Detailed Roster`,
+                              subtitle: `Itemized log of ${row.dept.toLowerCase()}`,
                             });
                           }
                         }}
@@ -1756,7 +1818,7 @@ function OverallView({
                 ) : (
                   <>
                     <div className="svms-donut-center" aria-hidden="true">
-                      <strong>{(genderData[0].value + genderData[1].value).toLocaleString()}</strong>
+                      <strong>{genderData.reduce((sum, entry) => sum + entry.value, 0).toLocaleString()}</strong>
                       <span>Students</span>
                     </div>
                     <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 320, height: 198 }}>
@@ -1777,9 +1839,10 @@ function OverallView({
                           animationDuration={560}
                           animationEasing="ease-out"
                           animationBegin={80}
-                          onClick={(entry: any) => {
-                            if (entry && entry.name) {
-                              openGenderDrillDown(entry.name);
+                          onClick={(entry: unknown) => {
+                            const row = entry as { name?: string } | null | undefined;
+                            if (row?.name) {
+                              openGenderDrillDown(row.name);
                             }
                           }}
                         >
@@ -1839,8 +1902,8 @@ function OverallView({
                         stroke: "#ffffff",
                         strokeWidth: 2,
                         cursor: "pointer",
-                        onClick: (_e: any, payload: any) => {
-                          const yr = payload?.payload?.year;
+                        onClick: (_e: unknown, payload: unknown) => {
+                          const yr = (payload as { payload?: { year?: YearKey } } | null | undefined)?.payload?.year;
                           if (yr) {
                             onDrillDown({
                               scope: "year",
@@ -1990,6 +2053,10 @@ export default function Dashboard() {
           ...m,
           byYear: { ...DEFAULT_METRICS.byYear, ...(m.byYear || {}) },
           trend: m.trend || [],
+          departmentEnrolledCounts: {
+            ...(DEFAULT_METRICS.departmentEnrolledCounts || { Elementary: 0, "Junior High": 0, "Senior High": 0, College: 0 }),
+            ...(m.departmentEnrolledCounts || {}),
+          },
           violatingStudentCounts: { ...DEFAULT_METRICS.violatingStudentCounts, ...(m.violatingStudentCounts || {}) },
           recordedViolationCounts: { ...DEFAULT_METRICS.recordedViolationCounts, ...(m.recordedViolationCounts || {}) },
           totalStudents: typeof m.totalStudents === "number" ? m.totalStudents : DEFAULT_METRICS.totalStudents,
@@ -1997,6 +2064,9 @@ export default function Dashboard() {
           recordCounts: { ...DEFAULT_METRICS.recordCounts, ...(m.recordCounts || {}) },
         };
         setDashboardMetrics(metrics);
+        if (Array.isArray(metrics.trend) && metrics.trend.length > 0) {
+          setViolationTrend(metrics.trend);
+        }
         setDashboardError(null);
       } catch (e) {
         setDashboardError((e as Error).message || "Failed to load dashboard data.");
@@ -2009,12 +2079,14 @@ export default function Dashboard() {
     }, 30_000);
     window.addEventListener("focus", refreshOnFocus);
     window.addEventListener("svms_incident_updated", fetchMetrics);
+    window.addEventListener("svms:students-imported", fetchMetrics);
     document.addEventListener("visibilitychange", refreshOnFocus);
 
     return () => {
       window.clearInterval(refreshInterval);
       window.removeEventListener("focus", refreshOnFocus);
       window.removeEventListener("svms_incident_updated", fetchMetrics);
+      window.removeEventListener("svms:students-imported", fetchMetrics);
       document.removeEventListener("visibilitychange", refreshOnFocus);
     };
   }, [yearCtx.selectedSchoolYear]);
@@ -2041,22 +2113,7 @@ export default function Dashboard() {
           : rawList.filter(isUnresolvedDashViolation);
         setResolvedViolationsCount(rawList.filter((r) => !isUnresolvedDashViolation(r)).length);
         setViolationRows(violationRows);
-        const trendCounts = new Map(DASHBOARD_YEARS.map((y) => [y, 0]));
-        violationRows.forEach((violation) => {
-          const incidentDate = violation.date_of_incident || violation.created_at;
-          const parsedDate = incidentDate ? new Date(incidentDate) : null;
-          const startYear = parsedDate && !Number.isNaN(parsedDate.getTime())
-            ? parsedDate.getFullYear() - (parsedDate.getMonth() < 6 ? 1 : 0)
-            : 2025;
-          const academicYear = `${startYear}-${startYear + 1}`;
-          if (trendCounts.has(academicYear)) {
-            trendCounts.set(academicYear, trendCounts.get(academicYear)! + 1);
-          }
-        });
         setTotalViolations(violationRows.length);
-        setViolationTrend(
-          DASHBOARD_YEARS.map((y) => ({ year: y, total: trendCounts.get(y) || 0 })),
-        );
         setViolationCountError(null);
       } catch (error) {
         if (error instanceof Error && error.name === "AbortError") return;
@@ -2074,23 +2131,20 @@ export default function Dashboard() {
     const refreshOnFocus = createVisibilityRefreshGuard(fetchViolationCount, 5_000);
     window.addEventListener("focus", refreshOnFocus);
     window.addEventListener("svms_incident_updated", fetchViolationCount);
+    window.addEventListener("svms:students-imported", fetchViolationCount);
     document.addEventListener("visibilitychange", refreshOnFocus);
     return () => {
       controller.abort();
       window.clearInterval(refreshInterval);
       window.removeEventListener("focus", refreshOnFocus);
       window.removeEventListener("svms_incident_updated", fetchViolationCount);
+      window.removeEventListener("svms:students-imported", fetchViolationCount);
       document.removeEventListener("visibilitychange", refreshOnFocus);
     };
   }, [schoolYearQuery, yearCtx.isArchivedView]);
 
   useEffect(() => {
-    if (selectedDept === "All Departments") {
-      setGradeCounts({});
-      setGradeCountsError(null);
-      setLoadingGradeCounts(false);
-      return;
-    }
+    if (selectedDept === "All Departments") return;
 
     const controller = new AbortController();
     const fetchGradeCounts = async () => {
@@ -2108,7 +2162,7 @@ export default function Dashboard() {
         const data: GradeCountMap = await response.json();
         setGradeCounts(data);
       } catch (error) {
-        if ((error as any).name !== "AbortError") {
+        if (!(error instanceof Error && error.name === "AbortError")) {
           setGradeCountsError((error as Error).message || "Failed to load grade counts.");
           console.error("Grade counts fetch error:", error);
         }
@@ -2117,9 +2171,18 @@ export default function Dashboard() {
       }
     };
 
-    fetchGradeCounts();
-    return () => controller.abort();
+    const timer = window.setTimeout(() => {
+      void fetchGradeCounts();
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [selectedDept, schoolYearQuery]);
+
+  const visibleGradeCounts = selectedDept === "All Departments" ? {} : gradeCounts;
+  const visibleGradeCountsError = selectedDept === "All Departments" ? null : gradeCountsError;
+  const visibleLoadingGradeCounts = selectedDept !== "All Departments" && loadingGradeCounts;
 
   const headingLabel = isFiltered ? `${selectedDept} Dashboard` : "Dashboard Overview";
 
@@ -2136,14 +2199,8 @@ export default function Dashboard() {
         import("../lib/dashboardPdfAnalytics"),
         import("../lib/pdfBranding"),
       ]);
-      const normalizeDepartment = (department: string | null | undefined) => {
-        const normalized = department?.trim().toLowerCase();
-        if (normalized === "elementary" || normalized === "elementary department") return "Elementary";
-        if (normalized === "junior high" || normalized === "junior high school") return "Junior High";
-        if (normalized === "senior high" || normalized === "senior high school") return "Senior High";
-        if (normalized === "college") return "College";
-        return "Unclassified";
-      };
+      const normalizeDepartment = (department: string | null | undefined) =>
+        normalizeDashDepartment(department) || "Unclassified";
       const reportRows = violationRows.filter((violation) => {
         const matchesDepartment = selectedDept === "All Departments" ||
           normalizeDepartment(violation.department) === selectedDept;
@@ -2290,7 +2347,7 @@ export default function Dashboard() {
 
       const periodSeries = selectedDept === "All Departments"
         ? undefined
-        : mockPeriodData(selectedDept);
+        : buildDepartmentPeriodData(selectedDept, scopedViolationRows);
       const periodChartTitle = selectedDept === "All Departments"
         ? undefined
         : DEPT_QUARTERS[selectedDept][0].includes("Term")
@@ -2422,7 +2479,7 @@ export default function Dashboard() {
     <>
       <style>{css}</style>
       <div className="sve-app">
-        <AppHeader moduleName="Super Admin Dashboard" accent="#22c55e" />
+        <AppHeader moduleName="Super Admin Dashboard" accent="#12472d" />
         <div className="sve-lower">
           <AdminSidebar
             variant="super-admin"
@@ -2466,25 +2523,13 @@ export default function Dashboard() {
                   </div>
 
                   <div className="svms-common-region svms-common-region--export" role="group" aria-label="Official report exports">
-                    <button
-                      type="button"
-                      className="dash-export-btn-sec"
-                      onClick={() => void handleExportDashboardTabular("csv")}
-                      title="Export current dashboard view in official MFMC CSV format"
-                    >
-                      <Download size={14} />
-                      <span>Export CSV</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      className="dash-export-btn-sec"
-                      onClick={() => void handleExportDashboardTabular("xlsx")}
-                      title="Export current dashboard view in official MFMC Excel (.xlsx) format"
-                    >
-                      <FileSpreadsheet size={14} />
-                      <span>Export Excel</span>
-                    </button>
+                    <ExportMenuButton
+                      label="Export Data"
+                      buttonClassName="dash-export-btn-sec"
+                      title="Export current dashboard view in official MFMC Excel (.xlsx) or CSV format"
+                      onExportExcel={() => handleExportDashboardTabular("xlsx")}
+                      onExportCsv={() => handleExportDashboardTabular("csv")}
+                    />
 
                     <button
                       type="button"
@@ -2507,8 +2552,8 @@ export default function Dashboard() {
                 <div style={{ marginBottom: "12px", color: "#a32d2d", fontSize: "13px" }}>{violationCountError}</div>
               )}
 
-              {gradeCountsError && selectedDept !== "All Departments" && (
-                <div style={{ marginBottom: "12px", color: "#a32d2d", fontSize: "13px" }}>{gradeCountsError}</div>
+              {visibleGradeCountsError && selectedDept !== "All Departments" && (
+                <div style={{ marginBottom: "12px", color: "#a32d2d", fontSize: "13px" }}>{visibleGradeCountsError}</div>
               )}
 
               <AcademicArchiveBanner
@@ -2521,9 +2566,14 @@ export default function Dashboard() {
                 {isFiltered ? (
                   <DepartmentView
                     dept={selectedDept as Exclude<DeptKey, "All Departments">}
-                    gradeCounts={gradeCounts}
-                    loadingGradeCounts={loadingGradeCounts}
+                    gradeCounts={visibleGradeCounts}
+                    loadingGradeCounts={visibleLoadingGradeCounts}
                     violationRows={violationRows}
+                    enrolledCount={
+                      dashboardMetrics.departmentEnrolledCounts?.[
+                        selectedDept as Exclude<DeptKey, "All Departments">
+                      ] ?? 0
+                    }
                     selectedSchoolYear={yearCtx.selectedSchoolYear}
                     onBackToAll={() => setSelectedDept("All Departments")}
                     onDrillDown={handleOpenDrillDown}

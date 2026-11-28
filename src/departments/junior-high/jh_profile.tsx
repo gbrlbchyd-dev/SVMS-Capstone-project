@@ -4,7 +4,7 @@ export default function JhProfile() {
   return (
     <AdminProfileSettings
       moduleName="Junior High School - Profile"
-      accent="#5eead4"
+      accent="#12472d"
       forcedSidebarVariant="junior-high"
       forcedDepartment="Junior High School"
     />

@@ -7,7 +7,7 @@ export default function College() {
       title="College Department"
       moduleName="College Department"
       returnTo="/ccollege"
-      accent="#6ee7b7"
+      accent="#12472d"
       sidebarVariant="college"
       roleScope="sub-admin"
       scopeLabel="College · Department Oversight"

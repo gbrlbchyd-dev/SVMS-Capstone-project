@@ -1,11 +1,10 @@
-import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   BookOpen,
   ChevronRight,
   ClipboardList,
   Download,
-  FileSpreadsheet,
   FileWarning,
   LoaderCircle,
   RotateCcw,
@@ -13,6 +12,7 @@ import {
   UsersRound,
 } from "lucide-react";
 import AppHeader from "../components/AppHeader";
+import ExportMenuButton from "../components/ExportMenuButton";
 import AdminSidebar, { type SidebarVariant } from "../components/AdminSidebar";
 import { fetchDepartmentMetrics, type DepartmentMetrics } from "../lib/departmentMetrics";
 import { logActivity } from "../lib/logActivity";
@@ -32,6 +32,7 @@ import {
   StudentAvatarBadge,
   TableLoadingRows,
   TablePanelControls,
+  useDebouncedValue,
   useTableLayoutPrefs,
   useWorkspaceSearchShortcut,
   type FilterChipItem,
@@ -75,6 +76,7 @@ interface StudentRecord {
   photo_url?: string | null;
   created_at: string;
   violations_count: number;
+  resolved_violations_count?: number;
   complaints_count?: number;
   investigations_count?: number;
 }
@@ -263,7 +265,6 @@ export default function DepartmentRosterWorkspace({
   accent,
   sidebarVariant = "super-admin",
   roleScope = "super-admin",
-  scopeLabel: _scopeLabel,
   profilePathPrefix = "/profile",
   sourceMode = "students",
   relatedLinks = DEFAULT_SUPER_ADMIN_LINKS,
@@ -280,29 +281,68 @@ export default function DepartmentRosterWorkspace({
   const [loadError, setLoadError] = useState("");
   const [search, setSearch] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
-  useWorkspaceSearchShortcut(searchInputRef, () => setSearch(""));
   const [selectedSeverity, setSelectedSeverity] = useState<SeverityKey | null>(null);
-  const [yearLevelFilter, setYearLevelFilter] = useState("all");
-  const [strandFilter, setStrandFilter] = useState("all");
+  const [yearLevelState, setYearLevelState] = useState<{ dept: DepartmentKey; value: string }>({
+    dept: department,
+    value: "all",
+  });
+  const yearLevelFilter = yearLevelState.dept === department ? yearLevelState.value : "all";
+  const setYearLevelFilter = useCallback(
+    (next: string) => setYearLevelState({ dept: department, value: next }),
+    [department],
+  );
+  const [strandState, setStrandState] = useState<{ dept: DepartmentKey; value: string }>({
+    dept: department,
+    value: "all",
+  });
+  const strandFilter = strandState.dept === department ? strandState.value : "all";
+  const setStrandFilter = useCallback(
+    (next: string) => setStrandState({ dept: department, value: next }),
+    [department],
+  );
   const [sortBy, setSortBy] = useState<SortOption>("newest");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+  const [pageState, setPageState] = useState<{ dept: DepartmentKey; page: number }>({
+    dept: department,
+    page: 1,
+  });
+  const currentPage = pageState.dept === department ? pageState.page : 1;
+  const setCurrentPage = useCallback(
+    (next: number) => setPageState({ dept: department, page: next }),
+    [department],
+  );
+  useWorkspaceSearchShortcut(searchInputRef, () => {
+    setSearch("");
+    setCurrentPage(1);
+  });
   const { railCollapsed, toggleRail, dense, toggleDense } = useTableLayoutPrefs("dept-roster");
   const [isDownloading, setIsDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState("");
   const [toastNotice, setToastNotice] = useState<{ kind: PopupKind; title?: string; message: string } | null>(null);
   const [showImportModal, setShowImportModal] = useState(false);
-  const [rosterViewMode, setRosterViewMode] = useState<"violations" | "all">("violations");
+  const [rosterViewMode, setRosterViewMode] = useState<"violations" | "resolved" | "all">("violations");
   const [refreshTick, setRefreshTick] = useState(0);
   const deptTabRefs = useRef<Array<HTMLAnchorElement | null>>([]);
   const [deptThumbStyle, setDeptThumbStyle] = useState<CSSProperties>({ opacity: 0 });
-  const [switchDirClass, setSwitchDirClass] = useState<string>("is-switch-fade");
+  const activeTabIndex = DEPARTMENT_TABS.findIndex((tab) => tab.department === department);
+  const [switchDirClass] = useState<string>(() => {
+    if (roleScope !== "super-admin" || activeTabIndex < 0) return "is-switch-fade";
+    try {
+      const prevIndexRaw = sessionStorage.getItem("svms:dmPrevTabIndex");
+      const prevIndex = prevIndexRaw !== null ? Number(prevIndexRaw) : Number.NaN;
+      if (!Number.isNaN(prevIndex) && prevIndex !== activeTabIndex) {
+        return activeTabIndex > prevIndex ? "is-switch-next" : "is-switch-prev";
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    return "is-switch-fade";
+  });
 
   const severityBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [severityThumbStyle, setSeverityThumbStyle] = useState<CSSProperties>({ opacity: 0 });
-  const prevSeverityIdxRef = useRef<number>(0);
   const [severityDirClass, setSeverityDirClass] = useState<string>("");
 
-  const activeTabIndex = DEPARTMENT_TABS.findIndex((tab) => tab.department === department);
   const activeSeverityIndex =
     selectedSeverity === null
       ? 0
@@ -310,14 +350,6 @@ export default function DepartmentRosterWorkspace({
 
   useLayoutEffect(() => {
     if (roleScope !== "super-admin" || activeTabIndex < 0) return;
-
-    const prevIndexRaw = sessionStorage.getItem("svms:dmPrevTabIndex");
-    const prevIndex = prevIndexRaw !== null ? Number(prevIndexRaw) : Number.NaN;
-    if (!Number.isNaN(prevIndex) && prevIndex !== activeTabIndex) {
-      setSwitchDirClass(activeTabIndex > prevIndex ? "is-switch-next" : "is-switch-prev");
-    } else {
-      setSwitchDirClass("is-switch-fade");
-    }
 
     const activeEl = deptTabRefs.current[activeTabIndex];
     if (!activeEl) return;
@@ -372,16 +404,22 @@ export default function DepartmentRosterWorkspace({
     });
   }, [activeSeverityIndex, department]);
 
-  const selectSeverity = (next: SeverityKey | null) => {
-    const nextIdx =
-      next === null ? 0 : SEVERITY_LEVELS.findIndex((level) => level.key === next) + 1;
-    const prevIdx = prevSeverityIdxRef.current;
-    if (nextIdx !== prevIdx) {
-      setSeverityDirClass(nextIdx > prevIdx ? "is-switch-next" : "is-switch-prev");
-      prevSeverityIdxRef.current = nextIdx;
-    }
-    setSelectedSeverity(next);
-  };
+  const selectSeverity = useCallback(
+    (next: SeverityKey | null) => {
+      const nextIdx =
+        next === null ? 0 : SEVERITY_LEVELS.findIndex((level) => level.key === next) + 1;
+      const prevIdx =
+        selectedSeverity === null
+          ? 0
+          : SEVERITY_LEVELS.findIndex((level) => level.key === selectedSeverity) + 1;
+      if (nextIdx !== prevIdx) {
+        setSeverityDirClass(nextIdx > prevIdx ? "is-switch-next" : "is-switch-prev");
+      }
+      setSelectedSeverity(next);
+      setCurrentPage(1);
+    },
+    [selectedSeverity, setCurrentPage],
+  );
 
   useEffect(() => {
     const handleRefresh = () => setRefreshTick((t) => t + 1);
@@ -406,7 +444,9 @@ export default function DepartmentRosterWorkspace({
             : `/api/students?${new URLSearchParams(
               rosterViewMode === "all"
                 ? { department }
-                : { department, violations_only: "true" }
+                : rosterViewMode === "resolved"
+                  ? { department, violations_only: "true", include_resolved: "true" }
+                  : { department, violations_only: "true" }
             ).toString()}`;
 
         const [rosterResponse, nextMetrics] = await Promise.all([
@@ -425,15 +465,20 @@ export default function DepartmentRosterWorkspace({
 
         if (sourceMode === "violations") {
           const matchingViolations = (rawData as ViolationSourceRecord[]).filter(
-            (record) => matchesDepartment(record.department, department) && !isResolvedViolationRecord(record)
+            (record) =>
+              matchesDepartment(record.department, department) &&
+              (rosterViewMode === "resolved" ? isResolvedViolationRecord(record) : !isResolvedViolationRecord(record)),
           );
           setStudents(getUniqueStudentsFromViolations(matchingViolations));
         } else {
-          const filtered = (rawData as StudentRecord[]).filter((record) =>
-            rosterViewMode === "all"
-              ? matchesDepartment(record.department, department)
-              : record.violations_count > 0 && matchesDepartment(record.department, department)
-          );
+          const filtered = (rawData as StudentRecord[]).filter((record) => {
+            if (!matchesDepartment(record.department, department)) return false;
+            if (rosterViewMode === "all") return true;
+            if (rosterViewMode === "resolved") {
+              return (Number(record.resolved_violations_count) || 0) > 0;
+            }
+            return record.violations_count > 0;
+          });
           setStudents(keepUniqueLatestStudents(filtered));
         }
 
@@ -452,8 +497,13 @@ export default function DepartmentRosterWorkspace({
       }
     };
 
-    void loadDepartmentData();
-    return () => controller.abort();
+    const loadTimer = window.setTimeout(() => {
+      void loadDepartmentData();
+    }, 0);
+    return () => {
+      window.clearTimeout(loadTimer);
+      controller.abort();
+    };
   }, [department, sourceMode, rosterViewMode, refreshTick]);
 
   const severityBreakdown = useMemo(() => {
@@ -482,21 +532,21 @@ export default function DepartmentRosterWorkspace({
     return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
   }, [students]);
 
-  const deferredSearch = useDeferredValue(search);
+  const debouncedSearch = useDebouncedValue(search, 250);
 
   const sortedStudents = useMemo(() => {
-    const query = deferredSearch.trim().toLowerCase();
+    const query = String(debouncedSearch ?? "").trim().toLowerCase();
     const activeRule = SEVERITY_LEVELS.find((item) => item.key === selectedSeverity);
 
     const filtered = students.filter((student) => {
       const studentStrand = inferStrandFromSection(student.section, student.strand);
       const matchesSearch =
         !query ||
-        student.full_name.toLowerCase().includes(query) ||
-        (student.student_number || "").toLowerCase().includes(query) ||
-        student.year_level.toLowerCase().includes(query) ||
-        studentStrand.toLowerCase().includes(query) ||
-        student.section.toLowerCase().includes(query);
+        String(student.full_name ?? "").toLowerCase().includes(query) ||
+        String(student.student_number ?? "").toLowerCase().includes(query) ||
+        String(student.year_level ?? "").toLowerCase().includes(query) ||
+        String(studentStrand ?? "").toLowerCase().includes(query) ||
+        String(student.section ?? "").toLowerCase().includes(query);
       const matchesSeverity = !activeRule || activeRule.test(student.violations_count);
       const matchesYear =
         yearLevelFilter === "all" ||
@@ -515,18 +565,20 @@ export default function DepartmentRosterWorkspace({
           return (toTime(left.created_at) - toTime(right.created_at)) * mult;
         case "az":
           return (
-            left.full_name.localeCompare(right.full_name, undefined, {
+            String(left.full_name ?? "").localeCompare(String(right.full_name ?? ""), undefined, {
               sensitivity: "base",
             }) * mult
           );
         case "violations":
           return (
             (left.violations_count - right.violations_count) * mult ||
-            left.full_name.localeCompare(right.full_name, undefined, { sensitivity: "base" })
+            String(left.full_name ?? "").localeCompare(String(right.full_name ?? ""), undefined, {
+              sensitivity: "base",
+            })
           );
       }
     });
-  }, [students, deferredSearch, selectedSeverity, yearLevelFilter, sortBy, sortDir]);
+  }, [students, debouncedSearch, selectedSeverity, yearLevelFilter, strandFilter, department, sortBy, sortDir]);
 
   const handleColumnSort = (col: SortOption) => {
     if (sortBy === col) {
@@ -535,20 +587,11 @@ export default function DepartmentRosterWorkspace({
       setSortBy(col);
       setSortDir(col === "az" ? "asc" : "desc");
     }
+    setCurrentPage(1);
   };
 
-  const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const [pageSize, setPageSize] = useState(25);
   const tableScrollRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    setYearLevelFilter("all");
-    setStrandFilter("all");
-  }, [department]);
-
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [department, search, selectedSeverity, yearLevelFilter, sortBy, sortDir, rosterViewMode, pageSize]);
 
   const totalPages = Math.max(1, Math.ceil(sortedStudents.length / pageSize));
   const safePage = Math.min(currentPage, totalPages);
@@ -713,6 +756,7 @@ export default function DepartmentRosterWorkspace({
     setStrandFilter("all");
     setSortBy("newest");
     setSortDir("desc");
+    setCurrentPage(1);
   };
 
   const handleRowOpen = (student: StudentRecord) => {
@@ -732,16 +776,37 @@ export default function DepartmentRosterWorkspace({
       chips.push({ key: "sev", label: `Severity: ${lbl}`, onRemove: () => selectSeverity(null) });
     }
     if (yearLevelFilter !== "all") {
-      chips.push({ key: "yr", label: `Level: ${yearLevelFilter}`, onRemove: () => setYearLevelFilter("all") });
+      chips.push({
+        key: "yr",
+        label: `Level: ${yearLevelFilter}`,
+        onRemove: () => {
+          setYearLevelFilter("all");
+          setCurrentPage(1);
+        },
+      });
     }
     if (strandFilter !== "all" && isSeniorHighDepartment(department)) {
-      chips.push({ key: "st", label: `Strand: ${strandFilter}`, onRemove: () => setStrandFilter("all") });
+      chips.push({
+        key: "st",
+        label: `Strand: ${strandFilter}`,
+        onRemove: () => {
+          setStrandFilter("all");
+          setCurrentPage(1);
+        },
+      });
     }
     if (search.trim()) {
-      chips.push({ key: "q", label: `Search: "${search.trim()}"`, onRemove: () => setSearch("") });
+      chips.push({
+        key: "q",
+        label: `Search: "${search.trim()}"`,
+        onRemove: () => {
+          setSearch("");
+          setCurrentPage(1);
+        },
+      });
     }
     return chips;
-  }, [selectedSeverity, yearLevelFilter, search]);
+  }, [selectedSeverity, yearLevelFilter, strandFilter, department, search, selectSeverity, setYearLevelFilter, setStrandFilter, setCurrentPage]);
   const totalRoster = Math.max(students.length, 1);
 
   return (
@@ -782,27 +847,15 @@ export default function DepartmentRosterWorkspace({
 
                 {/* Law of Common Region: Grouped Official Export Controls */}
                 <div className="svms-common-region svms-common-region--export" role="group" aria-label="Official roster exports">
-                  <button
-                    type="button"
-                    className="dm-reset-btn"
-                    style={{ height: 36, padding: "0 13px", fontWeight: 600, gap: 6 }}
-                    onClick={() => void handleExportCsv()}
+                  <ExportMenuButton
+                    label="Export Data"
+                    buttonClassName="dm-reset-btn"
+                    buttonStyle={{ height: 36, padding: "0 13px", fontWeight: 600, gap: 6 }}
                     disabled={loading || sortedStudents.length === 0}
-                  >
-                    <Download size={15} strokeWidth={1.75} aria-hidden="true" />
-                    <span>Export CSV</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    className="dm-reset-btn"
-                    style={{ height: 36, padding: "0 13px", fontWeight: 600, gap: 6 }}
-                    onClick={() => void handleExportExcel()}
-                    disabled={loading || sortedStudents.length === 0}
-                  >
-                    <FileSpreadsheet size={15} strokeWidth={1.75} aria-hidden="true" />
-                    <span>Export Excel</span>
-                  </button>
+                    title={`Export ${department} roster in official MFMC Excel (.xlsx) or CSV format`}
+                    onExportExcel={handleExportExcel}
+                    onExportCsv={handleExportCsv}
+                  />
 
                   <button
                     type="button"
@@ -868,7 +921,10 @@ export default function DepartmentRosterWorkspace({
                       >
                         <button
                           type="button"
-                          onClick={() => setRosterViewMode("violations")}
+                          onClick={() => {
+                            setRosterViewMode("violations");
+                            setCurrentPage(1);
+                          }}
                           style={{
                             border: "none",
                             background: rosterViewMode === "violations" ? "#ffffff" : "transparent",
@@ -886,7 +942,31 @@ export default function DepartmentRosterWorkspace({
                         </button>
                         <button
                           type="button"
-                          onClick={() => setRosterViewMode("all")}
+                          onClick={() => {
+                            setRosterViewMode("resolved");
+                            setCurrentPage(1);
+                          }}
+                          style={{
+                            border: "none",
+                            background: rosterViewMode === "resolved" ? "#ffffff" : "transparent",
+                            color: rosterViewMode === "resolved" ? "#047857" : "#64748b",
+                            boxShadow:
+                              rosterViewMode === "resolved" ? "0 1px 2px rgba(15,23,42,0.08)" : "none",
+                            fontSize: 12,
+                            fontWeight: 700,
+                            padding: "4px 10px",
+                            borderRadius: 6,
+                            cursor: "pointer",
+                          }}
+                        >
+                          Resolved
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRosterViewMode("all");
+                            setCurrentPage(1);
+                          }}
                           style={{
                             border: "none",
                             background: rosterViewMode === "all" ? "#ffffff" : "transparent",
@@ -927,7 +1007,10 @@ export default function DepartmentRosterWorkspace({
                       }
                       title="Press / or Ctrl+K to focus search"
                       value={search}
-                      onChange={(event) => setSearch(event.target.value)}
+                      onChange={(event) => {
+                        setSearch(event.target.value);
+                        setCurrentPage(1);
+                      }}
                       aria-label={`Search ${title} students`}
                     />
                   </div>
@@ -972,7 +1055,10 @@ export default function DepartmentRosterWorkspace({
                         className="dm-sort-select"
                         aria-label="Filter by grade or year level"
                         value={yearLevelFilter}
-                        onChange={(event) => setYearLevelFilter(event.target.value)}
+                        onChange={(event) => {
+                          setYearLevelFilter(event.target.value);
+                          setCurrentPage(1);
+                        }}
                       >
                         <option value="all">All Levels</option>
                         {yearLevelOptions.map((lvl) => (
@@ -987,7 +1073,10 @@ export default function DepartmentRosterWorkspace({
                         className="dm-sort-select"
                         aria-label="Filter by Senior High strand"
                         value={strandFilter}
-                        onChange={(event) => setStrandFilter(event.target.value)}
+                        onChange={(event) => {
+                          setStrandFilter(event.target.value);
+                          setCurrentPage(1);
+                        }}
                       >
                         <option value="all">All Strands</option>
                         {SHS_STRAND_CODES.map((code) => (
@@ -1011,6 +1100,7 @@ export default function DepartmentRosterWorkspace({
                           const next = event.target.value as SortOption;
                           setSortBy(next);
                           setSortDir(next === "az" ? "asc" : "desc");
+                          setCurrentPage(1);
                         }}
                       >
                         {SORT_OPTIONS.map((option) => (
@@ -1084,6 +1174,12 @@ export default function DepartmentRosterWorkspace({
                                     : `No violation records are currently logged for ${department}.`}
                                 </p>
                               </div>
+                              {hasActiveFilters && (
+                                <button type="button" className="dm-reset-btn" onClick={resetFilters}>
+                                  <RotateCcw size={14} strokeWidth={1.75} aria-hidden="true" />
+                                  <span>Reset Filters</span>
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -1148,9 +1244,17 @@ export default function DepartmentRosterWorkspace({
                                 <span className="dm-violation-cell">
                                   <span className={`dm-severity-badge is-${severity.tone}`}>
                                     <span className="dm-severity-dot" aria-hidden="true" />
-                                    <span>{severity.label}</span>
+                                    <span>
+                                      {student.violations_count === 0 && (student.resolved_violations_count ?? 0) > 0
+                                        ? "Resolved"
+                                        : severity.label}
+                                    </span>
                                   </span>
-                                  <span className="dm-count-num">{student.violations_count}</span>
+                                  <span className="dm-count-num">
+                                    {student.violations_count === 0 && (student.resolved_violations_count ?? 0) > 0
+                                      ? student.resolved_violations_count
+                                      : student.violations_count}
+                                  </span>
                                   {student.student_id != null && (
                                     <button
                                       type="button"
@@ -1181,6 +1285,7 @@ export default function DepartmentRosterWorkspace({
                     currentPage={safePage}
                     totalItems={sortedStudents.length}
                     pageSize={pageSize}
+                    pageSizeOptions={[10, 25, 50, 100]}
                     itemLabel="students"
                     onPageChange={handlePageChange}
                     onPageSizeChange={handlePageSizeChange}

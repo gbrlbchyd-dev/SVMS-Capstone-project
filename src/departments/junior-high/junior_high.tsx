@@ -7,7 +7,7 @@ export default function JhDepartment() {
       title="Junior High School Department"
       moduleName="Junior High School Department"
       returnTo="/junior_high"
-      accent="#5eead4"
+      accent="#12472d"
       sidebarVariant="junior-high"
       roleScope="sub-admin"
       scopeLabel="Junior High School · Department Oversight"

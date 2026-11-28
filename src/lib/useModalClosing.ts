@@ -10,7 +10,10 @@ export function useModalClosing(
   const [isClosing, setIsClosing] = useState(false);
   const timerRef = useRef<number | null>(null);
   const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   const clearTimer = useCallback(() => {
     if (timerRef.current !== null) {

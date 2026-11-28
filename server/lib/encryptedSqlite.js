@@ -7,7 +7,7 @@ const require = createRequire(import.meta.url);
 const BetterSqlite3 = require("better-sqlite3-multiple-ciphers");
 
 const SQLITE_PLAIN_MAGIC = "SQLite format 3\0";
-const PORTABLE_APP_DB_SEED = "SVMS-MFMC-SQLCIPHER-SEED::v1";
+export const PORTABLE_APP_DB_SEED = "SVMS-MFMC-SQLCIPHER-SEED::v1";
 
 function buildDefaultSeed() {
   return `SVMS-MFMC-TOTP-VAULT-KEY::${os.hostname()}::${os.platform()}::${os.arch()}`;
@@ -189,6 +189,7 @@ export function wrapBetterSqliteInstance(nativeDb) {
 function openWithKey(dbPath, keyHex, options = {}) {
   const nativeDb = new BetterSqlite3(dbPath, options);
   try {
+    nativeDb.pragma("busy_timeout = 8000");
     nativeDb.pragma("cipher='sqlcipher'");
     nativeDb.pragma(`key='${keyHex}'`);
     nativeDb.prepare("SELECT count(*) AS c FROM sqlite_master").get();
@@ -219,11 +220,13 @@ export function openSvmsDatabase(dbPath, onOpenCallback) {
 
     if (!exists || size === 0) {
       nativeDb = new BetterSqlite3(dbPath);
+      nativeDb.pragma("busy_timeout = 8000");
       nativeDb.pragma("cipher='sqlcipher'");
       nativeDb.pragma(`key='${primaryKey}'`);
       nativeDb.prepare("SELECT count(*) AS c FROM sqlite_master").get();
     } else if (isPlaintextSqliteFile(dbPath)) {
       nativeDb = new BetterSqlite3(dbPath);
+      nativeDb.pragma("busy_timeout = 8000");
       try {
         nativeDb.pragma("wal_checkpoint(TRUNCATE)");
         nativeDb.pragma("journal_mode = DELETE");

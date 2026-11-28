@@ -117,14 +117,25 @@ export default function QuickCommandModal() {
   const loadedOnceRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const roleKey = useMemo(detectCurrentRole, [open]);
+  const roleKey = detectCurrentRole();
   const pages = useMemo(() => getScopedPages(roleKey), [roleKey]);
+
+  const closePalette = () => {
+    setOpen(false);
+    setQuery("");
+  };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setOpen((prev) => !prev);
+        setOpen((prev) => {
+          if (prev) {
+            setQuery("");
+            return false;
+          }
+          return true;
+        });
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -132,23 +143,21 @@ export default function QuickCommandModal() {
   }, []);
 
   useEffect(() => {
-    if (!open) {
-      setQuery("");
-      return;
-    }
+    if (!open) return;
     window.setTimeout(() => inputRef.current?.focus(), 40);
     if (loadedOnceRef.current) return;
     loadedOnceRef.current = true;
-    setLoadingStudents(true);
-    fetch("/api/students", { cache: "no-store" })
+    const controller = new AbortController();
+    fetch("/api/students", { cache: "no-store", signal: controller.signal })
       .then((r) => (r.ok ? r.json() : []))
       .then((data) => {
         if (Array.isArray(data)) setStudents(data);
       })
       .catch(() => {
-        // Ignore silent fetch error in quick jump
+        // Ignore aborted / offline quick jump fetch
       })
       .finally(() => setLoadingStudents(false));
+    return () => controller.abort();
   }, [open]);
 
   const trimmed = query.trim().toLowerCase();
@@ -156,7 +165,7 @@ export default function QuickCommandModal() {
   const matchingPages = useMemo(() => {
     if (!trimmed) return pages.slice(0, 6);
     return pages
-      .filter((p) => `${p.label} ${p.hint} ${p.keywords}`.toLowerCase().includes(trimmed))
+      .filter((p) => `${p.label ?? ""} ${p.hint ?? ""} ${p.keywords ?? ""}`.toLowerCase().includes(trimmed))
       .slice(0, 6);
   }, [pages, trimmed]);
 
@@ -164,7 +173,7 @@ export default function QuickCommandModal() {
     if (!trimmed) return students.slice(0, 5);
     return students
       .filter((s) =>
-        `${s.full_name} ${s.student_number || ""} ${s.department || ""} ${s.year_level || ""} ${s.section || ""}`
+        `${s.full_name ?? ""} ${s.student_number ?? ""} ${s.department ?? ""} ${s.year_level ?? ""} ${s.section ?? ""}`
           .toLowerCase()
           .includes(trimmed),
       )
@@ -172,7 +181,7 @@ export default function QuickCommandModal() {
   }, [students, trimmed]);
 
   const jumpTo = (path: string) => {
-    setOpen(false);
+    closePalette();
     navigate(path);
   };
 
@@ -181,7 +190,10 @@ export default function QuickCommandModal() {
       <button
         type="button"
         className="app-header__search-trigger"
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          setQuery("");
+          setOpen(true);
+        }}
         aria-label="Quick search students or pages (Ctrl+K)"
         title="Quick Search (Ctrl+K)"
       >
@@ -192,7 +204,7 @@ export default function QuickCommandModal() {
 
       <UnifiedModal
         open={open}
-        onClose={() => setOpen(false)}
+        onClose={closePalette}
         size="md"
         eyebrow="Quick Navigation"
         title="Quick Search"
@@ -210,7 +222,7 @@ export default function QuickCommandModal() {
             <button
               type="button"
               className="svms-popup-btn svms-popup-btn--secondary"
-              onClick={() => setOpen(false)}
+              onClick={closePalette}
             >
               Close
             </button>

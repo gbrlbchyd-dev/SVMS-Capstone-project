@@ -4,7 +4,7 @@ export default function ElemLog() {
   return (
     <ActivityLogWorkspace
       moduleName="Elementary - Activity Log"
-      accent="#86efac"
+      accent="#12472d"
       sidebarVariant="elementary"
       departmentLabel="Elementary"
     />

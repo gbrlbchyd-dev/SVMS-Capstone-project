@@ -4,7 +4,7 @@ export default function UserLog() {
   return (
     <ActivityLogWorkspace
       moduleName="Super Admin - Activity Log"
-      accent="#22c55e"
+      accent="#12472d"
       sidebarVariant="super-admin"
       departmentLabel="System-Wide"
     />

@@ -100,7 +100,6 @@ export default function AssociateSuperAdminModal({ onClose, onCreated }: Props) 
   const [form, setForm] = useState<AccountForm>(EMPTY_FORM);
   const [setup, setSetup] = useState<SetupResponse | null>(null);
   const [setupIdentityKey, setSetupIdentityKey] = useState("");
-  const [qrCode, setQrCode] = useState("");
   const [verificationCode, setVerificationCode] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -132,16 +131,16 @@ export default function AssociateSuperAdminModal({ onClose, onCreated }: Props) 
     };
   }, []);
 
-  useEffect(() => {
-    if (!setup) {
-      setQrCode("");
-      return;
-    }
+  const [qrRecord, setQrRecord] = useState<{ otpauthUrl: string; dataUrl: string } | null>(null);
+  const qrCode = setup?.otpauthUrl && qrRecord?.otpauthUrl === setup.otpauthUrl ? qrRecord.dataUrl : "";
 
+  useEffect(() => {
+    if (!setup?.otpauthUrl) return;
+    const otpauthUrl = setup.otpauthUrl;
     let cancelled = false;
-    QRCode.toDataURL(setup.otpauthUrl, { width: 220, margin: 2 })
+    QRCode.toDataURL(otpauthUrl, { width: 220, margin: 2 })
       .then((dataUrl: string) => {
-        if (!cancelled) setQrCode(dataUrl);
+        if (!cancelled) setQrRecord({ otpauthUrl, dataUrl });
       })
       .catch((qrError: unknown) => {
         console.error("Failed to generate authenticator QR code", qrError);
@@ -153,7 +152,7 @@ export default function AssociateSuperAdminModal({ onClose, onCreated }: Props) 
     return () => {
       cancelled = true;
     };
-  }, [setup]);
+  }, [setup?.otpauthUrl]);
 
   const trimmedUsername = form.username.trim();
   const trimmedEmail = form.email.trim().toLowerCase();
@@ -162,9 +161,10 @@ export default function AssociateSuperAdminModal({ onClose, onCreated }: Props) 
   const passwordInfo = useMemo(() => getPasswordAssessment(form.password), [form.password]);
   const passwordsMatch = Boolean(form.confirmPassword) && form.password === form.confirmPassword;
   const passwordsMismatch = Boolean(form.confirmPassword) && form.password !== form.confirmPassword;
+  const setupSecret = setup?.secret || "";
   const formattedSecret = useMemo(
-    () => (setup?.secret ? setup.secret.replace(/(.{4})/g, "$1 ").trim() : ""),
-    [setup?.secret],
+    () => (setupSecret ? setupSecret.replace(/(.{4})/g, "$1 ").trim() : ""),
+    [setupSecret],
   );
 
   const updateForm = (field: keyof AccountForm, value: string) => {
@@ -523,7 +523,6 @@ export default function AssociateSuperAdminModal({ onClose, onCreated }: Props) 
       busy={busy}
       size="lg"
       tone="emerald"
-      eyebrow="Super Admin Account Setup"
       title="Add Associate Super Admin"
       subtitle={subtitleByStage}
       icon={<ShieldCheck size={19} />}

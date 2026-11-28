@@ -25,46 +25,46 @@ export default function HandbookSearch({
   const [rendered, setRendered] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [closingResults, setClosingResults] = useState<(HandbookSearchPage & { idx: number })[]>([]);
 
   const wrapRef = useRef<HTMLDivElement>(null);
   const closeTimerRef = useRef<number | null>(null);
-  const snapshotResultsRef = useRef<(HandbookSearchPage & { idx: number })[]>([]);
 
   const results = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = String(query ?? "").trim().toLowerCase();
     if (!q) return [];
     return pages
       .map((p, idx) => ({ idx, ...p }))
-      .filter((p) => p.searchText.toLowerCase().includes(q))
+      .filter((p) => String(p.searchText ?? "").toLowerCase().includes(q))
       .slice(0, 6);
   }, [pages, query]);
 
   const shouldOpen = open && query.trim().length > 0;
 
-  if (shouldOpen) {
-    snapshotResultsRef.current = results;
-  }
-
-  useEffect(() => {
-    if (shouldOpen) {
-      if (closeTimerRef.current !== null) {
-        window.clearTimeout(closeTimerRef.current);
-        closeTimerRef.current = null;
-      }
-      setIsClosing(false);
-      setRendered(true);
-    } else if (rendered) {
-      setIsClosing(true);
-      if (closeTimerRef.current !== null) {
-        window.clearTimeout(closeTimerRef.current);
-      }
-      closeTimerRef.current = window.setTimeout(() => {
-        setRendered(false);
-        setIsClosing(false);
-        closeTimerRef.current = null;
-      }, CLOSE_DURATION_MS);
+  const beginOpen = () => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
     }
-  }, [shouldOpen, rendered]);
+    setOpen(true);
+    setIsClosing(false);
+    setRendered(true);
+  };
+
+  const beginClose = (snapshot?: (HandbookSearchPage & { idx: number })[]) => {
+    setOpen(false);
+    if (!rendered) return;
+    if (snapshot) setClosingResults(snapshot);
+    setIsClosing(true);
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+    }
+    closeTimerRef.current = window.setTimeout(() => {
+      setRendered(false);
+      setIsClosing(false);
+      closeTimerRef.current = null;
+    }, CLOSE_DURATION_MS);
+  };
 
   useEffect(() => {
     return () => {
@@ -76,19 +76,15 @@ export default function HandbookSearch({
   }, []);
 
   useEffect(() => {
-    setActiveIndex(0);
-  }, [query]);
-
-  useEffect(() => {
     if (!shouldOpen) return;
     const handleOutside = (event: MouseEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) {
-        setOpen(false);
+        beginClose(results);
       }
     };
     const handleKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        setOpen(false);
+        beginClose(results);
       }
     };
     document.addEventListener("mousedown", handleOutside);
@@ -97,9 +93,10 @@ export default function HandbookSearch({
       document.removeEventListener("mousedown", handleOutside);
       document.removeEventListener("keydown", handleKey);
     };
-  }, [shouldOpen]);
+  });
 
-  const displayedResults = shouldOpen ? results : snapshotResultsRef.current;
+  const displayedResults = shouldOpen ? results : closingResults;
+  const safeActiveIndex = Math.min(activeIndex, Math.max(0, displayedResults.length - 1));
 
   return (
     <div className="hb-search-wrap" ref={wrapRef}>
@@ -111,10 +108,18 @@ export default function HandbookSearch({
         aria-haspopup="listbox"
         value={query}
         onChange={(e) => {
-          onQueryChange(e.target.value);
-          setOpen(true);
+          const val = e.target.value;
+          onQueryChange(val);
+          setActiveIndex(0);
+          if (val.trim().length > 0) {
+            beginOpen();
+          } else {
+            beginClose(results);
+          }
         }}
-        onFocus={() => setOpen(true)}
+        onFocus={() => {
+          if (query.trim().length > 0) beginOpen();
+        }}
         onKeyDown={(e) => {
           if (!shouldOpen || displayedResults.length === 0) return;
           if (e.key === "ArrowDown") {
@@ -125,10 +130,10 @@ export default function HandbookSearch({
             setActiveIndex((prev) => Math.max(prev - 1, 0));
           } else if (e.key === "Enter") {
             e.preventDefault();
-            const chosen = displayedResults[activeIndex] ?? displayedResults[0];
+            const chosen = displayedResults[safeActiveIndex] ?? displayedResults[0];
             if (chosen) {
               onSelect(chosen.idx);
-              setOpen(false);
+              beginClose(results);
             }
           }
         }}
@@ -139,7 +144,8 @@ export default function HandbookSearch({
           className="hb-search-clear"
           onClick={() => {
             onQueryChange("");
-            setOpen(false);
+            setActiveIndex(0);
+            beginClose(results);
           }}
           aria-label="Clear search"
         >
@@ -172,7 +178,6 @@ export default function HandbookSearch({
             padding: 6,
             gap: 2,
             zIndex: 300,
-            fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
           }}
         >
           {displayedResults.length > 0 ? (
@@ -181,12 +186,12 @@ export default function HandbookSearch({
                 key={r.idx}
                 type="button"
                 role="option"
-                aria-selected={index === activeIndex}
-                className={`svms-dd-option ${index === activeIndex ? "is-highlighted" : ""}`}
+                aria-selected={index === safeActiveIndex}
+                className={`svms-dd-option ${index === safeActiveIndex ? "is-highlighted" : ""}`}
                 onMouseEnter={() => setActiveIndex(index)}
                 onClick={() => {
                   onSelect(r.idx);
-                  setOpen(false);
+                  beginClose(results);
                 }}
                 style={{ justifyContent: "flex-start" }}
               >

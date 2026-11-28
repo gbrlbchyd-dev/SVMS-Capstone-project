@@ -18,5 +18,24 @@ export default defineConfig([
     languageOptions: {
       globals: globals.browser,
     },
+    rules: {
+      '@typescript-eslint/no-unused-vars': [
+        'error',
+        { argsIgnorePattern: '^_', varsIgnorePattern: '^_' },
+      ],
+    },
+  },
+  {
+    files: [
+      'src/components/AcademicYearSelectorBanner.tsx',
+      'src/components/FrequentOffensesPanel.tsx',
+      'src/components/RichResolutionEditor.tsx',
+      'src/components/StudentDatabaseImportModal.tsx',
+      'src/components/TableEnhancements.tsx',
+      'src/lib/handbookMarkdown.tsx',
+    ],
+    rules: {
+      'react-refresh/only-export-components': 'off',
+    },
   },
 ])

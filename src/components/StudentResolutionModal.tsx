@@ -259,40 +259,46 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
   }, [departmentFilter]);
 
   useEffect(() => {
-    if (!open) {
-      setIsClosing(false);
-      return;
-    }
-    setActiveTab("issue");
-    setErrorMsg("");
-    setSuccessMsg("");
-
-    void (async () => {
-      const students = await loadResolutionWorkspace();
-      if (students.length === 0) {
-        setSelectedKey("");
+    const timer = window.setTimeout(() => {
+      if (!open) {
+        setIsClosing(false);
         return;
       }
+      setActiveTab("issue");
+      setErrorMsg("");
+      setSuccessMsg("");
 
-      let matched: RepeatOffenderStudent | undefined;
-      if (initialTarget) {
-        const targetId = initialTarget.student_id != null ? Number(initialTarget.student_id) : null;
-        const targetNum = String(initialTarget.student_number || "").trim().toLowerCase();
-        const targetName = String(initialTarget.student_name || "").trim().toLowerCase();
-        matched = students.find((s) => {
-          if (targetId && Number(s.student_id) === targetId) return true;
-          if (targetNum && targetNum !== "n/a" && s.student_number.trim().toLowerCase() === targetNum) {
-            return true;
-          }
-          if (targetName && s.student_name.trim().toLowerCase() === targetName) return true;
-          return false;
-        });
-      }
+      void (async () => {
+        const students = await loadResolutionWorkspace();
+        if (students.length === 0) {
+          setSelectedKey("");
+          return;
+        }
 
-      const chosen = matched || students[0];
-      setSelectedKey(chosen.key);
-      setResolutionSummary(buildDefaultResolutionNarrative(chosen, DISCIPLINARY_ACTION_PRESETS[0]));
-    })();
+        let matched: RepeatOffenderStudent | undefined;
+        if (initialTarget) {
+          const targetId = initialTarget.student_id != null ? Number(initialTarget.student_id) : null;
+          const targetNum = String(initialTarget.student_number || "").trim().toLowerCase();
+          const targetName = String(initialTarget.student_name || "").trim().toLowerCase();
+          matched = students.find((s) => {
+            if (targetId && Number(s.student_id) === targetId) return true;
+            if (targetNum && targetNum !== "n/a" && s.student_number.trim().toLowerCase() === targetNum) {
+              return true;
+            }
+            if (targetName && s.student_name.trim().toLowerCase() === targetName) return true;
+            return false;
+          });
+        }
+        if (matched || students[0]) {
+          const chosen = matched || students[0];
+          setSelectedKey(chosen.key);
+          setResolutionSummary(
+            buildDefaultResolutionNarrative(chosen, DISCIPLINARY_ACTION_PRESETS[0]),
+          );
+        }
+      })();
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [open, initialTarget, loadResolutionWorkspace]);
 
   useEffect(() => {
@@ -318,25 +324,25 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
   );
 
   const filteredStudents = useMemo(() => {
-    const q = studentQuery.trim().toLowerCase();
+    const q = String(studentQuery ?? "").trim().toLowerCase();
     if (!q) return repeatOffenders;
     return repeatOffenders.filter(
       (s) =>
-        s.student_name.toLowerCase().includes(q) ||
-        s.student_number.toLowerCase().includes(q) ||
-        s.department.toLowerCase().includes(q),
+        String(s.student_name ?? "").toLowerCase().includes(q) ||
+        String(s.student_number ?? "").toLowerCase().includes(q) ||
+        String(s.department ?? "").toLowerCase().includes(q),
     );
   }, [repeatOffenders, studentQuery]);
 
   const filteredArchive = useMemo(() => {
-    const q = archiveQuery.trim().toLowerCase();
+    const q = String(archiveQuery ?? "").trim().toLowerCase();
     if (!q) return resolutionsArchive;
     return resolutionsArchive.filter(
       (r) =>
-        r.resolution_number.toLowerCase().includes(q) ||
-        r.student_name.toLowerCase().includes(q) ||
-        (r.student_number || "").toLowerCase().includes(q) ||
-        r.disciplinary_action.toLowerCase().includes(q),
+        String(r.resolution_number ?? "").toLowerCase().includes(q) ||
+        String(r.student_name ?? "").toLowerCase().includes(q) ||
+        String(r.student_number ?? "").toLowerCase().includes(q) ||
+        String(r.disciplinary_action ?? "").toLowerCase().includes(q),
     );
   }, [resolutionsArchive, archiveQuery]);
 
@@ -622,124 +628,124 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
                             <span style={{ textAlign: "center" }}>Status</span>
                           </div>
                           {selectedStudent.offenses.map((offense, idx) => (
-                        <div key={offense.violation_id} className="res-offense-row">
-                          <span className="res-offense-seq">
-                            {formatOrdinalLabel(offense.offense_number || idx + 1)}
-                          </span>
-                          <div className="res-offense-main">
-                            <strong>{offense.violation_type}</strong>
-                            {offense.specific_violation &&
-                              offense.specific_violation.trim().toLowerCase() !==
-                              offense.violation_type.trim().toLowerCase() && (
-                                <small>{offense.specific_violation}</small>
-                              )}
-                          </div>
-                          <span className="res-offense-ref">
-                            {offense.complaint_id
-                              ? formatCaseReference(
-                                offense.complaint_id,
-                                offense.violation_type,
-                                offense.specific_violation,
-                              )
-                              : `VIO-${offense.violation_id}`}
-                          </span>
-                          <span className="res-offense-date">
-                            {formatShortDate(offense.date_of_incident)}
-                          </span>
-                          <span
-                            className={`res-offense-status ${offense.status.toLowerCase() === "resolved" ? "is-closed" : "is-open"
-                              }`}
-                          >
-                            {offense.status}
-                          </span>
-                        </div>
-                      ))}
+                            <div key={offense.violation_id} className="res-offense-row">
+                              <span className="res-offense-seq">
+                                {formatOrdinalLabel(offense.offense_number || idx + 1)}
+                              </span>
+                              <div className="res-offense-main">
+                                <strong>{offense.violation_type}</strong>
+                                {offense.specific_violation &&
+                                  offense.specific_violation.trim().toLowerCase() !==
+                                  offense.violation_type.trim().toLowerCase() && (
+                                    <small>{offense.specific_violation}</small>
+                                  )}
+                              </div>
+                              <span className="res-offense-ref">
+                                {offense.complaint_id
+                                  ? formatCaseReference(
+                                    offense.complaint_id,
+                                    offense.violation_type,
+                                    offense.specific_violation,
+                                  )
+                                  : `VIO-${offense.violation_id}`}
+                              </span>
+                              <span className="res-offense-date">
+                                {formatShortDate(offense.date_of_incident)}
+                              </span>
+                              <span
+                                className={`res-offense-status ${offense.status.toLowerCase() === "resolved" ? "is-closed" : "is-open"
+                                  }`}
+                              >
+                                {offense.status}
+                              </span>
+                            </div>
+                          ))}
                         </div>
                       )}
                     </div>
 
-                  <div className="res-form-grid">
+                    <div className="res-form-grid">
+                      <div className="res-field">
+                        <label htmlFor="res-title-input">Resolution Document Title</label>
+                        <input
+                          id="res-title-input"
+                          type="text"
+                          value={resolutionTitle}
+                          onChange={(e) => setResolutionTitle(e.target.value)}
+                          required
+                        />
+                      </div>
+                      <div className="res-field res-field-sm">
+                        <label htmlFor="res-effective-input">Effective Date</label>
+                        <UnifiedDatePicker
+                          id="res-effective-input"
+                          value={effectiveDate}
+                          onChange={(e) => setEffectiveDate(e.target.value)}
+                          required
+                        />
+                      </div>
+                    </div>
+
                     <div className="res-field">
-                      <label htmlFor="res-title-input">Resolution Document Title</label>
+                      <label htmlFor="res-action-input">Disciplinary Action / Sanction</label>
+                      <div className="res-preset-chips">
+                        {DISCIPLINARY_ACTION_PRESETS.map((preset) => (
+                          <button
+                            type="button"
+                            key={preset}
+                            className={`res-preset-chip${disciplinaryAction === preset ? " is-active" : ""
+                              }`}
+                            onClick={() => handleApplyActionPreset(preset)}
+                          >
+                            {preset}
+                          </button>
+                        ))}
+                      </div>
                       <input
-                        id="res-title-input"
+                        id="res-action-input"
                         type="text"
-                        value={resolutionTitle}
-                        onChange={(e) => setResolutionTitle(e.target.value)}
+                        value={disciplinaryAction}
+                        onChange={(e) => setDisciplinaryAction(e.target.value)}
+                        placeholder="Enter formal disciplinary action..."
                         required
                       />
                     </div>
-                    <div className="res-field res-field-sm">
-                      <label htmlFor="res-effective-input">Effective Date</label>
-                      <UnifiedDatePicker
-                        id="res-effective-input"
-                        value={effectiveDate}
-                        onChange={(e) => setEffectiveDate(e.target.value)}
-                        required
+
+                    <div className="res-field">
+                      <div className="res-label-row">
+                        <label htmlFor="res-summary-input">
+                          Formal Resolution Findings &amp; Narrative (WHEREAS / NOW THEREFORE)
+                          <span className="res-tab-hint">
+                            {" "}
+                            &bull; Word-style Bold, Italic, Underline, Size, Align, Spacing &amp; Tab reflect in PDF
+                          </span>
+                        </label>
+                      </div>
+                      <RichResolutionEditor
+                        id="res-summary-input"
+                        valueHtml={resolutionSummary}
+                        onChangeHtml={setResolutionSummary}
+                        onResetTemplate={() =>
+                          setResolutionSummary(
+                            buildDefaultResolutionNarrative(selectedStudent, disciplinaryAction),
+                          )
+                        }
                       />
                     </div>
-                  </div>
 
-                  <div className="res-field">
-                    <label htmlFor="res-action-input">Disciplinary Action / Sanction</label>
-                    <div className="res-preset-chips">
-                      {DISCIPLINARY_ACTION_PRESETS.map((preset) => (
-                        <button
-                          type="button"
-                          key={preset}
-                          className={`res-preset-chip${disciplinaryAction === preset ? " is-active" : ""
-                            }`}
-                          onClick={() => handleApplyActionPreset(preset)}
-                        >
-                          {preset}
-                        </button>
-                      ))}
-                    </div>
-                    <input
-                      id="res-action-input"
-                      type="text"
-                      value={disciplinaryAction}
-                      onChange={(e) => setDisciplinaryAction(e.target.value)}
-                      placeholder="Enter formal disciplinary action..."
-                      required
-                    />
-                  </div>
-
-                  <div className="res-field">
-                    <div className="res-label-row">
-                      <label htmlFor="res-summary-input">
-                        Formal Resolution Findings &amp; Narrative (WHEREAS / NOW THEREFORE)
-                        <span className="res-tab-hint">
-                          {" "}
-                          &bull; Word-style Bold, Italic, Underline, Size, Align, Spacing &amp; Tab reflect in PDF
-                        </span>
+                    <div className="res-field">
+                      <label htmlFor="res-terms-input">
+                        Sanction Terms, Conditions &amp; Compliance Schedule
                       </label>
-                    </div>
-                    <RichResolutionEditor
-                      id="res-summary-input"
-                      valueHtml={resolutionSummary}
-                      onChangeHtml={setResolutionSummary}
-                      onResetTemplate={() =>
-                        setResolutionSummary(
-                          buildDefaultResolutionNarrative(selectedStudent, disciplinaryAction),
-                        )
-                      }
-                    />
-                  </div>
-
-                  <div className="res-field">
-                    <label htmlFor="res-terms-input">
-                      Sanction Terms, Conditions &amp; Compliance Schedule
-                    </label>
-                    <textarea
-                      id="res-terms-input"
-                      rows={2}
-                      value={sanctionTerms}
-                      onChange={(e) => setSanctionTerms(e.target.value)}
-                      onKeyDown={(e) =>
-                        handleTextareaTabIndent(e, sanctionTerms, setSanctionTerms)
-                      }
-                    />
+                      <textarea
+                        id="res-terms-input"
+                        rows={2}
+                        value={sanctionTerms}
+                        onChange={(e) => setSanctionTerms(e.target.value)}
+                        onKeyDown={(e) =>
+                          handleTextareaTabIndent(e, sanctionTerms, setSanctionTerms)
+                        }
+                      />
                     </div>
                   </div>
 

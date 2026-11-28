@@ -74,7 +74,10 @@ export function useAcademicYearContext(isSuperAdmin: boolean): AcademicYearConte
   }, [isSuperAdmin]);
 
   useEffect(() => {
-    void refresh();
+    const t = window.setTimeout(() => {
+      void refresh();
+    }, 0);
+    return () => window.clearTimeout(t);
   }, [refresh]);
 
   useEffect(() => {

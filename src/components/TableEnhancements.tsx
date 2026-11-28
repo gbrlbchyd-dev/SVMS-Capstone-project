@@ -107,7 +107,7 @@ const DEPT_PILL_META: Record<string, { short: string; full: string; tone: string
 export function DepartmentPill({ department }: { department?: string | null }) {
   const raw = String(department || "").trim();
   const low = raw.toLowerCase();
-  let meta = DEPT_PILL_META.college;
+  let meta: { short: string; full: string; tone: string };
   if (!raw || low === "general") {
     meta = { short: raw || "GEN", full: raw || "General", tone: "neutral" };
   } else if (low.includes("elementary") || low === "elem") {
@@ -146,13 +146,8 @@ export function StudentAvatarBadge({
   name?: string | null;
   photoUrl?: string | null;
 }) {
-  const [imgFailed, setImgFailed] = useState(false);
-
-  useEffect(() => {
-    setImgFailed(false);
-  }, [photoUrl]);
-
-  const showImage = Boolean(photoUrl && !imgFailed);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const showImage = Boolean(photoUrl && failedUrl !== photoUrl);
 
   return (
     <span className="svms-row-avatar" aria-hidden="true">
@@ -163,7 +158,7 @@ export function StudentAvatarBadge({
           className="svms-row-avatar-img"
           loading="lazy"
           decoding="async"
-          onError={() => setImgFailed(true)}
+          onError={() => setFailedUrl(photoUrl || null)}
         />
       ) : (
         <span className="svms-row-avatar-initials">{getInitials(name)}</span>
@@ -245,6 +240,36 @@ export function SortableTh({
       </button>
     </th>
   );
+}
+
+export function safeLower(value: unknown): string {
+  return String(value ?? "").trim().toLowerCase();
+}
+
+export function matchesSearchFields(query: string, fields: unknown[]): boolean {
+  const q = safeLower(query);
+  if (!q) return true;
+  return fields.some((field) => String(field ?? "").toLowerCase().includes(q));
+}
+
+export function safeLocaleCompare(a: unknown, b: unknown): number {
+  return String(a ?? "").localeCompare(String(b ?? ""), undefined, {
+    numeric: true,
+    sensitivity: "base",
+  });
+}
+
+export function useDebouncedValue<T>(value: T, delayMs = 250): T {
+  const [debounced, setDebounced] = useState<T>(value);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebounced(value);
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [value, delayMs]);
+
+  return debounced;
 }
 
 /**

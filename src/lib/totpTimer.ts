@@ -35,9 +35,9 @@ export function recordServerTimeOffset(serverTimeMs?: number | null, utcSynced?:
   if (typeof serverTimeMs !== "number" || !Number.isFinite(serverTimeMs) || serverTimeMs <= 0) {
     return;
   }
-  const delta = serverTimeMs - Date.now();
-  if (Math.abs(delta) < 24 * 60 * 60 * 1000) {
-    serverClockOffsetMs = delta;
+  const candidateMs = Date.now() + (serverTimeMs - Date.now());
+  if (candidateMs >= 1_700_000_000_000 && candidateMs <= 4_102_444_800_000) {
+    serverClockOffsetMs = serverTimeMs - Date.now();
     notifyTotpListeners();
   }
 }

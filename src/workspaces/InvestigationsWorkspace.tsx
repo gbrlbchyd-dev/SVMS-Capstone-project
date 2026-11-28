@@ -19,6 +19,7 @@ import {
   SortableTh,
   TableLoadingRows,
   TablePanelControls,
+  useDebouncedValue,
   useTableLayoutPrefs,
   useWorkspaceSearchShortcut,
   type FilterChipItem,
@@ -224,7 +225,6 @@ export default function InvestigationsWorkspace({ role }: InvestigationsWorkspac
 
   const [search, setSearch] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
-  useWorkspaceSearchShortcut(searchInputRef, () => setSearch(""));
   const [activeSeverity, setActiveSeverity] = useState<SeverityFilterKey>("all");
   const [prevSeverityIndex, setPrevSeverityIndex] = useState(0);
   const [switchDir, setSwitchDir] = useState<"" | "right" | "left">("");
@@ -237,6 +237,15 @@ export default function InvestigationsWorkspace({ role }: InvestigationsWorkspac
   const [caseRows, setCaseRows] = useState<CaseRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
+  const [pendingPageState, setPendingPageState] = useState({ role, page: 1 });
+  const pendingPage = pendingPageState.role === role ? pendingPageState.page : 1;
+  const setPendingPage = (nextPage: number) => setPendingPageState({ role, page: nextPage });
+  useWorkspaceSearchShortcut(searchInputRef, () => {
+    setSearch("");
+    setPendingPageState({ role, page: 1 });
+  });
+  const [pendingPageSize, setPendingPageSize] = useState(25);
+  const pendingTableScrollRef = useRef<HTMLDivElement>(null);
   const { railCollapsed, toggleRail, dense, toggleDense } = useTableLayoutPrefs("investigations");
 
   const activeSeverityIndex = SEVERITY_TABS.findIndex((t) => t.key === activeSeverity);
@@ -369,9 +378,12 @@ export default function InvestigationsWorkspace({ role }: InvestigationsWorkspac
       }
     };
 
-    void fetchCases();
+    const loadTimer = window.setTimeout(() => {
+      void fetchCases();
+    }, 0);
     return () => {
       cancelled = true;
+      window.clearTimeout(loadTimer);
     };
   }, [fixedDepartment]);
 
@@ -427,33 +439,39 @@ export default function InvestigationsWorkspace({ role }: InvestigationsWorkspac
     return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
   }, [caseRows]);
 
+  const debouncedSearch = useDebouncedValue(search, 250);
+
   const filteredAndSorted = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = String(debouncedSearch ?? "").trim().toLowerCase();
     const filtered = caseRows.filter((c) => {
       const matchSearch =
         !q ||
-        c.caseRef.toLowerCase().includes(q) ||
-        c.category.toLowerCase().includes(q) ||
-        c.name.toLowerCase().includes(q) ||
-        c.id.toLowerCase().includes(q) ||
-        c.program.toLowerCase().includes(q) ||
-        c.department.toLowerCase().includes(q);
+        [
+          c.caseRef,
+          c.category,
+          c.name,
+          c.id,
+          c.program,
+          c.department,
+          c.year,
+          c.section,
+        ].some((val) => String(val ?? "").toLowerCase().includes(q));
       const matchSeverity =
         activeSeverity === "all" || getViolationSeverity(c.violations) === activeSeverity;
       const matchDept =
         !isSuperAdmin ||
         departmentFilter === "all" ||
         isDepartmentMatch(c.department, departmentFilter) ||
-        c.violationDepartments.some((d) => isDepartmentMatch(d, departmentFilter));
+        (Array.isArray(c.violationDepartments) &&
+          c.violationDepartments.some((d) => isDepartmentMatch(d, departmentFilter)));
       const matchYear =
         isSuperAdmin ||
         yearLevelFilter === "all" ||
-        c.year.toLowerCase() === yearLevelFilter.toLowerCase();
+        String(c.year ?? "").toLowerCase() === yearLevelFilter.toLowerCase();
       const matchStage =
         stageFilter === "all" || getCasePipelineStage(c.investigation_status) === stageFilter;
       const theme = classifyCaseOffense(c.category, c.complaintDetails || c.program, c.caseRef);
       const matchTier = tierFilter === "all" || theme.code === tierFilter;
-      return matchSearch && matchSeverity && matchDept && matchStage && matchTier;
       return matchSearch && matchSeverity && matchDept && matchYear && matchStage && matchTier;
     });
 
@@ -470,22 +488,14 @@ export default function InvestigationsWorkspace({ role }: InvestigationsWorkspac
         return b.violations - a.violations;
       }
       if (sortBy === "az") {
-        return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+        return String(a.name ?? "").localeCompare(String(b.name ?? ""), undefined, { sensitivity: "base" });
       }
       if (sortBy === "attempts") {
-        return b.violations - a.violations || a.name.localeCompare(b.name);
+        return b.violations - a.violations || String(a.name ?? "").localeCompare(String(b.name ?? ""));
       }
       return toTime(b.date) - toTime(a.date);
     });
-  }, [caseRows, search, activeSeverity, departmentFilter, yearLevelFilter, stageFilter, tierFilter, sortBy, isSuperAdmin]);
-
-  const [pendingPage, setPendingPage] = useState(1);
-  const [pendingPageSize, setPendingPageSize] = useState(10);
-  const pendingTableScrollRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    setPendingPage(1);
-  }, [search, activeSeverity, departmentFilter, yearLevelFilter, stageFilter, tierFilter, sortBy, role, pendingPageSize]);
+  }, [caseRows, debouncedSearch, activeSeverity, departmentFilter, yearLevelFilter, stageFilter, tierFilter, sortBy, isSuperAdmin]);
 
   const pendingTotalPages = Math.max(1, Math.ceil(filteredAndSorted.length / pendingPageSize));
   const safePendingPage = Math.min(pendingPage, pendingTotalPages);
@@ -509,37 +519,81 @@ export default function InvestigationsWorkspace({ role }: InvestigationsWorkspac
     setYearLevelFilter("all");
     setStageFilter("all");
     setTierFilter("all");
+    setPendingPage(1);
   };
 
   const activePendingFilterChips: FilterChipItem[] = useMemo(() => {
     const chips: FilterChipItem[] = [];
     if (activeSeverity !== "all") {
       const lbl = SEVERITY_TABS.find((t) => t.key === activeSeverity)?.label || activeSeverity;
-      chips.push({ key: "sev", label: `Recurrence: ${lbl}`, onRemove: () => setActiveSeverity("all") });
+      chips.push({
+        key: "sev",
+        label: `Recurrence: ${lbl}`,
+        onRemove: () => {
+          setActiveSeverity("all");
+          setPendingPageState({ role, page: 1 });
+        },
+      });
     }
     if (isSuperAdmin && departmentFilter !== "all") {
-      chips.push({ key: "dept", label: `Dept: ${departmentFilter}`, onRemove: () => setDepartmentFilter("all") });
+      chips.push({
+        key: "dept",
+        label: `Dept: ${departmentFilter}`,
+        onRemove: () => {
+          setDepartmentFilter("all");
+          setPendingPageState({ role, page: 1 });
+        },
+      });
     }
     if (!isSuperAdmin && yearLevelFilter !== "all") {
-      chips.push({ key: "yr", label: `Level: ${yearLevelFilter}`, onRemove: () => setYearLevelFilter("all") });
+      chips.push({
+        key: "yr",
+        label: `Level: ${yearLevelFilter}`,
+        onRemove: () => {
+          setYearLevelFilter("all");
+          setPendingPageState({ role, page: 1 });
+        },
+      });
     }
     if (stageFilter !== "all") {
-      chips.push({ key: "stg", label: `Stage ${stageFilter}`, onRemove: () => setStageFilter("all") });
+      chips.push({
+        key: "stg",
+        label: `Stage ${stageFilter}`,
+        onRemove: () => {
+          setStageFilter("all");
+          setPendingPageState({ role, page: 1 });
+        },
+      });
     }
     if (tierFilter !== "all") {
-      chips.push({ key: "tier", label: `Tier: ${tierFilter}`, onRemove: () => setTierFilter("all") });
+      chips.push({
+        key: "tier",
+        label: `Tier: ${tierFilter}`,
+        onRemove: () => {
+          setTierFilter("all");
+          setPendingPageState({ role, page: 1 });
+        },
+      });
     }
     if (search.trim()) {
-      chips.push({ key: "q", label: `Search: "${search.trim()}"`, onRemove: () => setSearch("") });
+      chips.push({
+        key: "q",
+        label: `Search: "${search.trim()}"`,
+        onRemove: () => {
+          setSearch("");
+          setPendingPageState({ role, page: 1 });
+        },
+      });
     }
     return chips;
-  }, [activeSeverity, isSuperAdmin, departmentFilter, yearLevelFilter, stageFilter, tierFilter, search]);
+  }, [activeSeverity, isSuperAdmin, departmentFilter, yearLevelFilter, stageFilter, tierFilter, search, role]);
 
   const handleSeveritySwitch = (nextKey: SeverityFilterKey, nextIdx: number) => {
     if (nextKey === activeSeverity) return;
     setSwitchDir(nextIdx >= prevSeverityIndex ? "right" : "left");
     setPrevSeverityIndex(nextIdx);
     setActiveSeverity(nextKey);
+    setPendingPage(1);
   };
 
   const openReport = (c: CaseRecord) => {
@@ -633,7 +687,10 @@ export default function InvestigationsWorkspace({ role }: InvestigationsWorkspac
                           placeholder="Search student, ID, complaint..."
                           title="Press / or Ctrl+K to focus search"
                           value={search}
-                          onChange={(e) => setSearch(e.target.value)}
+                          onChange={(e) => {
+                            setSearch(e.target.value);
+                            setPendingPage(1);
+                          }}
                         />
                       </div>
 
@@ -642,7 +699,10 @@ export default function InvestigationsWorkspace({ role }: InvestigationsWorkspac
                           className="rpt-filter-select"
                           aria-label="Filter by department backlog"
                           value={departmentFilter}
-                          onChange={(e) => setDepartmentFilter(e.target.value)}
+                          onChange={(e) => {
+                            setDepartmentFilter(e.target.value);
+                            setPendingPage(1);
+                          }}
                         >
                           <option value="all">All Departments ({caseRows.length})</option>
                           {triageTelemetry.byDept.map((d) => (
@@ -658,7 +718,10 @@ export default function InvestigationsWorkspace({ role }: InvestigationsWorkspac
                           className="rpt-filter-select"
                           aria-label="Filter by grade or year level"
                           value={yearLevelFilter}
-                          onChange={(e) => setYearLevelFilter(e.target.value)}
+                          onChange={(e) => {
+                            setYearLevelFilter(e.target.value);
+                            setPendingPage(1);
+                          }}
                         >
                           <option value="all">All Levels</option>
                           {yearLevelOptions.map((lvl) => (
@@ -673,7 +736,10 @@ export default function InvestigationsWorkspace({ role }: InvestigationsWorkspac
                         className="rpt-filter-select"
                         aria-label="Filter by offense tier"
                         value={tierFilter}
-                        onChange={(e) => setTierFilter(e.target.value as OffenseTierFilter)}
+                        onChange={(e) => {
+                          setTierFilter(e.target.value as OffenseTierFilter);
+                          setPendingPage(1);
+                        }}
                       >
                         <option value="all">All Tiers</option>
                         <option value="GO">Grave (GO)</option>
@@ -685,7 +751,10 @@ export default function InvestigationsWorkspace({ role }: InvestigationsWorkspac
                         className="rpt-filter-select"
                         aria-label="Sort investigation queue"
                         value={sortBy}
-                        onChange={(e) => setSortBy(e.target.value as SortOption)}
+                        onChange={(e) => {
+                          setSortBy(e.target.value as SortOption);
+                          setPendingPage(1);
+                        }}
                       >
                         <option value="urgent">Urgent / Grave First</option>
                         <option value="newest">Newest First</option>
@@ -714,14 +783,20 @@ export default function InvestigationsWorkspace({ role }: InvestigationsWorkspac
                             label="Respondent & Offense"
                             active={sortBy === "az"}
                             direction="asc"
-                            onClick={() => setSortBy("az")}
+                            onClick={() => {
+                              setSortBy("az");
+                              setPendingPage(1);
+                            }}
                           />
                           <th>Level &amp; Section</th>
                           <SortableTh
                             label="Filed"
                             active={sortBy === "newest" || sortBy === "urgent"}
                             direction="desc"
-                            onClick={() => setSortBy((prev) => (prev === "newest" ? "urgent" : "newest"))}
+                            onClick={() => {
+                              setSortBy((prev) => (prev === "newest" ? "urgent" : "newest"));
+                              setPendingPage(1);
+                            }}
                           />
                           <th>Stage</th>
                           <th style={{ textAlign: "right" }}>Action</th>
@@ -867,6 +942,7 @@ export default function InvestigationsWorkspace({ role }: InvestigationsWorkspac
                       currentPage={safePendingPage}
                       totalItems={filteredAndSorted.length}
                       pageSize={pendingPageSize}
+                      pageSizeOptions={[10, 25, 50, 100]}
                       itemLabel="cases"
                       onPageChange={(nextPage) => {
                         setPendingPage(Math.min(Math.max(1, nextPage), pendingTotalPages));
@@ -902,9 +978,10 @@ export default function InvestigationsWorkspace({ role }: InvestigationsWorkspac
                         key={item.stage}
                         type="button"
                         className={`rpt-funnel-btn ${stageFilter === item.stage ? "is-active" : ""}`}
-                        onClick={() =>
-                          setStageFilter((cur) => (cur === item.stage ? "all" : item.stage))
-                        }
+                        onClick={() => {
+                          setStageFilter((cur) => (cur === item.stage ? "all" : item.stage));
+                          setPendingPage(1);
+                        }}
                       >
                         <span>{item.label}</span>
                         <span style={{ fontVariantNumeric: "tabular-nums" }}>{item.count}</span>
@@ -913,7 +990,10 @@ export default function InvestigationsWorkspace({ role }: InvestigationsWorkspac
                     <button
                       type="button"
                       className={`rpt-funnel-btn ${tierFilter === "GO" ? "is-active" : ""}`}
-                      onClick={() => setTierFilter((cur) => (cur === "GO" ? "all" : "GO"))}
+                      onClick={() => {
+                        setTierFilter((cur) => (cur === "GO" ? "all" : "GO"));
+                        setPendingPage(1);
+                      }}
                     >
                       <span>Grave Offenses (GO)</span>
                       <span style={{ fontVariantNumeric: "tabular-nums", color: "#dc2626" }}>

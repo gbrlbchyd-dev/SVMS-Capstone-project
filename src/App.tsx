@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import type { ChangeEvent, DragEvent, FormEvent } from "react";
 import logo from "./assets/marcellino.png";
@@ -203,10 +203,7 @@ const preloadDashboardRoute = (route: string): Promise<void> => {
       loader = import("./departments/elementary/elemdash");
       break;
     case "/jhdash":
-      loader = Promise.all([
-        import("./departments/junior-high/jhdash"),
-        import("./departments/junior-high/sidebar"),
-      ]);
+      loader = import("./departments/junior-high/jhdash");
       break;
     case "/shdash":
       loader = import("./departments/senior-high/shdash");
@@ -272,6 +269,7 @@ const App: React.FC = () => {
   const [additionalRemarks, setAdditionalRemarks] = useState("");
   const [evidenceFiles, setEvidenceFiles] = useState<File[]>([]);
   const [evidencePreviewUrls, setEvidencePreviewUrls] = useState<string[]>([]);
+  const evidenceUrlsRef = useRef<string[]>([]);
   const [certified, setCertified] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [informantSubmitting, setInformantSubmitting] = useState(false);
@@ -372,7 +370,7 @@ const App: React.FC = () => {
       return null;
     }
     const candidates = Object.values(attemptStatusByKey)
-      .filter((entry) => entry.role === loginRole && entry.failedAttempts > 0)
+      .filter((entry) => entry.role === loginRole && entry.locked && entry.lockedUntilMs > nowMs)
       .sort((a, b) => b.updatedAt - a.updatedAt);
     return candidates[0] || null;
   })();
@@ -468,35 +466,27 @@ const App: React.FC = () => {
     };
   }, [portalMode, loginRole, normalizedLoginIdentifier, requiresTwoFactor, isRecoveryMode]);
 
-  useEffect(() => {
-    const urls = evidenceFiles.map((file) =>
+  const applyEvidenceFiles = useCallback((nextFiles: File[]) => {
+    evidenceUrlsRef.current.forEach((url) => {
+      if (url) URL.revokeObjectURL(url);
+    });
+    const nextUrls = nextFiles.map((file) =>
       file.type.startsWith("image/") ? URL.createObjectURL(file) : "",
     );
-    setEvidencePreviewUrls(urls);
+    evidenceUrlsRef.current = nextUrls;
+    setEvidenceFiles(nextFiles);
+    setEvidencePreviewUrls(nextUrls);
+  }, []);
+
+  useEffect(() => {
     return () => {
-      urls.forEach((url) => {
+      evidenceUrlsRef.current.forEach((url) => {
         if (url) URL.revokeObjectURL(url);
       });
     };
-  }, [evidenceFiles]);
+  }, []);
 
-  // Kiosk 12-second countdown effect
-  useEffect(() => {
-    if (!submittedReference || timerPaused) return;
-    const timer = setInterval(() => {
-      setCountdown((prev) => {
-        if (prev <= 1) {
-          clearInterval(timer);
-          resetInformantForm();
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [submittedReference, timerPaused]);
-
-  const resetInformantForm = () => {
+  const resetInformantForm = useCallback(() => {
     setInformantStep(1);
     setSubmittedReference(null);
     setTimerPaused(false);
@@ -518,11 +508,24 @@ const App: React.FC = () => {
     setNatureOfComplaint("Bullying / Harassment");
     setNarration("");
     setAdditionalRemarks("");
-    setEvidenceFiles([]);
+    applyEvidenceFiles([]);
     setCertified(false);
     setInformantError("");
     setCountdown(12);
-  };
+  }, [applyEvidenceFiles]);
+
+  // Kiosk 12-second countdown effect
+  useEffect(() => {
+    if (!submittedReference || timerPaused) return;
+    const timer = window.setTimeout(() => {
+      if (countdown <= 1) {
+        resetInformantForm();
+      } else {
+        setCountdown((prev) => prev - 1);
+      }
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [submittedReference, timerPaused, countdown, resetInformantForm]);
 
   const handleFileDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -555,12 +558,12 @@ const App: React.FC = () => {
       }
       return true;
     });
-    setEvidenceFiles((prev) => [...prev, ...validFiles].slice(0, 5));
+    applyEvidenceFiles([...evidenceFiles, ...validFiles].slice(0, 5));
   };
 
   const handlePhoneEvidencesAttached = (files: TransferredEvidenceFile[]) => {
     if (!files || files.length === 0) return;
-    setEvidenceFiles((prev) => [...prev, ...files].slice(0, 5));
+    applyEvidenceFiles([...evidenceFiles, ...files].slice(0, 5));
     setPortalToast({
       kind: "success",
       title: files.length === 1 ? "Evidence Attached" : "Multiple Evidences Attached",
@@ -572,7 +575,7 @@ const App: React.FC = () => {
   };
 
   const removeFile = (index: number) => {
-    setEvidenceFiles((prev) => prev.filter((_, i) => i !== index));
+    applyEvidenceFiles(evidenceFiles.filter((_, i) => i !== index));
   };
 
   const handleAdvanceInformantStep = () => {
@@ -641,13 +644,14 @@ const App: React.FC = () => {
     try {
       const formData = new FormData();
       const payload = {
+        is_anonymous: isConfidential,
         complainant_name: isConfidential ? "Anonymous Informant" : (complainantName.trim() || "Anonymous Informant"),
-        complainant_role: isConfidential ? "Confidential Informant" : (complainantRole || "Student"),
+        complainant_role: isConfidential ? "Anonymous Informant" : (complainantRole || "Student"),
         complainant_contact: isConfidential ? "" : contactNumber.trim(),
         complainant_email: isConfidential ? "" : informantEmail.trim(),
-        complainant_department: complainantDept,
-        complainant_section: informantSection.trim(),
-        is_affected_person: 1,
+        complainant_department: isConfidential ? "" : complainantDept,
+        complainant_section: isConfidential ? "" : informantSection.trim(),
+        is_affected_person: isConfidential ? 0 : 1,
         violation_type: natureOfComplaint || "Unspecified",
         complaint_details: narration.trim(),
         date_of_incident: incidentDate,
@@ -789,8 +793,17 @@ const App: React.FC = () => {
             ? isRecoveryMode
               ? { email: loginEmail, password: loginPassword, recoveryCode: verificationCode }
               : twoFactorChallengeToken
-                ? { challengeToken: twoFactorChallengeToken, code: verificationCode }
-                : { email: loginEmail, password: loginPassword, code: verificationCode }
+                ? {
+                    challengeToken: twoFactorChallengeToken,
+                    code: verificationCode,
+                    clockOffsetSec: getManualTotpOffsetSeconds(),
+                  }
+                : {
+                    email: loginEmail,
+                    password: loginPassword,
+                    code: verificationCode,
+                    clockOffsetSec: getManualTotpOffsetSeconds(),
+                  }
             : { email: loginEmail, password: loginPassword },
         ),
       });
@@ -862,15 +875,17 @@ const App: React.FC = () => {
               },
             }));
           }
+          const baseErrorMsg = requiresTwoFactor
+            ? (errData.error || "That authenticator code is invalid or expired. Check the code and try again.")
+            : (errData.error && !/Invalid account credentials/i.test(errData.error)
+              ? errData.error
+              : "That email or password doesn't look right. Please try again.");
+          const hasAttemptText = /wrong attempt\s+\d+\s+of\s+\d+/i.test(baseErrorMsg);
           const remainingSuffix =
-            failed !== null && remaining !== null
+            !hasAttemptText && failed !== null && remaining !== null
               ? ` (Wrong attempt ${failed} of ${maxAttempts} · ${remaining} remaining before lockout.)`
               : "";
-          setErrorMessage(
-            requiresTwoFactor
-              ? `That authenticator code is invalid or expired. Check the code and try again.${remainingSuffix}`
-              : `That email or password doesn't look right. Please try again.${remainingSuffix}`,
-          );
+          setErrorMessage(`${baseErrorMsg}${remainingSuffix}`);
           return;
         }
         setErrorMessage(errData.error || "We couldn't log you in right now. Please try again in a moment.");
@@ -1864,8 +1879,8 @@ const App: React.FC = () => {
                                       style={{
                                         fontSize: "0.6875rem",
                                         fontWeight: 700,
-                                        padding: "2px 9px",
-                                        borderRadius: "9999px",
+                                        padding: "2px 8px",
+                                        borderRadius: "4px",
                                         background: evidenceFiles.length > 0 ? "#dcfce7" : "#f1f5f9",
                                         color: evidenceFiles.length > 0 ? "#15803d" : "#475569",
                                         border: `1px solid ${evidenceFiles.length > 0 ? "#86efac" : "#cbd5e1"}`,

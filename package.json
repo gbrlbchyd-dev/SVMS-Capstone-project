@@ -18,6 +18,8 @@
     "preview": "vite preview",
     "test:diagnostics": "node scripts/test-desktop-diagnostics.mjs",
     "test:rules": "node scripts/test-business-rules.mjs",
+    "test:dpapi": "node scripts/test-dpapi-electron.mjs",
+    "test:capabilities": "node scripts/test-system-capabilities.mjs",
     "electron:start": "electron .",
     "electron:dev": "npm run build && electron .",
     "electron:smoke": "electron . --smoke-test",
@@ -83,13 +85,14 @@
       "dist/**/*",
       "electron/**/*",
       "build/**/*",
+      "!build/seed-sqlite.db*",
       "server/**/*",
       "server.js",
       "package.json"
     ],
     "extraResources": [
       {
-        "from": "db/sqlite.db",
+        "from": "build/seed-sqlite.db",
         "to": "db/sqlite.db"
       },
       {

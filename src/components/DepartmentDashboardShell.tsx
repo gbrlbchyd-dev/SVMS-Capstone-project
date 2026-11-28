@@ -6,13 +6,13 @@ import {
   ClipboardList,
   Download,
   FileSearch,
-  FileSpreadsheet,
   FileText,
   FolderCheck,
   Search,
   ShieldAlert,
   X,
 } from "lucide-react";
+import ExportMenuButton from "./ExportMenuButton";
 import {
   Bar,
   BarChart,
@@ -47,15 +47,16 @@ import {
   isSeniorHighDepartment,
 } from "../lib/shsStrands";
 import { createVisibilityRefreshGuard } from "../lib/refreshGuard";
-import { useViolationSeverityCounts } from "../lib/useViolationSeverityCounts";
 
 export interface DepartmentRecordCounts {
   victims?: number;
   complaints: number;
   witnesses: number;
   violations: number;
+  resolvedViolations?: number;
   investigations: number;
   violators: number;
+  enrolledStudents?: number;
 }
 
 export interface DepartmentDashboardShellProps {
@@ -93,19 +94,19 @@ const CHART_TOOLTIP_STYLE = {
 
 const SHARED_DEPT_CSS = `
 .dept-shell-app {
-  --bg: #f6f7f9;
-  --panel: #ffffff;
-  --panel-alt: #f8fafc;
-  --border: #e2e8f0;
-  --border-strong: #cbd5e1;
-  --text: #0f172a;
-  --text-muted: #64748b;
-  --primary: #12472d;
-  --primary-bright: #1a5c3b;
-  --primary-soft: #eef5f1;
-  --radius-md: 8px;
-  --radius-lg: 10px;
-  --shadow-soft: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --bg: var(--svms-canvas, #f6f7f9);
+  --panel: var(--svms-surface, #ffffff);
+  --panel-alt: var(--svms-surface-muted, #f8fafc);
+  --border: var(--svms-border, #e2e8f0);
+  --border-strong: var(--svms-border-active, #cbd5e1);
+  --text: var(--svms-text-primary, #0f172a);
+  --text-muted: var(--svms-text-muted, #64748b);
+  --primary: var(--svms-primary, #12472d);
+  --primary-bright: var(--svms-primary-dark, #0d3521);
+  --primary-soft: var(--svms-primary-subtle, #eef5f1);
+  --radius-md: var(--svms-r-ctrl, 6px);
+  --radius-lg: var(--svms-r-panel, 8px);
+  --shadow-soft: none;
   display: flex;
   flex-direction: column;
   height: 100vh;
@@ -113,7 +114,7 @@ const SHARED_DEPT_CSS = `
   overflow: hidden;
   background: var(--svms-canvas, #f6f7f9);
   color: var(--text);
-  font-family: 'Inter', sans-serif;
+  font-family: var(--font-sans, 'Inter', sans-serif);
 }
 
 .dept-shell-app * {
@@ -134,12 +135,12 @@ const SHARED_DEPT_CSS = `
   min-width: 0;
   min-height: 0;
   height: 100%;
-  padding: 24px clamp(20px, 2.4vw, 40px) 44px;
+  padding: 24px clamp(20px, 2.4vw, 32px) 40px;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
-  transition: margin-left 220ms linear;
+  transition: margin-left 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 @media (min-width: 1780px) {
   .dept-shell-main {
@@ -155,13 +156,13 @@ const SHARED_DEPT_CSS = `
   flex-wrap: wrap;
   padding-bottom: 16px;
   margin-bottom: 16px;
-  border-bottom: 1px solid #e2e8f0;
+  border-bottom: 1px solid var(--svms-border, #e2e8f0);
 }
 
 .dept-shell-title-wrap {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 
 .dept-shell-badge-row {
@@ -175,7 +176,9 @@ const SHARED_DEPT_CSS = `
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
-  border-radius: 6px;
+  border-radius: var(--svms-r-badge, 4px);
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  font-variant-numeric: tabular-nums;
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.03em;
@@ -184,18 +187,20 @@ const SHARED_DEPT_CSS = `
 
 .dept-shell-heading {
   margin: 0;
-  font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+  font-family: var(--font-sans, 'Inter', sans-serif);
   font-size: clamp(1.45rem, 2.1vw, 1.8rem);
   font-weight: 700;
   letter-spacing: -0.025em;
-  color: #0f172a;
+  color: var(--svms-text-primary, #0f172a);
   line-height: 1.2;
 }
 
 .dept-shell-subtitle {
   margin: 0;
-  font-size: 12.5px;
-  color: #64748b;
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: var(--svms-text-muted, #64748b);
   font-weight: 500;
 }
 
@@ -205,13 +210,13 @@ const SHARED_DEPT_CSS = `
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  margin-bottom: 18px;
+  margin-bottom: 16px;
 }
 
 .dept-shell-policy-group {
   display: inline-flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
@@ -219,22 +224,23 @@ const SHARED_DEPT_CSS = `
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 34px;
+  min-height: 36px;
+  height: 36px;
   padding: 0 12px;
-  border-radius: 8px;
-  background: #ffffff;
-  border: 1px solid #cbd5e1;
-  color: #12472d;
+  border-radius: var(--svms-r-ctrl, 6px);
+  background: var(--svms-surface, #ffffff);
+  border: 1px solid var(--svms-border-active, #cbd5e1);
+  color: var(--svms-primary, #12472d);
   font-size: 12px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   text-decoration: none;
   white-space: nowrap;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-  transition: background-color 140ms ease, border-color 140ms ease;
+  transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .dept-resolved-link:hover {
-  background: #f8fafc;
-  border-color: #94a3b8;
+  background: var(--svms-surface-muted, #f8fafc);
+  border-color: var(--svms-primary, #12472d);
 }
 .dept-resolved-link:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(18, 71, 45, 0.2); }
 
@@ -242,20 +248,20 @@ const SHARED_DEPT_CSS = `
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 32px;
+  min-height: 36px;
+  height: 36px;
   padding: 0 12px;
-  border-radius: 8px;
-  border: 1px solid #0e3824;
-  background: #12472d;
+  border-radius: var(--svms-r-ctrl, 6px);
+  border: 1px solid var(--svms-primary-dark, #0d3521);
+  background: var(--svms-primary, #12472d);
   color: #ffffff;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
-  transition: background-color 140ms ease, border-color 140ms ease;
+  transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .dept-explorer-btn:hover {
-  background: #0e3824;
+  background: var(--svms-primary-dark, #0d3521);
   border-color: #0a2a1b;
 }
 .dept-explorer-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(18, 71, 45, 0.22); }
@@ -270,22 +276,22 @@ const SHARED_DEPT_CSS = `
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-height: 36px;
   height: 36px;
   padding: 0 12px;
-  border-radius: 8px;
-  border: 1px solid #cbd5e1;
-  background: #ffffff;
-  color: #0f172a;
+  border-radius: var(--svms-r-ctrl, 6px);
+  border: 1px solid var(--svms-border-active, #cbd5e1);
+  background: var(--svms-surface, #ffffff);
+  color: var(--svms-text-primary, #0f172a);
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms cubic-bezier(0.22, 1, 0.36, 1), color 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .dept-export-sec-btn:hover:not(:disabled) {
-  background: #f8fafc;
-  border-color: #94a3b8;
-  color: #12472d;
+  background: var(--svms-surface-muted, #f8fafc);
+  border-color: var(--svms-primary, #12472d);
+  color: var(--svms-primary, #12472d);
 }
 .dept-export-sec-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(18, 71, 45, 0.2); }
 .dept-tab-count {
@@ -296,7 +302,8 @@ const SHARED_DEPT_CSS = `
   height: 17px;
   padding: 0 5px;
   margin-left: 6px;
-  border-radius: 5px;
+  border-radius: var(--svms-r-badge, 4px);
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
   font-size: 10.5px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -315,43 +322,44 @@ const SHARED_DEPT_CSS = `
 .dept-ledger-search-icon {
   position: absolute;
   left: 9px;
-  color: #64748b;
+  color: var(--svms-text-muted, #64748b);
   pointer-events: none;
 }
 .dept-ledger-search-input {
-  height: 32px;
-  width: 220px;
-  padding: 0 26px 0 28px;
-  border-radius: 8px;
-  border: 1px solid #cbd5e1;
-  background: #ffffff;
-  color: #0f172a;
+  height: 36px;
+  min-height: 36px;
+  width: 224px;
+  padding: 0 28px 0 28px;
+  border-radius: var(--svms-r-ctrl, 6px);
+  border: 1px solid var(--svms-border-active, #cbd5e1);
+  background: var(--svms-surface, #ffffff);
+  color: var(--svms-text-primary, #0f172a);
   font-size: 12px;
   font-family: inherit;
-  transition: border-color 140ms ease, box-shadow 140ms ease;
+  transition: border-color 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .dept-ledger-search-input:focus {
   outline: none;
-  border-color: #12472d;
+  border-color: var(--svms-primary, #12472d);
   box-shadow: 0 0 0 3px rgba(18, 71, 45, 0.14);
 }
 .dept-ledger-search-clear {
   position: absolute;
-  right: 5px;
-  width: 20px;
-  height: 20px;
+  right: 6px;
+  width: 22px;
+  height: 22px;
   border: none;
-  border-radius: 999px;
+  border-radius: var(--svms-r-ctrl, 6px);
   background: transparent;
-  color: #64748b;
+  color: var(--svms-text-muted, #64748b);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
 }
 .dept-ledger-search-clear:hover {
-  background: #f1f5f9;
-  color: #0f172a;
+  background: var(--svms-surface-muted, #f8fafc);
+  color: var(--svms-text-primary, #0f172a);
 }
 
 .dept-shell-legend {
@@ -364,7 +372,7 @@ const SHARED_DEPT_CSS = `
 .dept-shell-legend-title {
   font-size: 11px;
   font-weight: 600;
-  color: #64748b;
+  color: var(--svms-text-muted, #64748b);
   margin-right: 2px;
 }
 
@@ -372,21 +380,21 @@ const SHARED_DEPT_CSS = `
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  min-height: 36px;
   height: 36px;
   padding: 0 14px;
-  border: 1px solid #0e3824;
-  border-radius: 8px;
-  background: #12472d;
+  border: 1px solid var(--svms-primary-dark, #0d3521);
+  border-radius: var(--svms-r-ctrl, 6px);
+  background: var(--svms-primary, #12472d);
   color: #ffffff;
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
-  transition: background-color 140ms ease, border-color 140ms ease;
+  transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .dept-shell-pdf-btn:hover:not(:disabled) {
-  background: #0e3824;
+  background: var(--svms-primary-dark, #0d3521);
   border-color: #0a2a1b;
 }
 
@@ -403,31 +411,31 @@ const SHARED_DEPT_CSS = `
 .dept-shell-tabs {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   flex-wrap: wrap;
-  padding: 3px;
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  padding: 4px;
+  background: var(--svms-surface, #ffffff);
+  border: 1px solid var(--svms-border, #e2e8f0);
+  border-radius: var(--svms-r-panel, 8px);
 }
 
 .dept-shell-tab {
-  height: 30px;
+  min-height: 32px;
+  height: 32px;
   padding: 0 12px;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--svms-r-ctrl, 6px);
   background: transparent;
-  color: #475569;
+  color: var(--svms-text-secondary, #334155);
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1), color 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .dept-shell-tab:hover {
-  background: #f1f5f9;
-  color: #0f172a;
+  background: var(--svms-surface-muted, #f8fafc);
+  color: var(--svms-text-primary, #0f172a);
 }
 
 .dept-shell-tab:focus-visible {
@@ -436,17 +444,16 @@ const SHARED_DEPT_CSS = `
 }
 
 .dept-shell-tab.active {
-  background: #12472d;
+  background: var(--svms-primary, #12472d);
   color: #ffffff;
 }
 
 /* Compact Interactive Grade / Year Level Distribution Bar */
 .dept-grade-panel {
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 10px;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-  margin-bottom: 22px;
+  background: var(--svms-surface, #ffffff);
+  border: 1px solid var(--svms-border, #e2e8f0);
+  border-radius: var(--svms-r-panel, 8px);
+  margin-bottom: 16px;
   overflow: hidden;
 }
 .dept-grade-panel-head {
@@ -455,20 +462,20 @@ const SHARED_DEPT_CSS = `
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 11px 16px;
-  background: #f8fafc;
-  border-bottom: 1px solid #e2e8f0;
+  padding: 12px 16px;
+  background: var(--svms-surface-muted, #f8fafc);
+  border-bottom: 1px solid var(--svms-border, #e2e8f0);
 }
 .dept-grade-panel-title {
   margin: 0;
-  font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+  font-family: var(--font-sans, 'Inter', sans-serif);
   font-size: 13px;
   font-weight: 600;
-  color: #0f172a;
+  color: var(--svms-text-primary, #0f172a);
 }
 .dept-grade-panel-sub {
   font-size: 12px;
-  color: #64748b;
+  color: var(--svms-text-muted, #64748b);
 }
 .dept-grade-strip {
   display: grid;
@@ -479,30 +486,30 @@ const SHARED_DEPT_CSS = `
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 14px 16px;
+  padding: 16px;
   border: none;
-  border-right: 1px solid #e2e8f0;
-  border-bottom: 1px solid #e2e8f0;
-  background: #ffffff;
+  border-right: 1px solid var(--svms-border, #e2e8f0);
+  border-bottom: 1px solid var(--svms-border, #e2e8f0);
+  background: var(--svms-surface, #ffffff);
   text-align: left;
   cursor: pointer;
   font-family: inherit;
-  transition: background-color 140ms ease;
+  transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .dept-grade-cell:last-child {
   border-right: none;
 }
 .dept-grade-cell:hover {
-  background: #f8fafc;
+  background: var(--svms-surface-muted, #f8fafc);
 }
 .dept-grade-cell:focus-visible {
-  outline: 2px solid #12472d;
+  outline: 2px solid var(--svms-primary, #12472d);
   outline-offset: -2px;
 }
 .dept-grade-cell__name {
   font-size: 12px;
   font-weight: 600;
-  color: #475569;
+  color: var(--svms-text-secondary, #334155);
 }
 .dept-grade-cell__row {
   display: flex;
@@ -511,31 +518,32 @@ const SHARED_DEPT_CSS = `
   gap: 8px;
 }
 .dept-grade-cell__val {
-  font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
-  font-size: 1.4rem;
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  font-size: 1.35rem;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   line-height: 1.15;
-  color: #0f172a;
+  color: var(--svms-text-primary, #0f172a);
 }
 .dept-grade-cell.is-zero .dept-grade-cell__val {
   color: #94a3b8;
 }
 .dept-grade-cell__pct {
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
   font-size: 11.5px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
-  color: #64748b;
+  color: var(--svms-text-muted, #64748b);
 }
 .dept-chart-legend {
   display: flex;
   align-items: center;
   justify-content: center;
   flex-wrap: wrap;
-  gap: 8px 18px;
+  gap: 8px 16px;
   padding-top: 10px;
   margin-top: 8px;
-  border-top: 1px solid #f1f5f9;
+  border-top: 1px solid var(--svms-border, #e2e8f0);
   flex-shrink: 0;
 }
 .dept-chart-legend__item {
@@ -544,23 +552,23 @@ const SHARED_DEPT_CSS = `
   gap: 7px;
   font-size: 12px;
   font-weight: 600;
-  color: #475569;
+  color: var(--svms-text-secondary, #334155);
   background: none;
   border: none;
-  padding: 2px 6px;
-  border-radius: 6px;
+  padding: 4px 8px;
+  border-radius: var(--svms-r-ctrl, 6px);
   font-family: inherit;
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1), color 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .dept-chart-legend__item:hover {
-  background: #f8fafc;
-  color: #0f172a;
+  background: var(--svms-surface-muted, #f8fafc);
+  color: var(--svms-text-primary, #0f172a);
 }
 .dept-chart-legend__dot {
   width: 9px;
   height: 9px;
-  border-radius: 999px;
+  border-radius: var(--svms-r-badge, 4px);
   flex-shrink: 0;
 }
 .dept-legend-inline {
@@ -570,10 +578,10 @@ const SHARED_DEPT_CSS = `
   gap: 12px;
   flex-wrap: wrap;
   padding: 10px 16px;
-  margin-top: 18px;
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
+  margin-top: 16px;
+  background: var(--svms-surface, #ffffff);
+  border: 1px solid var(--svms-border, #e2e8f0);
+  border-radius: var(--svms-r-panel, 8px);
 }
 
 .dept-ledger-scroll {
@@ -613,39 +621,39 @@ const SHARED_DEPT_CSS = `
   position: sticky;
   top: 0;
   z-index: 10;
-  background: #f8fafc;
-  color: #334155;
+  background: var(--svms-surface-muted, #f8fafc);
+  color: var(--svms-text-secondary, #334155);
   font-size: 11px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.05em;
   padding: 12px 16px;
-  border-bottom: 1px solid #cbd5e1;
-  box-shadow: inset 0 -1px 0 #cbd5e1;
+  border-bottom: 1px solid var(--svms-border-active, #cbd5e1);
+  box-shadow: inset 0 -1px 0 var(--svms-border-active, #cbd5e1);
   text-align: left;
   white-space: nowrap;
 }
 
 .dept-ledger-table tbody td {
   padding: 14px 16px;
-  border-bottom: 1px solid #f1f5f9;
-  color: #1e293b;
+  border-bottom: 1px solid var(--svms-border, #e2e8f0);
+  color: var(--svms-text-primary, #0f172a);
   line-height: 1.42;
   vertical-align: middle;
 }
 
 .dept-ledger-table tbody tr {
-  transition: background-color 140ms ease;
+  transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .dept-ledger-table tbody tr:hover {
-  background: #f8fafc;
+  background: var(--svms-surface-muted, #f8fafc);
 }
 
 .dept-ledger-empty {
   padding: 36px 20px;
   text-align: center;
-  color: #64748b;
+  color: var(--svms-text-muted, #64748b);
   font-size: 13px;
 }
 `;
@@ -756,11 +764,15 @@ export default function DepartmentDashboardShell({
     complaints: 0,
     witnesses: 0,
     violations: 0,
+    resolvedViolations: 0,
     investigations: 0,
     violators: 0,
+    enrolledStudents: 0,
   });
   const [departmentLedgerRows, setDepartmentLedgerRows] = useState<DrillDownRecord[]>([]);
-  const [ledgerPage, setLedgerPage] = useState(1);
+  const [ledgerPageState, setLedgerPageState] = useState({ dept: apiDepartment, page: 1 });
+  const ledgerPage = ledgerPageState.dept === apiDepartment ? ledgerPageState.page : 1;
+  const setLedgerPage = (nextPage: number) => setLedgerPageState({ dept: apiDepartment, page: nextPage });
   // Miller's Law (7 ± 2 working memory items): default to 7 rows per page
   const [ledgerPageSize, setLedgerPageSize] = useState(7);
   const ledgerScrollRef = useRef<HTMLDivElement>(null);
@@ -773,8 +785,6 @@ export default function DepartmentDashboardShell({
   const [drillDownRecords, setDrillDownRecords] = useState<DrillDownRecord[]>([]);
   const [drillDownLoading, setDrillDownLoading] = useState(false);
   const [drillDownError, setDrillDownError] = useState<string | null>(null);
-
-  const { data: severityData, error: severityError } = useViolationSeverityCounts(apiDepartment);
 
   useEffect(() => {
     let isMounted = true;
@@ -812,7 +822,7 @@ export default function DepartmentDashboardShell({
             { cache: "no-store" },
           ),
           fetch(
-            `/api/dashboard/drilldown?scope=department&department=${encodeURIComponent(apiDepartment)}`,
+            `/api/dashboard/drilldown?scope=department&department=${encodeURIComponent(apiDepartment)}&include_resolved=true`,
             { cache: "no-store" },
           ),
         ]);
@@ -854,6 +864,7 @@ export default function DepartmentDashboardShell({
     const refreshWhenVisible = createVisibilityRefreshGuard(fetchDepartmentDashboardData, 5_000);
     window.addEventListener("focus", refreshWhenVisible);
     window.addEventListener("svms_incident_updated", fetchDepartmentDashboardData);
+    window.addEventListener("svms:students-imported", fetchDepartmentDashboardData);
     document.addEventListener("visibilitychange", refreshWhenVisible);
 
     return () => {
@@ -861,6 +872,7 @@ export default function DepartmentDashboardShell({
       window.clearInterval(refreshInterval);
       window.removeEventListener("focus", refreshWhenVisible);
       window.removeEventListener("svms_incident_updated", fetchDepartmentDashboardData);
+      window.removeEventListener("svms:students-imported", fetchDepartmentDashboardData);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
     };
   }, [apiDepartment, deptTitle]);
@@ -874,7 +886,7 @@ export default function DepartmentDashboardShell({
     try {
       if (target.scope === "offense_category" || target.scope === "strand") {
         const res = await fetch(
-          `/api/dashboard/drilldown?scope=department&department=${encodeURIComponent(apiDepartment)}`,
+          `/api/dashboard/drilldown?scope=department&department=${encodeURIComponent(apiDepartment)}&include_resolved=true`,
           { cache: "no-store" },
         );
         if (!res.ok) {
@@ -883,9 +895,10 @@ export default function DepartmentDashboardShell({
         const json = await res.json();
         const rows: DrillDownRecord[] = Array.isArray(json.records) ? json.records : [];
         setDepartmentLedgerRows(rows);
+        const activeRows = rows.filter((r) => !isResolvedCaseStatus(r.status));
         const filtered = target.scope === "strand"
-          ? rows.filter((r) => inferStrandFromSection(r.section, r.strand) === target.value)
-          : rows.filter(
+          ? activeRows.filter((r) => inferStrandFromSection(r.section, r.strand) === target.value)
+          : activeRows.filter(
             (r) =>
               (String(r.violation_type || "").trim() || "General Violation") === target.value,
           );
@@ -897,6 +910,7 @@ export default function DepartmentDashboardShell({
       params.set("scope", target.scope);
       if (target.value) params.set("value", target.value);
       params.set("department", target.department || apiDepartment);
+      if (target.includeResolved) params.set("include_resolved", "true");
 
       const response = await fetch(`/api/dashboard/drilldown?${params.toString()}`, {
         cache: "no-store",
@@ -951,7 +965,23 @@ export default function DepartmentDashboardShell({
       .toLowerCase();
     return haystack.includes(q);
   });
-  const resolvedCountTotal = departmentLedgerRows.filter((r) => isResolvedCaseStatus(r.status)).length;
+  const resolvedCountTotal = Math.max(
+    departmentLedgerRows.filter((r) => isResolvedCaseStatus(r.status)).length,
+    Number(departmentCounts.resolvedViolations) || 0,
+  );
+  const periodSeverityData = (() => {
+    const counts = { LO: 0, MO: 0, GO: 0 };
+    periodActiveLedgerRows.forEach((r) => {
+      const code = classifyCaseOffense(r.violation_type || "", r.specific_violation || r.details || "").code;
+      counts[code] += 1;
+    });
+    return [
+      { label: "Minor" as const, tierCode: "LO" as const, display: "Light", count: counts.LO },
+      { label: "Major" as const, tierCode: "MO" as const, display: "Major", count: counts.MO },
+      { label: "Grave" as const, tierCode: "GO" as const, display: "Grave", count: counts.GO },
+    ];
+  })();
+  const resolvedSeverityChartData = periodSeverityData;
 
   // Jakob's Law: Familiar '/' shortcut to focus the ledger search input
   useEffect(() => {
@@ -967,10 +997,6 @@ export default function DepartmentDashboardShell({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
-
-  useEffect(() => {
-    setLedgerPage(1);
-  }, [activePeriod, apiDepartment, ledgerPageSize, ledgerSearch, ledgerTierFilter]);
 
   const handleExportDeptTabular = async (ext: "csv" | "xlsx") => {
     const [{ exportOfficialCsv, exportOfficialExcel }, { getExportActorDisplayName }] = await Promise.all([
@@ -1099,6 +1125,7 @@ export default function DepartmentDashboardShell({
 
       const deptOffenseSummary = analyzeFrequentOffenses(departmentLedgerRows);
       const summaryRows: string[][] = [
+        ["Enrolled Department Students", String(departmentCounts.enrolledStudents ?? 0)],
         ...grades.map((g) => [`${g} Recorded Violations`, String(gradeCounts[g] ?? 0)]),
         ["Total Department Violations", String(departmentCounts.violations)],
         ["Complaints Filed", String(departmentCounts.complaints)],
@@ -1106,7 +1133,7 @@ export default function DepartmentDashboardShell({
         ["Witnesses Recorded", String(departmentCounts.witnesses)],
         ["Investigations Logged", String(departmentCounts.investigations)],
         ["Unique Violating Students", String(departmentCounts.violators)],
-        ...(severityData || []).map((s) => [`Severity Tier: ${s.label}`, String(s.count)]),
+        ...resolvedSeverityChartData.map((s) => [`Severity Tier: ${s.display} (${s.label})`, String(s.count)]),
         ...(deptOffenseSummary.topOffense
           ? [
             [
@@ -1176,30 +1203,42 @@ export default function DepartmentDashboardShell({
                   <span className="dept-shell-subtitle">
                     Academic Year {year || (academicYearError ? "unavailable" : "loading...")}
                   </span>
+                  {typeof departmentCounts.enrolledStudents === "number" && (
+                    <button
+                      type="button"
+                      className="dept-shell-badge"
+                      style={{
+                        background: "#f1f5f9",
+                        color: "#0f172a",
+                        border: "1px solid #cbd5e1",
+                        cursor: "pointer",
+                      }}
+                      title={`Inspect all ${departmentCounts.enrolledStudents} enrolled ${deptTitle} students`}
+                      onClick={() =>
+                        handleOpenDrillDown({
+                          scope: "enrolled",
+                          department: apiDepartment,
+                          title: `${deptTitle} — Enrolled Students`,
+                          subtitle: `Active enrolled students assigned to ${deptTitle}`,
+                        })
+                      }
+                    >
+                      {loading ? "..." : `${departmentCounts.enrolledStudents.toLocaleString()} Enrolled`}
+                    </button>
+                  )}
                 </div>
                 <h2 className="dept-shell-heading">{deptTitle} Dashboard</h2>
               </div>
 
               {/* Law of Common Region: Grouped Official Export Controls */}
               <div className="dept-header-actions svms-common-region svms-common-region--export" role="group" aria-label="Official department report exports">
-                <button
-                  type="button"
-                  className="dept-export-sec-btn"
-                  onClick={() => void handleExportDeptTabular("csv")}
-                  title={`Export ${deptTitle} active violation ledger in official MFMC CSV format`}
-                >
-                  <Download size={14} />
-                  <span>Export CSV</span>
-                </button>
-                <button
-                  type="button"
-                  className="dept-export-sec-btn"
-                  onClick={() => void handleExportDeptTabular("xlsx")}
-                  title={`Export ${deptTitle} active violation ledger in official MFMC Excel (.xlsx) format`}
-                >
-                  <FileSpreadsheet size={14} />
-                  <span>Export Excel</span>
-                </button>
+                <ExportMenuButton
+                  label="Export Data"
+                  buttonClassName="dept-export-sec-btn"
+                  title={`Export ${deptTitle} active violation ledger in official MFMC Excel (.xlsx) or CSV format`}
+                  onExportExcel={() => handleExportDeptTabular("xlsx")}
+                  onExportCsv={() => handleExportDeptTabular("csv")}
+                />
                 <button
                   type="button"
                   className="dept-shell-pdf-btn"
@@ -1231,7 +1270,10 @@ export default function DepartmentDashboardShell({
                   role="tab"
                   aria-selected={activePeriod === "All"}
                   className={`dept-shell-tab ${activePeriod === "All" ? "active" : ""}`}
-                  onClick={() => setActivePeriod("All")}
+                  onClick={() => {
+                    setActivePeriod("All");
+                    setLedgerPage(1);
+                  }}
                 >
                   <span>All</span>
                   <span className="dept-tab-count">{allUnresolvedLedgerRows.length}</span>
@@ -1247,7 +1289,10 @@ export default function DepartmentDashboardShell({
                       role="tab"
                       aria-selected={activePeriod === period}
                       className={`dept-shell-tab ${activePeriod === period ? "active" : ""}`}
-                      onClick={() => setActivePeriod(period)}
+                      onClick={() => {
+                        setActivePeriod(period);
+                        setLedgerPage(1);
+                      }}
                     >
                       <span>{period}</span>
                       <span className="dept-tab-count">{pCount}</span>
@@ -1272,7 +1317,7 @@ export default function DepartmentDashboardShell({
             </div>
 
             {/* Tier 1: Balanced 4-Card Executive Summary Grid */}
-            <div key={activePeriod} className="dept-shell-kpi-grid" data-count="4">
+            <div className="dept-shell-kpi-grid" data-count="4">
               <button
                 type="button"
                 className="dept-kpi-card highlighted"
@@ -1282,6 +1327,7 @@ export default function DepartmentDashboardShell({
                     department: apiDepartment,
                     title: `${deptTitle} — All Violations`,
                     subtitle: `Complete violation roster for ${deptTitle} (${activeLedgerRows.length} active, ${resolvedCountTotal} resolved)`,
+                    includeResolved: true,
                   })
                 }
               >
@@ -1400,42 +1446,84 @@ export default function DepartmentDashboardShell({
             <div className="dept-grade-panel">
               <div className="dept-grade-panel-head">
                 <h3 className="dept-grade-panel-title">Cases by Grade / Year Level</h3>
-                <span className="dept-grade-panel-sub">Select any level to inspect records</span>
+                <span className="dept-grade-panel-sub">
+                  Select any level to inspect records
+                  {(gradeCounts.Unassigned ?? 0) > 0
+                    ? ` · ${gradeCounts.Unassigned} record(s) with unassigned grade/year`
+                    : ""}
+                </span>
               </div>
-              <div className="dept-grade-strip" style={{ gridTemplateColumns: `repeat(${Math.min(grades.length, 6)}, minmax(110px, 1fr))` }}>
+              <div
+                className="dept-grade-strip"
+                style={{
+                  gridTemplateColumns: `repeat(${Math.min(grades.length + ((gradeCounts.Unassigned ?? 0) > 0 ? 1 : 0), 6)}, minmax(110px, 1fr))`,
+                }}
+              >
                 {(() => {
-                  const gradeSum = grades.reduce((s, g) => s + (gradeCounts[g] ?? 0), 0);
+                  const unassignedVal = gradeCounts.Unassigned ?? 0;
+                  const gradeSum = grades.reduce((s, g) => s + (gradeCounts[g] ?? 0), 0) + unassignedVal;
                   const denom = Math.max(departmentCounts.violations, gradeSum, 1);
-                  return grades.map((grade) => {
-                    const val = gradeCounts[grade] ?? 0;
-                    const sharePct = loading ? 0 : Math.round((val / denom) * 100);
-                    return (
-                      <button
-                        key={grade}
-                        type="button"
-                        className={`dept-grade-cell ${val === 0 ? "is-zero" : ""}`}
-                        onClick={() =>
-                          handleOpenDrillDown({
-                            scope: "grade",
-                            department: apiDepartment,
-                            value: grade,
-                            title: `${deptTitle} — ${grade}`,
-                            subtitle: `Student violation records registered under ${grade}`,
-                          })
-                        }
-                      >
-                        <span className="dept-grade-cell__name">{grade}</span>
-                        <div className="dept-grade-cell__row">
-                          <span className="dept-grade-cell__val">
-                            {loading ? "..." : val.toLocaleString()}
-                          </span>
-                          <span className="dept-grade-cell__pct">
-                            {loading ? "" : `${sharePct}%`}
-                          </span>
-                        </div>
-                      </button>
-                    );
-                  });
+                  return (
+                    <>
+                      {grades.map((grade) => {
+                        const val = gradeCounts[grade] ?? 0;
+                        const sharePct = loading ? 0 : Math.round((val / denom) * 100);
+                        return (
+                          <button
+                            key={grade}
+                            type="button"
+                            className={`dept-grade-cell ${val === 0 ? "is-zero" : ""}`}
+                            onClick={() =>
+                              handleOpenDrillDown({
+                                scope: "grade",
+                                department: apiDepartment,
+                                value: grade,
+                                title: `${deptTitle} — ${grade}`,
+                                subtitle: `Student violation records registered under ${grade}`,
+                              })
+                            }
+                          >
+                            <span className="dept-grade-cell__name">{grade}</span>
+                            <div className="dept-grade-cell__row">
+                              <span className="dept-grade-cell__val">
+                                {loading ? "..." : val.toLocaleString()}
+                              </span>
+                              <span className="dept-grade-cell__pct">
+                                {loading ? "" : `${sharePct}%`}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                      {unassignedVal > 0 && (
+                        <button
+                          key="Unassigned"
+                          type="button"
+                          className="dept-grade-cell"
+                          title="Inspect violations without a recorded grade/year level"
+                          onClick={() =>
+                            handleOpenDrillDown({
+                              scope: "grade",
+                              department: apiDepartment,
+                              value: "Unassigned",
+                              title: `${deptTitle} — Unspecified Grade/Year Violations`,
+                              subtitle: `Active student offenses in ${deptTitle} without a recorded grade or year level`,
+                            })
+                          }
+                        >
+                          <span className="dept-grade-cell__name">Unspecified Level</span>
+                          <div className="dept-grade-cell__row">
+                            <span className="dept-grade-cell__val">
+                              {loading ? "..." : unassignedVal.toLocaleString()}
+                            </span>
+                            <span className="dept-grade-cell__pct">
+                              {loading ? "" : `${Math.round((unassignedVal / denom) * 100)}%`}
+                            </span>
+                          </div>
+                        </button>
+                      )}
+                    </>
+                  );
                 })()}
               </div>
             </div>
@@ -1535,14 +1623,20 @@ export default function DepartmentDashboardShell({
                           animationDuration={500}
                           animationEasing="ease-out"
                           animationBegin={60}
-                          onClick={(entry: any) => {
-                            if (entry?.key) {
+                          onClick={(entry) => {
+                            const raw = entry as unknown as {
+                              key?: string;
+                              label?: string;
+                              payload?: { key?: string; label?: string };
+                            };
+                            const item = raw?.key && raw?.label ? raw : raw?.payload;
+                            if (item?.key && item?.label) {
                               handleOpenDrillDown({
                                 scope: "category",
-                                value: entry.key,
+                                value: item.key,
                                 department: apiDepartment,
-                                title: `${deptTitle} — ${entry.label}`,
-                                subtitle: `Department records for ${entry.label.toLowerCase()}`,
+                                title: `${deptTitle} — ${item.label}`,
+                                subtitle: `Department records for ${item.label.toLowerCase()}`,
                               });
                             }
                           }}
@@ -1570,14 +1664,12 @@ export default function DepartmentDashboardShell({
                   </div>
                 </div>
                 <div className="dept-chart-inner">
-                  {severityError && <p role="alert" style={{ color: "#b91c1c", fontSize: 12 }}>{severityError}</p>}
-                  {!severityData && !severityError && (
+                  {loading ? (
                     <div className="svms-chart-empty" role="status">
                       <span className="svms-skeleton" style={{ width: "65%", height: 14 }} />
                       <span className="svms-skeleton" style={{ width: "45%", height: 12 }} />
                     </div>
-                  )}
-                  {severityData && severityData.every((d) => !d.count) ? (
+                  ) : resolvedSeverityChartData.every((d) => !d.count) ? (
                     <div className="svms-chart-empty">
                       <strong>All clear in {deptTitle}</strong>
                       <span>No Minor, Major, or Grave violation trends recorded.</span>
@@ -1586,11 +1678,11 @@ export default function DepartmentDashboardShell({
                     <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={185}>
                       <BarChart
                         accessibilityLayer={false}
-                        data={severityData || []}
+                        data={resolvedSeverityChartData}
                         margin={{ top: 22, right: 12, left: -24, bottom: 0 }}
                       >
                         <CartesianGrid stroke="#edf2f7" vertical={false} />
-                        <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#475569", fontWeight: 600 }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
+                        <XAxis dataKey="display" tick={{ fontSize: 11, fill: "#475569", fontWeight: 600 }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
                         <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
                         <Tooltip cursor={{ fill: "rgba(18, 71, 45, 0.05)" }} contentStyle={CHART_TOOLTIP_STYLE} />
                         <Bar
@@ -1601,20 +1693,26 @@ export default function DepartmentDashboardShell({
                           animationDuration={540}
                           animationEasing="ease-out"
                           animationBegin={100}
-                          onClick={(entry: any) => {
-                            if (entry?.label) {
+                          onClick={(entry) => {
+                            const raw = entry as unknown as {
+                              label?: string;
+                              display?: string;
+                              payload?: { label?: string; display?: string };
+                            };
+                            const item = raw?.label ? raw : raw?.payload;
+                            if (item?.label) {
                               handleOpenDrillDown({
                                 scope: "severity",
-                                value: entry.label,
+                                value: item.label,
                                 department: apiDepartment,
-                                title: `${deptTitle} — ${entry.label} Violations`,
-                                subtitle: `Students categorized under ${entry.label} offense frequency`,
+                                title: `${deptTitle} — ${item.display || item.label} Offenses`,
+                                subtitle: `Active violations categorized as ${item.display || item.label}`,
                               });
                             }
                           }}
                         >
                           <LabelList dataKey="count" position="top" offset={6} style={{ fontSize: 11, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }} />
-                          {(severityData || []).map((entry, idx) => (
+                          {resolvedSeverityChartData.map((entry, idx) => (
                             <Cell
                               key={entry.label || idx}
                               fill={SEVERITY_COLOR_MAP[entry.label] || CASE_OFFENSE_THEMES.LO.ui.dot}
@@ -1628,7 +1726,7 @@ export default function DepartmentDashboardShell({
                 </div>
                 <div className="dept-chart-legend" role="list" aria-label="Severity distribution legend">
                   {(["Minor", "Major", "Grave"] as const).map((tierLabel) => {
-                    const count = severityData?.find((d) => d.label === tierLabel)?.count ?? 0;
+                    const count = resolvedSeverityChartData.find((d) => d.label === tierLabel)?.count ?? 0;
                     const display = tierLabel === "Minor" ? "Light" : tierLabel;
                     return (
                       <button
@@ -1641,8 +1739,8 @@ export default function DepartmentDashboardShell({
                             scope: "severity",
                             value: tierLabel,
                             department: apiDepartment,
-                            title: `${deptTitle} — ${tierLabel} Violations`,
-                            subtitle: `Students categorized under ${tierLabel} offense frequency`,
+                            title: `${deptTitle} — ${display} Offenses`,
+                            subtitle: `Active violations categorized as ${display}`,
                           })
                         }
                       >
@@ -1703,7 +1801,10 @@ export default function DepartmentDashboardShell({
                         key={tierKey}
                         type="button"
                         className={`svms-tier-pill-btn ${ledgerTierFilter === tierKey ? "is-active" : ""}`}
-                        onClick={() => setLedgerTierFilter(tierKey)}
+                        onClick={() => {
+                          setLedgerTierFilter(tierKey);
+                          setLedgerPage(1);
+                        }}
                       >
                         {tierKey === "ALL" ? "All Tiers" : `CASE-${tierKey}`}
                       </button>
@@ -1720,7 +1821,10 @@ export default function DepartmentDashboardShell({
                         : "Quick filter student, ID No., offense..."}
                       aria-label={`Filter ${deptTitle} active violation ledger`}
                       value={ledgerSearch}
-                      onChange={(e) => setLedgerSearch(e.target.value)}
+                      onChange={(e) => {
+                        setLedgerSearch(e.target.value);
+                        setLedgerPage(1);
+                      }}
                     />
                     {!ledgerSearch ? (
                       <span className="svms-kbd-hint" aria-hidden="true">/</span>
@@ -1729,7 +1833,10 @@ export default function DepartmentDashboardShell({
                         type="button"
                         className="dept-ledger-search-clear"
                         aria-label="Clear ledger search"
-                        onClick={() => setLedgerSearch("")}
+                        onClick={() => {
+                          setLedgerSearch("");
+                          setLedgerPage(1);
+                        }}
                       >
                         <X size={12} />
                       </button>
@@ -1744,6 +1851,7 @@ export default function DepartmentDashboardShell({
                         department: apiDepartment,
                         title: `${deptTitle} — Full Violation Explorer`,
                         subtitle: `Inspect active & resolved cases for ${deptTitle}`,
+                        includeResolved: true,
                       })
                     }
                   >
@@ -1788,21 +1896,46 @@ export default function DepartmentDashboardShell({
                           }}
                         >
                           <td>{renderRowCasePill(r)}</td>
-                          <td style={{ fontWeight: 600, color: "#0f172a" }}>
-                            {r.full_name || "Unknown Student"}
-                            <span style={{ display: "block", fontSize: 11, fontWeight: 500, color: "#64748b" }}>
+                          <td style={{ fontWeight: 600, color: "var(--svms-text-primary, #0f172a)" }}>
+                            <span style={{ textTransform: "capitalize" }}>
+                              {r.full_name || "Unknown Student"}
+                            </span>
+                            <span
+                              style={{
+                                display: "block",
+                                fontSize: 11,
+                                fontWeight: 500,
+                                color: "var(--svms-text-muted, #64748b)",
+                                fontFamily: "var(--font-mono, 'JetBrains Mono', monospace)",
+                                fontVariantNumeric: "tabular-nums",
+                              }}
+                            >
                               {r.student_number || "N/A"}
                             </span>
                             <div className="svms-mobile-meta">
                               <span>{formatYearSectionWithStrand(r.year_level, r.strand, r.section, apiDepartment)}</span>
-                              <span>{r.date_of_incident || "N/A"}</span>
+                              <span
+                                style={{
+                                  fontFamily: "var(--font-mono, 'JetBrains Mono', monospace)",
+                                  fontVariantNumeric: "tabular-nums",
+                                }}
+                              >
+                                {r.date_of_incident || "N/A"}
+                              </span>
                             </div>
                           </td>
                           <td>
                             {formatYearSectionWithStrand(r.year_level, r.strand, r.section, apiDepartment)}
                           </td>
                           <td>{renderOffenseBadge(r.violation_type)}</td>
-                          <td>{r.date_of_incident || "N/A"}</td>
+                          <td
+                            style={{
+                              fontFamily: "var(--font-mono, 'JetBrains Mono', monospace)",
+                              fontVariantNumeric: "tabular-nums",
+                            }}
+                          >
+                            {r.date_of_incident || "N/A"}
+                          </td>
                           <td>
                             <span className="rpt-badge rpt-badge--pending">{r.status || "Pending"}</span>
                           </td>

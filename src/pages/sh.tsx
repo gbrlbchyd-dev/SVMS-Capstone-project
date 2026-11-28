@@ -7,7 +7,7 @@ export default function SH() {
       title="Senior High School Department"
       moduleName="Super Admin - Senior High School Department"
       returnTo="/sh"
-      accent="#bef264"
+      accent="#12472d"
     />
   );
 }

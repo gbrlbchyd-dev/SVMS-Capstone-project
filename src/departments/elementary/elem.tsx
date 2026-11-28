@@ -7,7 +7,7 @@ export default function ElementaryDepartment() {
       title="Elementary Department"
       moduleName="Elementary Department"
       returnTo="/elem"
-      accent="#86efac"
+      accent="#12472d"
       sidebarVariant="elementary"
       roleScope="sub-admin"
       scopeLabel="Elementary · Department Oversight"
