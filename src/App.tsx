@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import type { ChangeEvent, DragEvent, FormEvent } from "react";
 import logo from "./assets/marcellino.png";
+import SvmsBootSplashPanel from "./components/SvmsBootSplashPanel";
+import { isRouteWarmed, preloadRouteModule } from "./lib/routePreload";
 import { CONTACT_NUMBER_MAX_DIGITS, sanitizeContactNumber } from "./lib/contactNumber";
 import { handleFormalNameInput } from "./lib/nameFormat";
 import {
@@ -189,48 +191,7 @@ const downloadReplacementKey = (key: string, username: string) => {
   URL.revokeObjectURL(url);
 };
 
-const warmedDashboardRoutes = new Set<string>();
-const pendingDashboardPreloads = new Map<string, Promise<void>>();
-
-const preloadDashboardRoute = (route: string): Promise<void> => {
-  if (warmedDashboardRoutes.has(route)) return Promise.resolve();
-  const existing = pendingDashboardPreloads.get(route);
-  if (existing) return existing;
-
-  let loader: Promise<unknown>;
-  switch (route) {
-    case "/elemdash":
-      loader = import("./departments/elementary/elemdash");
-      break;
-    case "/jhdash":
-      loader = import("./departments/junior-high/jhdash");
-      break;
-    case "/shdash":
-      loader = import("./departments/senior-high/shdash");
-      break;
-    case "/collegedash":
-      loader = import("./departments/college/collegedash");
-      break;
-    case "/dash":
-    default:
-      loader = import("./pages/dash");
-      break;
-  }
-
-  const promise = loader
-    .then(() => {
-      warmedDashboardRoutes.add(route);
-    })
-    .catch(() => {
-      // Allow React.lazy to retry during route render if preload fails
-    })
-    .finally(() => {
-      pendingDashboardPreloads.delete(route);
-    });
-
-  pendingDashboardPreloads.set(route, promise);
-  return promise;
-};
+const preloadDashboardRoute = (route: string): Promise<void> => preloadRouteModule(route);
 
 const App: React.FC = () => {
   const navigate = useNavigate();
@@ -725,16 +686,19 @@ const App: React.FC = () => {
     return "/dash";
   };
 
-  const navigateWithTransition = (path: string) => {
+  const navigateWithTransition = async (path: string) => {
     const documentWithViewTransition = document as Document & {
       startViewTransition?: (update: () => void) => void;
     };
 
-    if (warmedDashboardRoutes.has(path) && documentWithViewTransition.startViewTransition) {
+    if (!isRouteWarmed(path)) {
+      await preloadDashboardRoute(path);
+    }
+
+    if (documentWithViewTransition.startViewTransition) {
       documentWithViewTransition.startViewTransition(() => navigate(path));
       return;
     }
-    void preloadDashboardRoute(path);
     navigate(path);
   };
 
@@ -993,7 +957,7 @@ const App: React.FC = () => {
       const dept = (data.department || "").toString();
       const role = (data.role || "").toString().trim().toLowerCase();
       setIsLoggingIn(true);
-      navigateWithTransition(getDashboardRoute(dept, role));
+      await navigateWithTransition(getDashboardRoute(dept, role));
     } catch (error) {
       console.error("Error during login:", error);
       setErrorMessage("Something went wrong. Please check your connection and try again.");
@@ -1005,11 +969,7 @@ const App: React.FC = () => {
   /* TOTP countdown is synchronized cleanly by useTotpCountdown */
 
   if (bootstrapRequired === null) {
-    return (
-      <div className="login-shell" style={{ color: "hsl(158, 64%, 20%)", fontWeight: 600 }}>
-        Checking secure system setup...
-      </div>
-    );
+    return <SvmsBootSplashPanel statusLabel="Verifying vault" progressPercent={96} />;
   }
   if (bootstrapRequired) {
     return <InitialSuperAdminSetup onComplete={() => setBootstrapRequired(false)} />;
@@ -2340,6 +2300,7 @@ const App: React.FC = () => {
                                               <button
                                                 type="button"
                                                 className="auth-password-toggle"
+                                                onMouseDown={(event) => event.preventDefault()}
                                                 onClick={() => setShowPassword(!showPassword)}
                                                 aria-label={showPassword ? "Hide password" : "Show password"}
                                                 aria-pressed={showPassword}
@@ -2547,8 +2508,10 @@ const App: React.FC = () => {
                                         <button
                                           type="button"
                                           className="auth-password-toggle"
+                                          onMouseDown={(event) => event.preventDefault()}
                                           onClick={() => setShowNewPassword((prev) => !prev)}
                                           aria-label={showNewPassword ? "Hide new password" : "Show new password"}
+                                          aria-pressed={showNewPassword}
                                           tabIndex={-1}
                                         >
                                           {showNewPassword ? <EyeOff size={17} /> : <Eye size={17} />}
@@ -2576,8 +2539,10 @@ const App: React.FC = () => {
                                         <button
                                           type="button"
                                           className="auth-password-toggle"
+                                          onMouseDown={(event) => event.preventDefault()}
                                           onClick={() => setShowConfirmPassword((prev) => !prev)}
                                           aria-label={showConfirmPassword ? "Hide confirm password" : "Show confirm password"}
+                                          aria-pressed={showConfirmPassword}
                                           tabIndex={-1}
                                         >
                                           {showConfirmPassword ? <EyeOff size={17} /> : <Eye size={17} />}

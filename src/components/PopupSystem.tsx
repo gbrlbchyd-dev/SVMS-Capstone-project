@@ -1,6 +1,7 @@
 import { useEffect, useId, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
+import { useModalClosing } from "../lib/useModalClosing";
 
 export type PopupKind = "success" | "error" | "warning" | "info" | "danger";
 export type UnifiedModalSize = "sm" | "md" | "lg" | "xl" | "full";
@@ -9,6 +10,27 @@ export type UnifiedModalHeaderVariant = "subtle" | "emerald-command";
 
 /* Track open modal stack so Escape always dismisses only the topmost dialog. */
 const activeModalStack: string[] = [];
+let bodyScrollLockCount = 0;
+let savedBodyOverflow = "";
+
+function acquireBodyScrollLock(): () => void {
+  if (typeof document === "undefined") return () => {};
+  if (bodyScrollLockCount === 0) {
+    savedBodyOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+  }
+  bodyScrollLockCount += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    bodyScrollLockCount = Math.max(0, bodyScrollLockCount - 1);
+    if (bodyScrollLockCount === 0) {
+      document.body.style.overflow = savedBodyOverflow;
+      savedBodyOverflow = "";
+    }
+  };
+}
 
 function registerModalInStack(id: string): () => void {
   if (!activeModalStack.includes(id)) {
@@ -178,14 +200,15 @@ export function ConfirmPopupModal({
   const modalId = useId();
   const titleId = `${modalId}-title`;
   const descId = `${modalId}-desc`;
+  const { isClosing, requestClose } = useModalClosing(open, onCancel, !busy, 160, false);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open && !isClosing) return;
     const unregister = registerModalInStack(modalId);
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !busy && isTopmostModal(modalId)) {
+      if (event.key === "Escape" && !busy && !isClosing && isTopmostModal(modalId)) {
         event.preventDefault();
-        onCancel();
+        requestClose();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
@@ -193,22 +216,22 @@ export function ConfirmPopupModal({
       unregister();
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [busy, modalId, onCancel, open]);
+  }, [busy, isClosing, modalId, open, requestClose]);
 
-  if (!open) return null;
+  if (!open && !isClosing) return null;
 
   const modal = (
     <div
-      className="svms-confirm-backdrop"
+      className={`svms-confirm-backdrop${isClosing ? " is-closing" : ""}`}
       role="presentation"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) {
-          onCancel();
+        if (event.target === event.currentTarget && !busy && !isClosing) {
+          requestClose();
         }
       }}
     >
       <section
-        className={`svms-confirm-dialog svms-confirm-dialog--${kind}`}
+        className={`svms-confirm-dialog svms-confirm-dialog--${kind}${isClosing ? " is-closing" : ""}`}
         role="alertdialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -229,8 +252,8 @@ export function ConfirmPopupModal({
           <button
             type="button"
             className="svms-confirm-btn is-cancel"
-            onClick={onCancel}
-            disabled={busy}
+            onClick={requestClose}
+            disabled={busy || isClosing}
           >
             {cancelLabel}
           </button>
@@ -238,7 +261,7 @@ export function ConfirmPopupModal({
             type="button"
             className={`svms-confirm-btn is-confirm is-${kind}`}
             onClick={onConfirm}
-            disabled={busy}
+            disabled={busy || isClosing}
           >
             {busy ? "Processing..." : confirmLabel}
           </button>
@@ -323,11 +346,7 @@ export function UnifiedModal({
   useEffect(() => {
     if (!open && !isClosing) return;
     const unregister = registerModalInStack(modalId);
-
-    const prevOverflow = lockScroll && typeof document !== "undefined" ? document.body.style.overflow : "";
-    if (lockScroll && typeof document !== "undefined") {
-      document.body.style.overflow = "hidden";
-    }
+    const releaseScrollLock = lockScroll ? acquireBodyScrollLock() : undefined;
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && canDismiss && closeOnEscape && isTopmostModal(modalId)) {
@@ -340,9 +359,7 @@ export function UnifiedModal({
     return () => {
       unregister();
       window.removeEventListener("keydown", handleKeyDown);
-      if (lockScroll && typeof document !== "undefined") {
-        document.body.style.overflow = prevOverflow;
-      }
+      releaseScrollLock?.();
     };
   }, [canDismiss, closeOnEscape, isClosing, lockScroll, modalId, onClose, open]);
 

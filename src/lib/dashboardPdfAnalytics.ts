@@ -9,7 +9,9 @@ import {
 import { analyzeFrequentOffenses } from "../components/FrequentOffensesPanel";
 import {
   drawOffenseColorLegendBar,
+  getOfficialIndexColumnStyle,
   OFFICIAL_PDF_COLORS,
+  PDF_FONT_FAMILY,
   type OfficialPdfContext,
 } from "./pdfBranding";
 
@@ -101,13 +103,13 @@ function drawChartCardFrame(
   pdf.rect(x, y, w, headerH, "F");
   pdf.line(x, y + headerH, x + w, y + headerH);
 
-  pdf.setFont("helvetica", "bold");
+  pdf.setFont(PDF_FONT_FAMILY, "bold");
   pdf.setFontSize(7.8);
   pdf.setTextColor(...OFFICIAL_PDF_COLORS.ink);
   pdf.text(title.toUpperCase(), x + 3.0, y + 4.8, { maxWidth: w - 6.0 });
 
   if (subtitle) {
-    pdf.setFont("helvetica", "normal");
+    pdf.setFont(PDF_FONT_FAMILY, "normal");
     pdf.setFontSize(6.6);
     pdf.setTextColor(...OFFICIAL_PDF_COLORS.muted);
     pdf.text(subtitle, x + 3.0, y + 8.8, { maxWidth: w - 6.0 });
@@ -905,8 +907,10 @@ export function renderDashboardAnalyticsIntoPdf(
           `${item.percentage}%`,
         ]),
         columnStyles: {
-          0: { cellWidth: 13, halign: "center", fontStyle: "bold" },
-          1: { cellWidth: 70, fontStyle: "bold" },
+          0: getOfficialIndexColumnStyle(14, {
+            cellPadding: { top: 2.5, right: 1.4, bottom: 2.5, left: 1.4 },
+          }),
+          1: { cellWidth: 69.9, fontStyle: "bold" },
           2: { cellWidth: 34, halign: "center", fontStyle: "bold" },
           3: { cellWidth: 16, halign: "center", fontStyle: "bold" },
           4: { cellWidth: 30, halign: "center" },
@@ -932,7 +936,7 @@ export function renderDashboardAnalyticsIntoPdf(
 
     y = doc.getLastTableY(y) + 6;
   } else {
-    doc.pdf.setFont("helvetica", "italic");
+    doc.pdf.setFont(PDF_FONT_FAMILY, "italic");
     doc.pdf.setFontSize(8.5);
     doc.pdf.setTextColor(...OFFICIAL_PDF_COLORS.muted);
     doc.pdf.text("No offense frequency records available for this scope.", doc.margin + 2, y + 4);

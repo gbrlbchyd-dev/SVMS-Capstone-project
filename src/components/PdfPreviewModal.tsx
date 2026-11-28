@@ -3,6 +3,7 @@ import { Download, Eye, Printer } from "lucide-react";
 import type { jsPDF } from "jspdf";
 import { UnifiedModal } from "./PopupSystem";
 import { downloadPdf } from "../lib/pdfBranding";
+import { useModalClosing } from "../lib/useModalClosing";
 
 interface PdfPreviewModalProps {
   open: boolean;
@@ -56,10 +57,14 @@ export default function PdfPreviewModal({
     }
   };
 
+  const modalOpen = open && Boolean(pdfDoc);
+  const { isClosing, requestClose } = useModalClosing(modalOpen, onClose, true, 160, false);
+
   return (
     <UnifiedModal
-      open={open && Boolean(pdfDoc)}
-      onClose={onClose}
+      open={modalOpen}
+      isClosing={isClosing}
+      onClose={requestClose}
       size="lg"
       eyebrow="Print Preview"
       title={title}
@@ -75,7 +80,7 @@ export default function PdfPreviewModal({
             <button
               type="button"
               className="svms-popup-btn svms-popup-btn--secondary"
-              onClick={onClose}
+              onClick={requestClose}
             >
               Close
             </button>

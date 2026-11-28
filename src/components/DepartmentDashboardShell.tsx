@@ -135,12 +135,18 @@ const SHARED_DEPT_CSS = `
   min-width: 0;
   min-height: 0;
   height: 100%;
+  margin-left: var(--svms-sidebar-collapsed, 72px);
   padding: 24px clamp(20px, 2.4vw, 32px) 40px;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
-  transition: margin-left 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@media (max-width: 760px) {
+  .dept-shell-main {
+    margin-left: 0;
+    padding: 16px 16px 28px;
+  }
 }
 @media (min-width: 1780px) {
   .dept-shell-main {
@@ -594,26 +600,37 @@ const SHARED_DEPT_CSS = `
 
 .dept-ledger-table {
   width: 100%;
-  min-width: 780px;
+  min-width: 0;
+  table-layout: fixed;
   border-collapse: separate;
   border-spacing: 0;
   font-size: 13px;
 }
 
+@media (max-width: 1180px) {
+  .dept-ledger-table thead th,
+  .dept-ledger-table tbody td {
+    padding: 10px 8px;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  .dept-ledger-table thead th {
+    white-space: normal;
+    line-height: 1.25;
+  }
+}
+
 @media (max-width: 900px) {
   .dept-ledger-table {
-    min-width: 0;
+    table-layout: auto;
     font-size: 12px;
+  }
+  .dept-ledger-table col {
+    width: auto !important;
   }
   .dept-ledger-table thead th,
   .dept-ledger-table tbody td {
     padding: 9px 8px;
-  }
-  .dept-ledger-table th:nth-child(3),
-  .dept-ledger-table td:nth-child(3),
-  .dept-ledger-table th:nth-child(5),
-  .dept-ledger-table td:nth-child(5) {
-    display: none;
   }
 }
 
@@ -1190,7 +1207,10 @@ export default function DepartmentDashboardShell({
         <div className="dept-shell-lower">
           {renderSidebar ? renderSidebar(sidebarHovered, setSidebarHovered) : null}
 
-          <main className="dept-shell-main" style={{ marginLeft: sidebarWidth }}>
+          <main
+            className="dept-shell-main"
+            style={sidebarWidth !== 72 ? { marginLeft: sidebarWidth } : undefined}
+          >
             <div className="dept-shell-header-row">
               <div className="dept-shell-title-wrap">
                 <div className="dept-shell-badge-row">
@@ -1868,6 +1888,16 @@ export default function DepartmentDashboardShell({
                   </div>
                 ) : (
                   <table className="dept-ledger-table">
+                    <colgroup>
+                      <col style={{ width: "13%" }} />
+                      <col style={{ width: "19%" }} />
+                      <col style={{ width: "11%" }} />
+                      <col style={{ width: "17%" }} />
+                      <col style={{ width: "10%" }} />
+                      <col style={{ width: "10%" }} />
+                      <col style={{ width: "11%" }} />
+                      <col style={{ width: "9%" }} />
+                    </colgroup>
                     <thead>
                       <tr>
                         <th>Case Reference</th>

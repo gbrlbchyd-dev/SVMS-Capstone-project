@@ -1,11 +1,32 @@
 import { jsPDF } from "jspdf";
-import type { UserOptions } from "jspdf-autotable";
+import type { Styles, UserOptions } from "jspdf-autotable";
 import mfmcLogoData from "../assets/marcellino.png?inline";
 import alaminosLogoData from "../assets/alaminos.png?inline";
 import { CASE_OFFENSE_ORDER, type CaseOffenseTheme } from "./caseSeverity";
 
+export const PDF_FONT_FAMILY = "Arial";
 export const OFFICIAL_PDF_FORMAT: [number, number] = [215.9, 330.2];
 export const OFFICIAL_PDF_MARGIN = 16;
+
+/**
+ * Shared AutoTable column style for sequential index / rank columns ("#", "Rank")
+ * so 2-digit ("10") and 3-digit ("100+") values remain centered on a single line
+ * without wrapping or shifting sibling columns.
+ */
+export function getOfficialIndexColumnStyle(
+  cellWidth = 12,
+  extra?: Partial<Styles>,
+): Partial<Styles> {
+  return {
+    cellWidth,
+    minCellWidth: cellWidth,
+    halign: "center",
+    fontStyle: "bold",
+    overflow: "ellipsize",
+    cellPadding: { top: 2.2, right: 1.4, bottom: 2.2, left: 1.4 },
+    ...extra,
+  };
+}
 
 export const OFFICIAL_PDF_COLORS = {
   forest: [15, 61, 43] as [number, number, number],
@@ -259,7 +280,7 @@ export function addSignatoryBlock(
   const roleCaption =
     details.roleCaption ||
     (details.accountType === "sub_admin" ? "Prepared / Attested by:" : "Noted & Approved by:");
-  pdf.setFont("helvetica", "normal");
+  pdf.setFont(PDF_FONT_FAMILY, "normal");
   pdf.setFontSize(6.8);
   pdf.setTextColor(...OFFICIAL_PDF_COLORS.muted);
   pdf.text(roleCaption, x, y - 13.5);
@@ -268,7 +289,7 @@ export function addSignatoryBlock(
   pdf.setLineWidth(0.35);
   pdf.line(x, y + 2, x + blockWidth, y + 2);
 
-  pdf.setFont("times", "bold");
+  pdf.setFont(PDF_FONT_FAMILY, "bold");
   pdf.setFontSize(9.4);
   pdf.setTextColor(...OFFICIAL_PDF_COLORS.ink);
   pdf.text(details.signatoryName.toUpperCase(), x + blockWidth / 2, y + 6.2, {
@@ -276,7 +297,7 @@ export function addSignatoryBlock(
     maxWidth: blockWidth,
   });
 
-  pdf.setFont("helvetica", "normal");
+  pdf.setFont(PDF_FONT_FAMILY, "normal");
   pdf.setFontSize(7.8);
   pdf.setTextColor(...OFFICIAL_PDF_COLORS.slate);
   const designationText = details.designation || "Super Administrator";
@@ -290,7 +311,7 @@ export function addSignatoryBlock(
 
   if (details.prcLicenseNo) {
     curY += 3.4;
-    pdf.setFont("helvetica", "normal");
+    pdf.setFont(PDF_FONT_FAMILY, "normal");
     pdf.setFontSize(7.2);
     pdf.setTextColor(...OFFICIAL_PDF_COLORS.muted);
     pdf.text(`PRC License No. ${details.prcLicenseNo}`, x + blockWidth / 2, curY, { align: "center" });
@@ -307,7 +328,7 @@ export function addSignatoryBlock(
 
   if (venueLabel || details.date) {
     curY += 3.3;
-    pdf.setFont("helvetica", "italic");
+    pdf.setFont(PDF_FONT_FAMILY, "italic");
     pdf.setFontSize(7.2);
     pdf.setTextColor(...OFFICIAL_PDF_COLORS.muted);
     const metaLine = [details.date, venueLabel].filter(Boolean).join(" • ");
@@ -390,10 +411,12 @@ export async function createOfficialPdfDocument(
   const contentWidth = pageWidth - margin * 2;
   const watermarkOpacity = options.watermarkOpacity ?? 0.16;
 
-  const [watermarkData, signatoryContext] = await Promise.all([
+  const [{ registerArialFontOnPdf }, watermarkData, signatoryContext] = await Promise.all([
+    import("./arialPdfFont"),
     createFadedLogoDataUrl(mfmcLogoData, 0.22),
     fetchSignatoryContext(options.department),
   ]);
+  registerArialFontOnPdf(pdf);
   const { superAdminSignatory, secondarySignatory: defaultSecondarySignatory } = signatoryContext;
 
   const generatedStamp = new Date().toLocaleString("en-US", {
@@ -424,12 +447,12 @@ export async function createOfficialPdfDocument(
       pdf.addImage(mfmcLogoData, "PNG", margin, 4.5, 11, 11, "svms-mfmc-logo");
       pdf.addImage(alaminosLogoData, "PNG", pageWidth - margin - 11, 4.5, 11, 11, "svms-alaminos-logo");
 
-      pdf.setFont("times", "bold");
+      pdf.setFont(PDF_FONT_FAMILY, "bold");
       pdf.setFontSize(8.8);
       pdf.setTextColor(...OFFICIAL_PDF_COLORS.forest);
       pdf.text("MARCELINO FULE MEMORIAL COLLEGE", margin + 13.5, 8.2);
 
-      pdf.setFont("helvetica", "bold");
+      pdf.setFont(PDF_FONT_FAMILY, "bold");
       pdf.setFontSize(7);
       pdf.setTextColor(...OFFICIAL_PDF_COLORS.slate);
       pdf.text(options.eyebrow.toUpperCase(), pageWidth - margin - 13.5, 8.2, {
@@ -437,7 +460,7 @@ export async function createOfficialPdfDocument(
         maxWidth: 64,
       });
 
-      pdf.setFont("helvetica", "normal");
+      pdf.setFont(PDF_FONT_FAMILY, "normal");
       pdf.setFontSize(6.9);
       pdf.setTextColor(...OFFICIAL_PDF_COLORS.muted);
       pdf.text(
@@ -447,7 +470,7 @@ export async function createOfficialPdfDocument(
         { maxWidth: contentWidth - 28 },
       );
 
-      pdf.setFont("helvetica", "bold");
+      pdf.setFont(PDF_FONT_FAMILY, "bold");
       pdf.setFontSize(7.5);
       pdf.setTextColor(...OFFICIAL_PDF_COLORS.ink);
       pdf.text(options.title, margin + 13.5, 15.6, { maxWidth: contentWidth - 28 });
@@ -470,25 +493,25 @@ export async function createOfficialPdfDocument(
 
   const centerX = pageWidth / 2;
 
-  pdf.setFont("times", "bold");
+  pdf.setFont(PDF_FONT_FAMILY, "bold");
   pdf.setFontSize(14);
   pdf.setTextColor(...OFFICIAL_PDF_COLORS.forest);
   pdf.text("MARCELINO FULE MEMORIAL COLLEGE", centerX, 11.4, { align: "center" });
 
-  pdf.setFont("helvetica", "normal");
+  pdf.setFont(PDF_FONT_FAMILY, "normal");
   pdf.setFontSize(8.2);
   pdf.setTextColor(...OFFICIAL_PDF_COLORS.slate);
   pdf.text("M.H. Del Pilar Street, 1, Alaminos, Laguna", centerX, 15.8, { align: "center" });
 
-  pdf.setFont("helvetica", "bold");
+  pdf.setFont(PDF_FONT_FAMILY, "bold");
   pdf.setFontSize(9.2);
   pdf.setTextColor(...OFFICIAL_PDF_COLORS.forestDeep);
-  pdf.text("OFFICE OF STUDENT AFFAIRS & GUIDANCE", centerX, 20.8, { align: "center" });
+  pdf.text("GUIDANCE OFFICE", centerX, 20.8, { align: "center" });
 
-  pdf.setFont("times", "italic");
+  pdf.setFont(PDF_FONT_FAMILY, "italic");
   pdf.setFontSize(8.4);
   pdf.setTextColor(...OFFICIAL_PDF_COLORS.muted);
-  pdf.text("Student Violation Monitoring System", centerX, 25.2, {
+  pdf.text("Standalone Student Violation Monitoring System", centerX, 25.2, {
     align: "center",
   });
 
@@ -510,7 +533,7 @@ export async function createOfficialPdfDocument(
     const hasMetaGrid = metaRows > 0;
 
     // Clean editorial title & reference band (no SaaS rounded pastel web cards)
-    pdf.setFont("helvetica", "bold");
+    pdf.setFont(PDF_FONT_FAMILY, "bold");
     pdf.setFontSize(7.4);
     pdf.setTextColor(...(options.offenseTheme ? options.offenseTheme.pdf.text : OFFICIAL_PDF_COLORS.slate));
     pdf.text(options.eyebrow.toUpperCase(), margin, curY + 3.6);
@@ -523,14 +546,14 @@ export async function createOfficialPdfDocument(
       rightTags.push(options.statusBadge.toUpperCase());
     }
     if (rightTags.length > 0) {
-      pdf.setFont("helvetica", "bold");
+      pdf.setFont(PDF_FONT_FAMILY, "bold");
       pdf.setFontSize(7.4);
       pdf.setTextColor(...(options.offenseTheme ? options.offenseTheme.pdf.text : OFFICIAL_PDF_COLORS.forest));
       pdf.text(rightTags.join("   |   "), pageWidth - margin, curY + 3.6, { align: "right" });
     }
 
     const titleLines = pdf.splitTextToSize(options.title, contentWidth);
-    pdf.setFont("times", "bold");
+    pdf.setFont(PDF_FONT_FAMILY, "bold");
     pdf.setFontSize(14);
     pdf.setTextColor(...OFFICIAL_PDF_COLORS.ink);
     pdf.text(titleLines, margin, curY + 9.4);
@@ -566,12 +589,12 @@ export async function createOfficialPdfDocument(
         const cellX = margin + 4 + col * (colW + 4);
         const cellY = curY + 3.8 + row * rowH;
 
-        pdf.setFont("helvetica", "bold");
+        pdf.setFont(PDF_FONT_FAMILY, "bold");
         pdf.setFontSize(6.6);
         pdf.setTextColor(...OFFICIAL_PDF_COLORS.muted);
         pdf.text(item.label.toUpperCase(), cellX, cellY);
 
-        pdf.setFont("helvetica", "normal");
+        pdf.setFont(PDF_FONT_FAMILY, "normal");
         pdf.setFontSize(8.5);
         pdf.setTextColor(...OFFICIAL_PDF_COLORS.ink);
         const valText = pdf.splitTextToSize(item.value || "—", colW - 2)[0] || "—";
@@ -598,12 +621,12 @@ export async function createOfficialPdfDocument(
         if (idx > 0) {
           pdf.line(tileX, curY, tileX, curY + stripH);
         }
-        pdf.setFont("helvetica", "bold");
+        pdf.setFont(PDF_FONT_FAMILY, "bold");
         pdf.setFontSize(6.5);
         pdf.setTextColor(...OFFICIAL_PDF_COLORS.muted);
         pdf.text(kpi.label.toUpperCase(), tileX + 3.2, curY + 4.3, { maxWidth: tileW - 6 });
 
-        pdf.setFont("helvetica", "bold");
+        pdf.setFont(PDF_FONT_FAMILY, "bold");
         pdf.setFontSize(10.2);
         pdf.setTextColor(...OFFICIAL_PDF_COLORS.forest);
         pdf.text(String(kpi.value || "0"), tileX + 3.2, curY + 10.1, { maxWidth: tileW - 6 });
@@ -625,7 +648,7 @@ export async function createOfficialPdfDocument(
       targetY = addPageWithChrome();
     }
 
-    pdf.setFont("helvetica", "bold");
+    pdf.setFont(PDF_FONT_FAMILY, "bold");
     pdf.setFontSize(8.4);
     pdf.setTextColor(...OFFICIAL_PDF_COLORS.forest);
     pdf.text(title.toUpperCase(), margin, targetY + 4.2);
@@ -642,25 +665,6 @@ export async function createOfficialPdfDocument(
 
   const getTableOptions = (overrides?: Partial<UserOptions>): Partial<UserOptions> => ({
     theme: "grid",
-    styles: {
-      font: "helvetica",
-      fontSize: 8.3,
-      textColor: OFFICIAL_PDF_COLORS.ink,
-      cellPadding: { top: 2.5, right: 2.8, bottom: 2.5, left: 2.8 },
-      lineColor: OFFICIAL_PDF_COLORS.border,
-      lineWidth: 0.18,
-      overflow: "linebreak",
-      valign: "middle",
-    },
-    headStyles: {
-      fillColor: OFFICIAL_PDF_COLORS.sectionFill,
-      textColor: OFFICIAL_PDF_COLORS.ink,
-      fontStyle: "bold",
-      fontSize: 8.0,
-      lineColor: OFFICIAL_PDF_COLORS.forest,
-      lineWidth: { top: 0.25, bottom: 0.48, left: 0.18, right: 0.18 },
-      cellPadding: { top: 2.8, right: 2.8, bottom: 2.8, left: 2.8 },
-    },
     alternateRowStyles: {
       fillColor: OFFICIAL_PDF_COLORS.altRow,
     },
@@ -668,6 +672,28 @@ export async function createOfficialPdfDocument(
     margin: { top: 23, left: margin, right: margin, bottom: 48 },
     didDrawPage: (data) => drawPageChrome(data.pageNumber),
     ...overrides,
+    styles: {
+      font: PDF_FONT_FAMILY,
+      fontSize: 8.3,
+      textColor: OFFICIAL_PDF_COLORS.ink,
+      cellPadding: { top: 2.5, right: 2.8, bottom: 2.5, left: 2.8 },
+      lineColor: OFFICIAL_PDF_COLORS.border,
+      lineWidth: 0.18,
+      overflow: "linebreak",
+      valign: "middle",
+      ...overrides?.styles,
+    },
+    headStyles: {
+      font: PDF_FONT_FAMILY,
+      fillColor: OFFICIAL_PDF_COLORS.sectionFill,
+      textColor: OFFICIAL_PDF_COLORS.ink,
+      fontStyle: "bold",
+      fontSize: 8.0,
+      lineColor: OFFICIAL_PDF_COLORS.forest,
+      lineWidth: { top: 0.25, bottom: 0.48, left: 0.18, right: 0.18 },
+      cellPadding: { top: 2.8, right: 2.8, bottom: 2.8, left: 2.8 },
+      ...overrides?.headStyles,
+    },
   });
 
   const finalize = (classificationOrOpts?: string | FinalizeOfficialPdfOptions): void => {
@@ -740,12 +766,12 @@ export async function createOfficialPdfDocument(
       pdf.setLineWidth(0.35);
       pdf.line(margin, footerRuleY, pageWidth - margin, footerRuleY);
 
-      pdf.setFont("helvetica", "normal");
+      pdf.setFont(PDF_FONT_FAMILY, "normal");
       pdf.setFontSize(7.6);
       pdf.setTextColor(...OFFICIAL_PDF_COLORS.muted);
       pdf.text(`${options.footerTitle}  •  ${classification}`, margin, footerRuleY + 5);
       pdf.text(`Generated ${generatedStamp}`, pageWidth / 2, footerRuleY + 5, { align: "center" });
-      pdf.setFont("helvetica", "bold");
+      pdf.setFont(PDF_FONT_FAMILY, "bold");
       pdf.text(`Page ${page} of ${totalPages}`, pageWidth - margin, footerRuleY + 5, {
         align: "right",
       });
@@ -889,7 +915,7 @@ export function appendMaximizedEvidenceImageCard(
   pdf.setLineWidth(0.25);
   pdf.rect(margin, y, contentWidth, cardH, "FD");
 
-  pdf.setFont("helvetica", "bold");
+  pdf.setFont(PDF_FONT_FAMILY, "bold");
   pdf.setFontSize(8.5);
   pdf.setTextColor(...OFFICIAL_PDF_COLORS.forest);
   pdf.text(titleLines, margin + innerPadX, y + 5.2);
@@ -930,7 +956,7 @@ export function drawOffenseColorLegendBar(doc: OfficialPdfContext, currentY: num
   pdf.setLineWidth(0.2);
   pdf.rect(margin, y, contentWidth, barH, "FD");
 
-  pdf.setFont("helvetica", "bold");
+  pdf.setFont(PDF_FONT_FAMILY, "bold");
   pdf.setFontSize(7.0);
   pdf.setTextColor(...OFFICIAL_PDF_COLORS.slate);
   pdf.text("CASE TIER KEY:", margin + 3, y + 4.5);
@@ -938,7 +964,7 @@ export function drawOffenseColorLegendBar(doc: OfficialPdfContext, currentY: num
   let pillX = margin + 28;
   CASE_OFFENSE_ORDER.forEach((tier) => {
     const label = `CASE-${tier.code} · ${tier.label}`;
-    pdf.setFont("helvetica", "bold");
+    pdf.setFont(PDF_FONT_FAMILY, "bold");
     pdf.setFontSize(6.8);
     const pillW = pdf.getTextWidth(label) + 7;
     pdf.setFillColor(...tier.pdf.bg);

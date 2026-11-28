@@ -7,6 +7,7 @@ import {
   drawOffenseColorLegendBar,
   fetchEvidenceImageDataUrl,
   fileToPdfImageDataUrl,
+  getOfficialIndexColumnStyle,
   isPdfRenderableImageMime,
 } from "./pdfBranding";
 import {
@@ -121,7 +122,7 @@ export async function exportResolvedCaseSoftCopyPdf(
       ],
       columnStyles: {
         0: { fontStyle: "bold", cellWidth: 34, fillColor: [244, 249, 246] },
-        1: { cellWidth: 58 },
+        1: { cellWidth: 57.9 },
         2: { fontStyle: "bold", cellWidth: 34, fillColor: [244, 249, 246] },
         3: { cellWidth: 58 },
       },
@@ -178,7 +179,7 @@ export async function exportResolvedCaseSoftCopyPdf(
       body: partyRows,
       columnStyles: {
         0: { fontStyle: "bold", cellWidth: 28 },
-        1: { cellWidth: 42 },
+        1: { cellWidth: 41.9 },
         2: { cellWidth: 26 },
         3: { cellWidth: 30 },
         4: { cellWidth: 28 },
@@ -243,8 +244,10 @@ export async function exportResolvedCaseSoftCopyPdf(
           formatFileSize(file.fileSize),
         ]),
         columnStyles: {
-          0: { cellWidth: 12, halign: "center", fontStyle: "bold" },
-          1: { cellWidth: 96 },
+          0: getOfficialIndexColumnStyle(12, {
+            cellPadding: { top: 2.5, right: 1.4, bottom: 2.5, left: 1.4 },
+          }),
+          1: { cellWidth: 95.9 },
           2: { cellWidth: 46 },
           3: { cellWidth: 30, halign: "right" },
         },
@@ -347,7 +350,7 @@ export async function exportResolvedCasesArchivePdf(
       ]),
       columnStyles: {
         0: { cellWidth: 24, fontStyle: "bold" },
-        1: { cellWidth: 31 },
+        1: { cellWidth: 30.9 },
         2: { cellWidth: 27 },
         3: { cellWidth: 23 },
         4: { cellWidth: 30 },
@@ -436,13 +439,22 @@ export async function exportResolvedViolationsSoftCopyPdf(
       }),
       columnStyles: {
         0: { cellWidth: 22, fontStyle: "bold" },
-        1: { cellWidth: 32 },
+        1: { cellWidth: 31.9 },
         2: { cellWidth: 22 },
         3: { cellWidth: 24 },
-        4: { cellWidth: 12, halign: "center", fontStyle: "bold" },
+        4: {
+          cellWidth: 12,
+          halign: "center",
+          fontStyle: "bold",
+          cellPadding: { top: 2.5, right: 1.6, bottom: 2.5, left: 1.6 },
+        },
         5: { cellWidth: 34 },
         6: { cellWidth: 21 },
-        7: { cellWidth: 17, halign: "center" },
+        7: {
+          cellWidth: 17,
+          halign: "center",
+          cellPadding: { top: 2.5, right: 1.6, bottom: 2.5, left: 1.6 },
+        },
       },
       didParseCell: (data) => {
         if (data.section === "body" && (data.column.index === 4 || data.column.index === 5)) {

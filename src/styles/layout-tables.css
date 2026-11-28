@@ -1,0 +1,65 @@
+/* Canonical Table & Responsive Grid Fitting (Zero Silent Overflow at 1024px-1280px) */
+
+/* Stack workspace side rails cleanly below 1240px so primary data tables keep >= 760px width */
+@media (max-width: 1240px) {
+  .rpt-grid,
+  .dm-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.rpt-table {
+  min-width: 640px;
+}
+
+.rpt-table.rpt-table--wide {
+  min-width: 700px;
+}
+
+@media (max-width: 1240px) {
+  .rpt-table thead th,
+  .dm-table thead th,
+  .dept-ledger-table thead th {
+    padding: 10px 10px;
+  }
+
+  .rpt-table tbody td,
+  .dm-table tbody td,
+  .dept-ledger-table tbody td {
+    padding: 11px 10px;
+  }
+}
+
+@media (max-width: 900px) {
+  .rpt-table,
+  .rpt-table.rpt-table--wide,
+  .dm-table,
+  .dept-ledger-table {
+    min-width: 0;
+    table-layout: auto;
+  }
+
+  .rpt-col-optional,
+  .dm-col-optional {
+    display: none;
+  }
+}
+
+/* Seamless sticky last-column header & zebra row background matching */
+.rpt-table thead th:last-child,
+.dm-table thead th:last-child,
+.dept-ledger-table thead th:last-child {
+  background: #f8fafc;
+}
+
+.rpt-table tbody tr:nth-child(even) td:last-child,
+.dm-table tbody tr:nth-child(even) td:last-child,
+.dept-ledger-table tbody tr:nth-child(even) td:last-child {
+  background: var(--svms-alt-row, #fafbfd);
+}
+
+.rpt-table tbody tr:hover td:last-child,
+.dm-table tbody tr:hover td:last-child,
+.dept-ledger-table tbody tr:hover td:last-child {
+  background: #f8fcfa;
+}

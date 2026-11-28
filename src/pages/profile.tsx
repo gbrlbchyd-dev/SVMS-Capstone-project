@@ -37,7 +37,7 @@ import {
 import { getStudentIdFieldLabel } from "../lib/studentNumber";
 import { inferStrandFromSection, isSeniorHighDepartment } from "../lib/shsStrands";
 import { resizeStudentPhotoThumbnail } from "../lib/studentPhotoResize";
-import type { SignatoryDetails } from "../lib/pdfBranding";
+import { PDF_FONT_FAMILY, type SignatoryDetails } from "../lib/pdfBranding";
 import { loadAcademicPeriod } from "../lib/academicPeriod";
 import { logActivity } from "../lib/logActivity";
 import type { GoodMoralStudentRecord } from "../lib/goodMoralPdf";
@@ -381,14 +381,14 @@ const downloadStudentViolationPdf = async (
     doc.pdf.setDrawColor(...OFFICIAL_PDF_COLORS.border);
     doc.pdf.roundedRect(doc.margin, y, doc.contentWidth, 13.5, 1.5, 1.5, "FD");
 
-    doc.pdf.setFont("helvetica", "bold");
+    doc.pdf.setFont(PDF_FONT_FAMILY, "bold");
     doc.pdf.setFontSize(8.5);
     doc.pdf.setTextColor(...OFFICIAL_PDF_COLORS.ink);
     doc.pdf.text(`${evidence.file_name} (${evidence.mime_type || "Attachment"})`, doc.margin + 3.5, y + 5.2, {
       maxWidth: doc.contentWidth - 45,
     });
 
-    doc.pdf.setFont("helvetica", "bold");
+    doc.pdf.setFont(PDF_FONT_FAMILY, "bold");
     doc.pdf.setFontSize(8.5);
     doc.pdf.setTextColor(...OFFICIAL_PDF_COLORS.emerald);
     const linkLabel = "Open Attached File";

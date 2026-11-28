@@ -9,7 +9,6 @@ import {
 } from "react";
 import {
   AlertCircle,
-  BookOpen,
   Check,
   CheckCircle2,
   ExternalLink,
@@ -554,7 +553,6 @@ export default function HandbookManager({
       <header className="shb-header">
         <div className="shb-header-copy">
           <div className="shb-title-wrap">
-            <BookOpen size={20} className="shb-title-icon" />
             <h1>{departmentLabel ? `${departmentLabel} · Student Handbook` : "Student Handbook"}</h1>
           </div>
           <p className="shb-subtitle">

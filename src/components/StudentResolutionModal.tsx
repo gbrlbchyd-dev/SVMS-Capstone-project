@@ -1,6 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { X } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import {
+  ArrowUpRight,
+  Download,
+  FileText,
+  Search,
+  UserRound,
+  X,
+} from "lucide-react";
 import {
   downloadDisciplinaryResolutionPdf,
   type DisciplinaryResolutionRecord,
@@ -13,7 +21,9 @@ import {
 } from "./RichResolutionEditor";
 import { logActivity } from "../lib/logActivity";
 import { UnifiedDatePicker } from "./UnifiedDateTimePicker";
+import UnifiedSelect from "./UnifiedSelect";
 import { PopupAlertBanner } from "./PopupSystem";
+import { useModalClosing } from "../lib/useModalClosing";
 
 export interface ResolutionModalTarget {
   student_id?: number | null;
@@ -37,6 +47,14 @@ const DISCIPLINARY_ACTION_PRESETS = [
   "Disciplinary Board Review for Dismissal / Non-Readmission",
 ];
 
+const DEPARTMENT_FILTER_OPTIONS = [
+  "All Departments",
+  "Elementary",
+  "Junior High School",
+  "Senior High School",
+  "College",
+];
+
 function escapeNarrativeHtml(text: string): string {
   return String(text || "")
     .replace(/&/g, "&amp;")
@@ -53,7 +71,10 @@ function buildDefaultResolutionNarrative(
   const offenseListHtml = student.offenses
     .map(
       (o, idx) =>
-        `(${idx + 1}) <strong>${escapeNarrativeHtml(o.violation_type)}</strong>${o.date_of_incident ? ` on <strong>${escapeNarrativeHtml(formatShortDate(o.date_of_incident))}</strong>` : ""
+        `(${idx + 1}) <strong>${escapeNarrativeHtml(o.violation_type)}</strong>${
+          o.date_of_incident
+            ? ` on <strong>${escapeNarrativeHtml(formatShortDate(o.date_of_incident))}</strong>`
+            : ""
         }`,
     )
     .join("; ");
@@ -71,14 +92,15 @@ function buildDefaultResolutionNarrative(
       student.student_number || "N/A",
     )}</strong>), enrolled in <strong>${escapeNarrativeHtml(
       student.department || "College",
-    )}</strong> (${sectionText}), has accumulated <strong>${student.offense_count
+    )}</strong> (${sectionText}), has accumulated <strong>${
+      student.offense_count
     } recorded student code violations</strong>: ${offenseListHtml};</p>`,
     `<p ${paraStyle}>${tab}<strong>WHEREAS,</strong> the recurrence of <strong>three (3) or more offenses</strong> constitutes an elevated disciplinary pattern warranting formal <strong>Super Admin</strong> adjudication under the <strong>Student Code of Conduct</strong>;</p>`,
     `<p ${paraStyle}>${tab}<strong>NOW, THEREFORE, BE IT RESOLVED</strong> that <strong>${escapeNarrativeHtml(
       student.student_name,
     )}</strong> is hereby placed under the disciplinary sanction of "<strong>${escapeNarrativeHtml(
       disciplinaryAction || "Formal Disciplinary Sanction",
-    )}</strong>", effective on the date indicated herein, subject to strict compliance verification by the <strong>Office of Student Affairs</strong> and the <strong>Super Administrator</strong>.</p>`,
+    )}</strong>", effective on the date indicated herein, subject to strict compliance verification by the <strong>Guidance Office</strong> and the <strong>Super Administrator</strong>.</p>`,
   ].join("");
 }
 
@@ -95,7 +117,6 @@ function handleTextareaTabIndent(
   const end = textarea.selectionEnd ?? 0;
   const selectedText = currentValue.slice(start, end);
 
-  // Single cursor or inline selection: insert tab (or outdent current line on Shift+Tab)
   if (!event.shiftKey && (start === end || !selectedText.includes("\n"))) {
     const nextValue = `${currentValue.slice(0, start)}\t${currentValue.slice(end)}`;
     onChangeValue(nextValue);
@@ -106,7 +127,6 @@ function handleTextareaTabIndent(
     return;
   }
 
-  // Multi-line selection Tab OR any Shift+Tab: indent/outdent each touched line
   const lineStart = currentValue.lastIndexOf("\n", Math.max(0, start - 1)) + 1;
   const lineEndIndex = currentValue.indexOf("\n", end);
   const blockEnd = lineEndIndex === -1 ? currentValue.length : lineEndIndex;
@@ -173,6 +193,26 @@ function formatOrdinalLabel(n: number): string {
   }
 }
 
+function getConsecutiveStreak(student: RepeatOffenderStudent): number {
+  if (typeof student.consecutive_offense_count === "number") {
+    return student.consecutive_offense_count;
+  }
+  let streak = 0;
+  let maxStreak = 0;
+  for (const item of student.offenses) {
+    const closed = /^(resolved|closed|dismissed|completed|settled)$/i.test(
+      String(item.status || "").trim(),
+    );
+    if (!closed) {
+      streak += 1;
+      if (streak > maxStreak) maxStreak = streak;
+    } else {
+      streak = 0;
+    }
+  }
+  return maxStreak;
+}
+
 export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
   open,
   onClose,
@@ -180,7 +220,7 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
   departmentFilter,
   onResolutionCreated,
 }) => {
-  const [isClosing, setIsClosing] = useState(false);
+  const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<"issue" | "archive">("issue");
   const [repeatOffenders, setRepeatOffenders] = useState<RepeatOffenderStudent[]>([]);
   const [resolutionsArchive, setResolutionsArchive] = useState<DisciplinaryResolutionRecord[]>([]);
@@ -188,8 +228,17 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
   const [errorMsg, setErrorMsg] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
 
+  const syncedPropDept =
+    departmentFilter && departmentFilter !== "All Departments"
+      ? departmentFilter
+      : "All Departments";
   const [studentQuery, setStudentQuery] = useState("");
+  const [debouncedStudentQuery, setDebouncedStudentQuery] = useState("");
+  const [streakScope, setStreakScope] = useState<"all" | "consecutive">("all");
+  const [deptOverride, setDeptOverride] = useState<string | null>(null);
+  const localDepartment = deptOverride ?? syncedPropDept;
   const [archiveQuery, setArchiveQuery] = useState("");
+  const [debouncedArchiveQuery, setDebouncedArchiveQuery] = useState("");
   const [selectedKey, setSelectedKey] = useState<string>("");
 
   const [resolutionTitle, setResolutionTitle] = useState(
@@ -206,22 +255,25 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [downloadingId, setDownloadingId] = useState<number | null>(null);
 
-  const handleAnimatedClose = useCallback(() => {
-    if (isClosing || submitting) return;
-    setIsClosing(true);
-    window.setTimeout(() => {
-      setIsClosing(false);
-      onClose();
-    }, 210);
-  }, [isClosing, submitting, onClose]);
+  const { isClosing, requestClose } = useModalClosing(open, onClose, !submitting, 160);
 
-  const loadResolutionWorkspace = useCallback(async () => {
+  useEffect(() => {
+    const id = window.setTimeout(() => setDebouncedStudentQuery(studentQuery), 250);
+    return () => window.clearTimeout(id);
+  }, [studentQuery]);
+
+  useEffect(() => {
+    const id = window.setTimeout(() => setDebouncedArchiveQuery(archiveQuery), 250);
+    return () => window.clearTimeout(id);
+  }, [archiveQuery]);
+
+  const loadResolutionWorkspace = useCallback(async (deptArg: string) => {
     setLoading(true);
     setErrorMsg("");
     try {
       const deptParam =
-        departmentFilter && departmentFilter !== "All Departments"
-          ? `?department=${encodeURIComponent(departmentFilter)}`
+        deptArg && deptArg !== "All Departments"
+          ? `?department=${encodeURIComponent(deptArg)}`
           : "";
 
       const [offendersRes, archiveRes] = await Promise.all([
@@ -235,7 +287,7 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
       if (!offendersRes.ok) {
         throw new Error(
           offendersData.error ||
-          `Failed to load 3+ offense students (HTTP ${offendersRes.status}).`,
+            `Failed to load 3+ offense students (HTTP ${offendersRes.status}).`,
         );
       }
 
@@ -256,20 +308,18 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [departmentFilter]);
+  }, []);
 
   useEffect(() => {
+    if (!open) return;
     const timer = window.setTimeout(() => {
-      if (!open) {
-        setIsClosing(false);
-        return;
-      }
+      setDeptOverride(null);
       setActiveTab("issue");
       setErrorMsg("");
       setSuccessMsg("");
 
       void (async () => {
-        const students = await loadResolutionWorkspace();
+        const students = await loadResolutionWorkspace(syncedPropDept);
         if (students.length === 0) {
           setSelectedKey("");
           return;
@@ -299,24 +349,21 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
       })();
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [open, initialTarget, loadResolutionWorkspace]);
+  }, [open, initialTarget, syncedPropDept, loadResolutionWorkspace]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open && !isClosing) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        handleAnimatedClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
     return () => {
       document.body.style.overflow = prevOverflow;
-      window.removeEventListener("keydown", onKeyDown);
     };
-  }, [open, handleAnimatedClose]);
+  }, [open, isClosing]);
+
+  const consecutiveCountTotal = useMemo(
+    () => repeatOffenders.filter((s) => getConsecutiveStreak(s) >= 3).length,
+    [repeatOffenders],
+  );
 
   const selectedStudent = useMemo(
     () => repeatOffenders.find((s) => s.key === selectedKey) || null,
@@ -324,18 +371,22 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
   );
 
   const filteredStudents = useMemo(() => {
-    const q = String(studentQuery ?? "").trim().toLowerCase();
-    if (!q) return repeatOffenders;
-    return repeatOffenders.filter(
-      (s) =>
+    const q = String(debouncedStudentQuery ?? "").trim().toLowerCase();
+    return repeatOffenders.filter((s) => {
+      if (streakScope === "consecutive" && getConsecutiveStreak(s) < 3) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         String(s.student_name ?? "").toLowerCase().includes(q) ||
         String(s.student_number ?? "").toLowerCase().includes(q) ||
-        String(s.department ?? "").toLowerCase().includes(q),
-    );
-  }, [repeatOffenders, studentQuery]);
+        String(s.department ?? "").toLowerCase().includes(q)
+      );
+    });
+  }, [repeatOffenders, debouncedStudentQuery, streakScope]);
 
   const filteredArchive = useMemo(() => {
-    const q = String(archiveQuery ?? "").trim().toLowerCase();
+    const q = String(debouncedArchiveQuery ?? "").trim().toLowerCase();
     if (!q) return resolutionsArchive;
     return resolutionsArchive.filter(
       (r) =>
@@ -344,7 +395,7 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
         String(r.student_number ?? "").toLowerCase().includes(q) ||
         String(r.disciplinary_action ?? "").toLowerCase().includes(q),
     );
-  }, [resolutionsArchive, archiveQuery]);
+  }, [resolutionsArchive, debouncedArchiveQuery]);
 
   const handleSelectStudent = (student: RepeatOffenderStudent) => {
     setSelectedKey(student.key);
@@ -358,6 +409,18 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
     if (selectedStudent) {
       setResolutionSummary(buildDefaultResolutionNarrative(selectedStudent, preset));
     }
+  };
+
+  const handleOpenStudentRecord = (studentId?: number | null) => {
+    if (!studentId) return;
+    onClose();
+    navigate(`/profile/${studentId}`, { state: { returnTo: "/sv" } });
+  };
+
+  const handleOpenCaseReport = (complaintId?: number | null) => {
+    if (!complaintId) return;
+    onClose();
+    navigate(`/investigation-report/${complaintId}`);
   };
 
   const handleSubmitResolution = async (event: React.FormEvent) => {
@@ -405,7 +468,7 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
         affected: `${created.resolution_number}: ${created.student_name}`,
         detail: `Generated and downloaded 3+ offenses disciplinary resolution PDF (${created.resolution_number})`,
       });
-      await loadResolutionWorkspace();
+      await loadResolutionWorkspace(localDepartment);
       window.dispatchEvent(new CustomEvent("svms_incident_updated"));
       setSuccessMsg(
         `Issued ${created.resolution_number} for ${created.student_name} and downloaded signed PDF.`,
@@ -437,14 +500,16 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
     }
   };
 
-  if (!open) return null;
+  if (!open && !isClosing) return null;
+
+  const selectedStreak = selectedStudent ? getConsecutiveStreak(selectedStudent) : 0;
 
   return createPortal(
     <div
       className={`res-modal-backdrop${isClosing ? " is-closing" : ""}`}
       role="presentation"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) handleAnimatedClose();
+        if (e.target === e.currentTarget) requestClose();
       }}
     >
       <div
@@ -455,26 +520,24 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
         aria-describedby="res-modal-subtitle"
         onMouseDown={(e) => e.stopPropagation()}
       >
-        <div className="res-modal-header">
-          <div>
-            <div className="res-modal-eyebrow">SUPER ADMIN DISCIPLINARY ACTION CENTER</div>
-            <h2 id="res-modal-heading">3+ Offenses Disciplinary Resolution Generator</h2>
+        <header className="res-modal-header">
+          <div className="res-modal-header-copy">
+            <h2 id="res-modal-heading">Disciplinary Resolutions &amp; 3+ Offenses</h2>
             <p id="res-modal-subtitle" className="res-modal-subtitle">
-              Flag students with 3 or more recorded offenses, issue a formal board resolution, and
-              export an official Super Admin signed PDF.
+              Inspect student records with 3 or more consecutive or total offenses, draft board
+              resolutions, and export signed PDFs.
             </p>
           </div>
           <button
             type="button"
             className="res-modal-close"
-            style={{ display: "inline-flex", alignItems: "center", justifyContent: "center" }}
-            onClick={handleAnimatedClose}
+            onClick={requestClose}
             disabled={submitting}
             aria-label="Close resolution generator"
           >
             <X size={17} aria-hidden="true" />
           </button>
-        </div>
+        </header>
 
         <div className="res-modal-tabs" role="tablist" aria-label="Resolution workspace views">
           <button
@@ -484,7 +547,8 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
             className={`res-modal-tab${activeTab === "issue" ? " is-active" : ""}`}
             onClick={() => setActiveTab("issue")}
           >
-            Issue 3+ Offense Resolution ({repeatOffenders.length})
+            <span>Flagged Students &amp; Draft</span>
+            <span className="res-tab-count">{repeatOffenders.length}</span>
           </button>
           <button
             type="button"
@@ -493,12 +557,13 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
             className={`res-modal-tab${activeTab === "archive" ? " is-active" : ""}`}
             onClick={() => setActiveTab("archive")}
           >
-            Issued Resolutions Archive ({resolutionsArchive.length})
+            <span>Issued Resolutions Archive</span>
+            <span className="res-tab-count">{resolutionsArchive.length}</span>
           </button>
         </div>
 
         {(errorMsg || successMsg) && (
-          <div style={{ margin: "10px 22px 0", flexShrink: 0 }}>
+          <div style={{ margin: "12px 24px 0", flexShrink: 0 }}>
             <PopupAlertBanner
               kind={errorMsg ? "error" : "success"}
               compact
@@ -513,30 +578,80 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
 
         {activeTab === "issue" ? (
           <div className="res-modal-body">
-            {/* Left pane: flagged 3+ offense students */}
-            <aside className="res-student-sidebar">
+            {/* Master Pane (~35%): Search + 2 Scope Filters + Student Queue */}
+            <aside className="res-student-sidebar" aria-label="Flagged 3+ offense students">
               <div className="res-sidebar-head">
-                <strong>Flagged Students (3+ Offenses)</strong>
-                <span>{filteredStudents.length}</span>
+                <strong>Flagged Student Queue</strong>
+                <span className="res-mono-counter">{filteredStudents.length}</span>
               </div>
-              <input
-                type="search"
-                className="res-search-input"
-                aria-label="Search flagged student or ID"
-                placeholder="Search student or ID..."
-                value={studentQuery}
-                onChange={(e) => setStudentQuery(e.target.value)}
-              />
+
+              <div className="res-filter-stack">
+                <div className="res-search-box">
+                  <Search size={14} className="res-search-icon" aria-hidden="true" />
+                  <input
+                    type="search"
+                    className="res-search-input"
+                    aria-label="Search flagged student or ID"
+                    placeholder="Search student or ID..."
+                    value={studentQuery}
+                    onChange={(e) => setStudentQuery(e.target.value)}
+                  />
+                </div>
+
+                <div className="res-filter-row">
+                  <div className="res-scope-toggle" role="group" aria-label="Offense filter scope">
+                    <button
+                      type="button"
+                      className={`res-scope-btn${streakScope === "all" ? " is-active" : ""}`}
+                      onClick={() => setStreakScope("all")}
+                    >
+                      All 3+ ({repeatOffenders.length})
+                    </button>
+                    <button
+                      type="button"
+                      className={`res-scope-btn${streakScope === "consecutive" ? " is-active" : ""}`}
+                      onClick={() => setStreakScope("consecutive")}
+                    >
+                      Consecutive ({consecutiveCountTotal})
+                    </button>
+                  </div>
+
+                  <UnifiedSelect
+                    compact
+                    aria-label="Filter by department"
+                    value={localDepartment}
+                    onChange={(e) => {
+                      const nextDept = e.target.value;
+                      setDeptOverride(nextDept);
+                      void loadResolutionWorkspace(nextDept);
+                    }}
+                  >
+                    {DEPARTMENT_FILTER_OPTIONS.map((dept) => (
+                      <option key={dept} value={dept}>
+                        {dept === "All Departments" ? "All Depts" : dept}
+                      </option>
+                    ))}
+                  </UnifiedSelect>
+                </div>
+              </div>
+
               <div className="res-student-list">
                 {loading ? (
-                  <div className="res-empty-state">Loading repeat offenders...</div>
+                  <div className="res-skeleton-list" aria-label="Loading repeat offender records">
+                    {[0, 1, 2, 3].map((i) => (
+                      <div key={i} className="res-skeleton-card" />
+                    ))}
+                  </div>
                 ) : filteredStudents.length === 0 ? (
                   <div className="res-empty-state">
-                    No students currently have 3 or more recorded violations.
+                    {streakScope === "consecutive"
+                      ? "No students currently have 3 or more consecutive unresolved offenses in this filter."
+                      : "No students currently match 3 or more recorded offenses."}
                   </div>
                 ) : (
                   filteredStudents.map((student) => {
                     const active = student.key === selectedKey;
+                    const streak = getConsecutiveStreak(student);
                     return (
                       <button
                         type="button"
@@ -547,17 +662,16 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
                         <div className="res-student-item-top">
                           <span className="res-student-item-name">{student.student_name}</span>
                           <span className="res-offense-count-pill">
-                            {student.offense_count} Offenses
+                            {streak >= 3 ? `${streak} Consec.` : `${student.offense_count} Total`}
                           </span>
                         </div>
                         <div className="res-student-item-meta">
-                          <span>{student.student_number}</span>
-                          <span>&bull;</span>
+                          <span className="res-mono">{student.student_number}</span>
                           <span>{student.department}</span>
                         </div>
                         <div className="res-student-item-foot">
                           <span>
-                            {student.active_offense_count} open / {student.resolved_offense_count}{" "}
+                            {student.active_offense_count} active · {student.resolved_offense_count}{" "}
                             resolved
                           </span>
                           {student.latest_resolution && (
@@ -573,93 +687,150 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
               </div>
             </aside>
 
-            {/* Right pane: offense timeline + resolution editor */}
+            {/* Detail Pane (~65%): 4-KPI Summary + Full Offense History + Composer */}
             <div className="res-editor-pane">
               {!selectedStudent ? (
                 <div className="res-empty-state res-empty-lg">
-                  Select a flagged student with 3+ offenses on the left to review their offense
-                  chronology and draft an official resolution.
+                  Select a flagged student on the left to inspect consecutive offense records and
+                  prepare an official resolution.
                 </div>
               ) : (
                 <form className="res-form" onSubmit={handleSubmitResolution}>
                   <div className="res-editor-scroll">
                     <div className="res-student-summary-card">
-                      <div>
-                        <div className="res-summary-kicker">SELECTED REPEAT OFFENDER</div>
+                      <div className="res-student-identity">
                         <h3>{selectedStudent.student_name}</h3>
-                        <p>
-                          ID: <strong>{selectedStudent.student_number}</strong> &bull;{" "}
-                          {selectedStudent.department} &bull; {selectedStudent.year_level} (
-                          {selectedStudent.section})
+                        <p className="res-student-submeta">
+                          <span className="res-mono">{selectedStudent.student_number || "N/A"}</span>
+                          <span>&bull;</span>
+                          <span>{selectedStudent.department}</span>
+                          <span>&bull;</span>
+                          <span>
+                            {selectedStudent.year_level || "N/A"}
+                            {selectedStudent.section && selectedStudent.section !== "N/A"
+                              ? ` · Sec. ${selectedStudent.section}`
+                              : ""}
+                          </span>
                         </p>
                       </div>
-                      <div className="res-summary-stats">
-                        <div>
-                          <span>Total Offenses</span>
-                          <strong>{selectedStudent.offense_count}</strong>
-                        </div>
-                        <div>
-                          <span>Prior Resolutions</span>
-                          <strong>{selectedStudent.resolution_count}</strong>
-                        </div>
+
+                      <div className="res-summary-actions">
+                        <button
+                          type="button"
+                          className="res-btn-secondary res-btn-sm"
+                          disabled={!selectedStudent.student_id}
+                          title={
+                            selectedStudent.student_id
+                              ? "Open full student disciplinary profile"
+                              : "Student master ID not linked"
+                          }
+                          onClick={() => handleOpenStudentRecord(selectedStudent.student_id)}
+                        >
+                          <UserRound size={14} aria-hidden="true" />
+                          <span>View Student Record</span>
+                        </button>
                       </div>
                     </div>
 
+                    {/* Miller's Law: 4-Block Scannable KPI Summary */}
+                    <div className="res-kpi-strip" aria-label="Selected student offense metrics">
+                      <div className="res-kpi-cell">
+                        <span className="res-kpi-label">Total Offenses</span>
+                        <strong className="res-kpi-val">{selectedStudent.offense_count}</strong>
+                      </div>
+                      <div className="res-kpi-cell">
+                        <span className="res-kpi-label">Consecutive Streak</span>
+                        <strong className={`res-kpi-val${selectedStreak >= 3 ? " is-alert" : ""}`}>
+                          {selectedStreak}
+                        </strong>
+                      </div>
+                      <div className="res-kpi-cell">
+                        <span className="res-kpi-label">Active Unresolved</span>
+                        <strong className="res-kpi-val">{selectedStudent.active_offense_count}</strong>
+                      </div>
+                      <div className="res-kpi-cell">
+                        <span className="res-kpi-label">Prior Resolutions</span>
+                        <strong className="res-kpi-val">{selectedStudent.resolution_count}</strong>
+                      </div>
+                    </div>
+
+                    {/* Consecutive Offense Chronology & Sanctions Table */}
                     <div className="res-offenses-box">
                       <button
                         type="button"
-                        className="res-box-title res-box-toggle"
+                        className="res-box-toggle"
                         onClick={() => setShowOffensesHistory((prev) => !prev)}
                       >
-                        <span>
-                          Chronological Offense History ({selectedStudent.offenses.length})
+                        <span className="res-box-title-text">
+                          Chronological Offense Records ({selectedStudent.offenses.length})
                         </span>
-                        <span className="res-box-toggle-pill">
-                          {showOffensesHistory ? "Hide List" : "Show List"}
+                        <span className="res-box-toggle-tag">
+                          {showOffensesHistory ? "Hide Records" : "Show Records"}
                         </span>
                       </button>
+
                       {showOffensesHistory && (
                         <div className="res-offenses-timeline">
                           <div className="res-offense-head">
                             <span>Order</span>
-                            <span>Violation &amp; Details</span>
-                            <span>Reference</span>
-                            <span>Incident Date</span>
-                            <span style={{ textAlign: "center" }}>Status</span>
+                            <span>Violation &amp; Description</span>
+                            <span>Ref</span>
+                            <span>Sanction</span>
+                            <span>Date</span>
+                            <span>Status</span>
                           </div>
-                          {selectedStudent.offenses.map((offense, idx) => (
-                            <div key={offense.violation_id} className="res-offense-row">
-                              <span className="res-offense-seq">
-                                {formatOrdinalLabel(offense.offense_number || idx + 1)}
-                              </span>
-                              <div className="res-offense-main">
-                                <strong>{offense.violation_type}</strong>
-                                {offense.specific_violation &&
-                                  offense.specific_violation.trim().toLowerCase() !==
-                                  offense.violation_type.trim().toLowerCase() && (
-                                    <small>{offense.specific_violation}</small>
+                          {selectedStudent.offenses.map((offense, idx) => {
+                            const refLabel = offense.complaint_id
+                              ? formatCaseReference(
+                                  offense.complaint_id,
+                                  offense.violation_type,
+                                  offense.specific_violation,
+                                )
+                              : `VIO-${offense.violation_id}`;
+                            const hasDistinctDetail =
+                              Boolean(offense.specific_violation) &&
+                              offense.specific_violation!.trim().toLowerCase() !==
+                                offense.violation_type.trim().toLowerCase();
+                            const isClosed = offense.status.toLowerCase() === "resolved";
+                            return (
+                              <div key={offense.violation_id} className="res-offense-row">
+                                <span className="res-offense-seq">
+                                  {formatOrdinalLabel(offense.offense_number || idx + 1)}
+                                </span>
+                                <div className="res-offense-main">
+                                  <strong>{offense.violation_type}</strong>
+                                  {hasDistinctDetail && <small>{offense.specific_violation}</small>}
+                                </div>
+                                <div className="res-offense-ref-cell">
+                                  {offense.complaint_id ? (
+                                    <button
+                                      type="button"
+                                      className="res-case-link"
+                                      title="Open investigation case report"
+                                      onClick={() => handleOpenCaseReport(offense.complaint_id)}
+                                    >
+                                      <span>{refLabel}</span>
+                                      <ArrowUpRight size={11} aria-hidden="true" />
+                                    </button>
+                                  ) : (
+                                    <span className="res-offense-ref">{refLabel}</span>
                                   )}
+                                </div>
+                                <span
+                                  className="res-offense-sanction"
+                                  title={offense.sanction || "No sanction recorded"}
+                                >
+                                  {offense.sanction || "Pending"}
+                                </span>
+                                <span className="res-offense-date">
+                                  {formatShortDate(offense.date_of_incident)}
+                                </span>
+                                <span className={`res-offense-status ${isClosed ? "is-closed" : "is-open"}`}>
+                                  {offense.status}
+                                </span>
                               </div>
-                              <span className="res-offense-ref">
-                                {offense.complaint_id
-                                  ? formatCaseReference(
-                                    offense.complaint_id,
-                                    offense.violation_type,
-                                    offense.specific_violation,
-                                  )
-                                  : `VIO-${offense.violation_id}`}
-                              </span>
-                              <span className="res-offense-date">
-                                {formatShortDate(offense.date_of_incident)}
-                              </span>
-                              <span
-                                className={`res-offense-status ${offense.status.toLowerCase() === "resolved" ? "is-closed" : "is-open"
-                                  }`}
-                              >
-                                {offense.status}
-                              </span>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       )}
                     </div>
@@ -675,7 +846,7 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
                           required
                         />
                       </div>
-                      <div className="res-field res-field-sm">
+                      <div className="res-field">
                         <label htmlFor="res-effective-input">Effective Date</label>
                         <UnifiedDatePicker
                           id="res-effective-input"
@@ -693,8 +864,9 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
                           <button
                             type="button"
                             key={preset}
-                            className={`res-preset-chip${disciplinaryAction === preset ? " is-active" : ""
-                              }`}
+                            className={`res-preset-chip${
+                              disciplinaryAction === preset ? " is-active" : ""
+                            }`}
                             onClick={() => handleApplyActionPreset(preset)}
                           >
                             {preset}
@@ -714,12 +886,9 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
                     <div className="res-field">
                       <div className="res-label-row">
                         <label htmlFor="res-summary-input">
-                          Formal Resolution Findings &amp; Narrative (WHEREAS / NOW THEREFORE)
-                          <span className="res-tab-hint">
-                            {" "}
-                            &bull; Word-style Bold, Italic, Underline, Size, Align, Spacing &amp; Tab reflect in PDF
-                          </span>
+                          Formal Resolution Narrative (WHEREAS / NOW THEREFORE)
                         </label>
+                        <span className="res-tab-hint">Formatting synced to PDF export</span>
                       </div>
                       <RichResolutionEditor
                         id="res-summary-input"
@@ -749,7 +918,7 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
                     </div>
                   </div>
 
-                  <div className="res-form-footer">
+                  <footer className="res-form-footer">
                     <label className="res-checkbox-row">
                       <input
                         type="checkbox"
@@ -766,18 +935,21 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
                       <button
                         type="button"
                         className="res-btn-secondary"
-                        onClick={handleAnimatedClose}
+                        onClick={requestClose}
                         disabled={submitting}
                       >
                         Cancel
                       </button>
                       <button type="submit" className="res-btn-primary" disabled={submitting}>
-                        {submitting
-                          ? "Saving & Generating PDF..."
-                          : "Save & Generate Signed Resolution PDF"}
+                        <FileText size={14} aria-hidden="true" />
+                        <span>
+                          {submitting
+                            ? "Saving & Generating PDF..."
+                            : "Save & Generate Resolution PDF"}
+                        </span>
                       </button>
                     </div>
-                  </div>
+                  </footer>
                 </form>
               )}
             </div>
@@ -785,50 +957,95 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
         ) : (
           <div className="res-archive-pane">
             <div className="res-archive-toolbar">
-              <input
-                type="search"
-                className="res-search-input"
-                aria-label="Search issued resolutions archive"
-                placeholder="Search by resolution number, student name, ID, or sanction..."
-                value={archiveQuery}
-                onChange={(e) => setArchiveQuery(e.target.value)}
-              />
+              <div className="res-search-box" style={{ maxWidth: 420 }}>
+                <Search size={14} className="res-search-icon" aria-hidden="true" />
+                <input
+                  type="search"
+                  className="res-search-input"
+                  aria-label="Search issued resolutions archive"
+                  placeholder="Search resolution number, student, ID, or sanction..."
+                  value={archiveQuery}
+                  onChange={(e) => setArchiveQuery(e.target.value)}
+                />
+              </div>
             </div>
-            <div className="res-archive-list">
+
+            <div className="res-archive-table-wrap">
               {filteredArchive.length === 0 ? (
                 <div className="res-empty-state res-empty-lg">
-                  No disciplinary resolutions have been issued yet.
+                  No disciplinary resolutions match the current archive view.
                 </div>
               ) : (
-                filteredArchive.map((item) => (
-                  <div key={item.resolution_id} className="res-archive-card">
-                    <div className="res-archive-card-main">
-                      <div className="res-archive-card-top">
-                        <span className="res-issued-pill">{item.resolution_number}</span>
-                        <strong>{item.student_name}</strong>
-                        <span className="res-offense-count-pill">{item.offense_count} Offenses</span>
-                      </div>
-                      <div className="res-archive-action">{item.disciplinary_action}</div>
-                      <div className="res-archive-meta">
-                        <span>{item.student_number || "N/A"}</span>
-                        <span>&bull;</span>
-                        <span>{item.department || "College"}</span>
-                        <span>&bull;</span>
-                        <span>Effective {formatShortDate(item.effective_date)}</span>
-                        <span>&bull;</span>
-                        <span>Signed by {item.issued_by_name || "Super Admin"}</span>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      className="res-btn-primary"
-                      disabled={downloadingId === item.resolution_id}
-                      onClick={() => void handleDownloadArchivedPdf(item)}
-                    >
-                      {downloadingId === item.resolution_id ? "Generating..." : "Download PDF"}
-                    </button>
-                  </div>
-                ))
+                <table className="res-archive-table">
+                  <colgroup>
+                    <col style={{ width: "16%" }} />
+                    <col style={{ width: "24%" }} />
+                    <col style={{ width: "29%" }} />
+                    <col style={{ width: "13%" }} />
+                    <col style={{ width: "18%" }} />
+                  </colgroup>
+                  <thead>
+                    <tr>
+                      <th>Resolution #</th>
+                      <th>Student</th>
+                      <th>Disciplinary Action</th>
+                      <th>Effective Date</th>
+                      <th style={{ textAlign: "right" }}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredArchive.map((item) => (
+                      <tr key={item.resolution_id}>
+                        <td>
+                          <span className="res-issued-pill res-mono">{item.resolution_number}</span>
+                        </td>
+                        <td>
+                          <div className="res-archive-student">{item.student_name}</div>
+                          <div className="res-archive-sub">
+                            <span className="res-mono">{item.student_number || "N/A"}</span>
+                            <span>&bull;</span>
+                            <span>{item.department || "College"}</span>
+                          </div>
+                        </td>
+                        <td>
+                          <div className="res-archive-action-cell">{item.disciplinary_action}</div>
+                          <span className="res-offense-count-pill">
+                            {item.offense_count} Offenses
+                          </span>
+                        </td>
+                        <td className="res-mono" style={{ fontSize: 12, color: "#334155" }}>
+                          {formatShortDate(item.effective_date)}
+                        </td>
+                        <td style={{ textAlign: "right" }}>
+                          <div className="res-archive-row-actions">
+                            {item.student_id && (
+                              <button
+                                type="button"
+                                className="res-btn-secondary res-btn-icon"
+                                title="Open student profile"
+                                aria-label={`Open profile for ${item.student_name}`}
+                                onClick={() => handleOpenStudentRecord(item.student_id)}
+                              >
+                                <UserRound size={14} aria-hidden="true" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="res-btn-primary res-btn-sm"
+                              disabled={downloadingId === item.resolution_id}
+                              onClick={() => void handleDownloadArchivedPdf(item)}
+                            >
+                              <Download size={13} aria-hidden="true" />
+                              <span>
+                                {downloadingId === item.resolution_id ? "Generating..." : "PDF"}
+                              </span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               )}
             </div>
           </div>

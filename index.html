@@ -6,10 +6,115 @@
   <link rel="icon" type="image/png" href="./src/assets/marcellino.png" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Standalone Student Violation Monitoring System</title>
+  <style>
+    #svms-preboot {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: #f6f7f9;
+      font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+      color: #0f172a;
+      user-select: none;
+      -webkit-user-drag: none;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    #svms-preboot * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-user-drag: none;
+    }
+
+    @keyframes preBootSpin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
+    @keyframes preBootCounterSpin {
+      to {
+        transform: rotate(-360deg);
+      }
+    }
+
+    #svms-preboot .pre-loader {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+      text-align: center;
+    }
+
+    #svms-preboot .pre-ring-stage {
+      position: relative;
+      width: 64px;
+      height: 64px;
+      display: grid;
+      place-items: center;
+    }
+
+    #svms-preboot .pre-ring-outer {
+      position: absolute;
+      inset: 0;
+      width: 64px;
+      height: 64px;
+      animation: preBootSpin 750ms linear infinite;
+    }
+
+    #svms-preboot .pre-ring-inner {
+      width: 42px;
+      height: 42px;
+      animation: preBootCounterSpin 1100ms linear infinite;
+    }
+
+    #svms-preboot .pre-ring-dot {
+      position: absolute;
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      background: #12472d;
+    }
+
+    #svms-preboot .pre-ring-label {
+      min-height: 18px;
+      font-size: 12.5px;
+      font-weight: 500;
+      letter-spacing: 0.01em;
+      color: #475569;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      #svms-preboot .pre-ring-outer,
+      #svms-preboot .pre-ring-inner {
+        animation: none !important;
+      }
+    }
+  </style>
 </head>
 
 <body>
-  <div id="root"></div>
+  <div id="root">
+    <div id="svms-preboot">
+      <div class="pre-loader" role="status" aria-label="System startup status" aria-live="polite">
+        <div class="pre-ring-stage" aria-hidden="true">
+          <svg class="pre-ring-outer" viewBox="0 0 64 64" fill="none">
+            <circle cx="32" cy="32" r="28" stroke="#d3e4d9" stroke-width="2.75" />
+            <path d="M32 4A28 28 0 0 1 60 32" stroke="#12472d" stroke-width="2.75" stroke-linecap="round" />
+          </svg>
+          <svg class="pre-ring-inner" viewBox="0 0 42 42" fill="none">
+            <circle cx="21" cy="21" r="17" stroke="rgba(16, 185, 129, 0.22)" stroke-width="2.25" />
+            <path d="M21 4A17 17 0 0 1 38 21" stroke="#10b981" stroke-width="2.25" stroke-linecap="round" />
+          </svg>
+          <span class="pre-ring-dot"></span>
+        </div>
+        <span class="pre-ring-label">Loading workspace…</span>
+      </div>
+    </div>
+  </div>
   <script type="module" src="/src/main.tsx"></script>
 </body>
 

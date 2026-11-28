@@ -4000,7 +4000,7 @@ const departmentGroup = (value) => {
         const allowedPrefixes = [
           "/logout", "/auth/recovery", "/auth/2fa", "/auth/sessions", "/profile", "/activity-logs", "/academic-period", "/students",
           "/assigned-officers", "/violations", "/complaints", "/investigations",
-          "/violation-types", "/dashboard/", "/complaint-evidence", "/handbook",
+          "/violation-types", "/dashboard/", "/complaint-evidence", "/handbook", "/notifications",
         ];
         const isAllowedReadSignatory = method === "GET" && path === "/super-admin/signatory";
         if (path === "/dashboard/metrics") {
@@ -10060,6 +10060,21 @@ const loadRepeatOffendersWithOffenses = async ({
     const activeOffenses = group.offenses.filter(
       (item) => !isClosedViolationStatus(item.status),
     ).length;
+
+    let trailingActiveStreak = 0;
+    let maxConsecutiveStreak = 0;
+    for (const item of group.offenses) {
+      if (!isClosedViolationStatus(item.status)) {
+        trailingActiveStreak += 1;
+        if (trailingActiveStreak > maxConsecutiveStreak) {
+          maxConsecutiveStreak = trailingActiveStreak;
+        }
+      } else {
+        trailingActiveStreak = 0;
+      }
+    }
+    const consecutiveOffenseCount = Math.max(trailingActiveStreak, maxConsecutiveStreak);
+
     const candidateKeys = [
       group.key,
       group.student_id ? `id:${group.student_id}` : null,
@@ -10087,6 +10102,10 @@ const loadRepeatOffendersWithOffenses = async ({
       offense_count: group.offenses.length,
       active_offense_count: activeOffenses,
       resolved_offense_count: group.offenses.length - activeOffenses,
+      consecutive_offense_count: consecutiveOffenseCount,
+      consecutive_active_streak: trailingActiveStreak,
+      max_consecutive_streak: maxConsecutiveStreak,
+      is_consecutive_flagged: consecutiveOffenseCount >= 3,
       latest_offense_date:
         group.offenses[group.offenses.length - 1]?.date_of_incident || "",
       resolution_count: studentResolutions.length,
@@ -12217,7 +12236,15 @@ const detailedIncidents = incidents.map((item) => {
   const witnesses = witnessesByComplaint.get(item.complaint_id) || [];
   const investigation = latestInvestigationByComplaint.get(item.complaint_id);
 
-  const dept = item.complainant_department || item.student_department || "General";
+  const respondentDept = respondents.find((r) => String(r.department || "").trim())?.department || "";
+  const victimDept = victims.find((v) => String(v.department || "").trim())?.department || "";
+  const rawDept =
+    respondentDept ||
+    victimDept ||
+    item.complainant_department ||
+    item.student_department ||
+    "General";
+  const dept = normalizeDepartmentValue(rawDept) || rawDept;
   const decryptedDetails = decryptVaultText(item.complaint_details);
   const decryptedRemarks = decryptVaultText(item.additional_remarks);
   return {

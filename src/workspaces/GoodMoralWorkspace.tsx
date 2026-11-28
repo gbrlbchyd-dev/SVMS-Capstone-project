@@ -38,8 +38,13 @@ import mfmcCrest from "../assets/marcellino.png";
 import alaminosCrest from "../assets/alaminos.png";
 import type { jsPDF } from "jspdf";
 import { loadAcademicPeriod } from "../lib/academicPeriod";
+import { CASE_OFFENSE_THEMES, classifyCaseOffense, formatCaseReference } from "../lib/caseSeverity";
 import { cachedFetchJson } from "../lib/fetchCache";
-import type { GoodMoralClearanceState, GoodMoralStudentRecord } from "../lib/goodMoralPdf";
+import type {
+  GoodMoralClearanceState,
+  GoodMoralPendingCaseItem,
+  GoodMoralStudentRecord,
+} from "../lib/goodMoralPdf";
 import { logActivity } from "../lib/logActivity";
 import { REPORT_ROLE_CONFIG, type ReportRole, useReportSubmoduleSwitch, useGlidingThumb } from "../lib/reportNavigation";
 import { getStudentIdFieldLabel } from "../lib/studentNumber";
@@ -93,6 +98,14 @@ function deptMatchesFilter(studentDept: string, filterDept: string): boolean {
 
 function normalizeStatusText(raw?: string | null): string {
   return String(raw || "").trim().toLowerCase();
+}
+
+function formatPendingCaseDate(raw?: string | null): string {
+  const s = String(raw || "").trim();
+  if (!s) return "Active";
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return s;
+  return d.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "2-digit" });
 }
 
 export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
@@ -190,9 +203,25 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
         setSchoolYear(acad.schoolYear.trim());
       }
 
-      // Index resolved & active counts from violations
+      // Index resolved, active counts & itemized pending cases from violations and complaints
       const violationStatsById = new Map<number, { active: number; resolved: number }>();
       const violationStatsByNo = new Map<string, { active: number; resolved: number }>();
+      const pendingById = new Map<number, GoodMoralPendingCaseItem[]>();
+      const pendingByNo = new Map<string, GoodMoralPendingCaseItem[]>();
+      const linkedPendingComplaintKeys = new Set<string>();
+
+      const pushPendingItem = (sid: number, sno: string, item: GoodMoralPendingCaseItem) => {
+        if (sid > 0) {
+          const list = pendingById.get(sid) || [];
+          if (!list.some((x) => x.id === item.id)) list.push(item);
+          pendingById.set(sid, list);
+        }
+        if (sno) {
+          const list = pendingByNo.get(sno) || [];
+          if (!list.some((x) => x.id === item.id)) list.push(item);
+          pendingByNo.set(sno, list);
+        }
+      };
 
       const bump = (
         map: Map<number, { active: number; resolved: number }>,
@@ -221,11 +250,13 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
       // Track violations linked by complaint_id so resolved violations also clear complaint standing
       const complaintViolStats = new Map<number, { total: number; active: number }>();
 
-      for (const v of rawViolations) {
+      rawViolations.forEach((v, idx) => {
         const sid = Number(v.student_id) || 0;
         const sno = String(v.student_number || "").trim().toLowerCase();
         const cid = Number(v.complaint_id) || 0;
-        const status = normalizeStatusText(String(v.investigation_status || v.status || ""));
+        const vid = Number(v.violation_id) || idx + 1;
+        const rawStatus = String(v.investigation_status || v.status || "").trim();
+        const status = normalizeStatusText(rawStatus);
         const resolved = isResolvedCaseStatus(status) || status === "cleared";
         bump(violationStatsById, sid, resolved);
         if (sno) bumpStr(violationStatsByNo, sno, resolved);
@@ -235,7 +266,32 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
           if (!resolved) curC.active += 1;
           complaintViolStats.set(cid, curC);
         }
-      }
+        if (!resolved && (sid > 0 || sno)) {
+          const offenseTitle = String(v.violation_type || "Recorded Violation").trim();
+          const specificDetails = String(v.specific_violation || "").trim();
+          const theme = classifyCaseOffense(offenseTitle, specificDetails, String(v.case_reference_no || ""));
+          const caseRef = formatCaseReference(
+            cid > 0 ? cid : vid,
+            offenseTitle,
+            specificDetails,
+            typeof v.case_reference_no === "string" ? v.case_reference_no : undefined,
+          );
+          if (cid > 0) {
+            if (sid > 0) linkedPendingComplaintKeys.add(`id:${sid}:c:${cid}`);
+            if (sno) linkedPendingComplaintKeys.add(`no:${sno}:c:${cid}`);
+          }
+          pushPendingItem(sid, sno, {
+            id: `v-${vid}`,
+            source: "violation",
+            caseRef,
+            offenseTitle,
+            specificDetails: specificDetails || undefined,
+            tierCode: theme.code,
+            dateLabel: formatPendingCaseDate(String(v.date_of_incident || v.created_at || "")),
+            status: rawStatus || "Pending",
+          });
+        }
+      });
 
       // Index pending & resolved formal complaints per respondent
       const activeInvById = new Map<number, number>();
@@ -248,7 +304,7 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
         const inv = (c.investigation && typeof c.investigation === "object"
           ? c.investigation
           : {}) as Record<string, unknown>;
-        const invStatus = String(inv.current_status || c.investigation_status || "");
+        const invStatus = String(inv.current_status || c.investigation_status || c.status || "").trim();
         const linkedStats = cid > 0 ? complaintViolStats.get(cid) : undefined;
         const allLinkedViolationsResolved = Boolean(linkedStats && linkedStats.total > 0 && linkedStats.active === 0);
         const resolved = isResolvedCaseStatus(invStatus) || allLinkedViolationsResolved;
@@ -263,6 +319,31 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
           } else {
             if (rId) activeInvById.set(rId, (activeInvById.get(rId) || 0) + 1);
             if (rNo) activeInvByNo.set(rNo, (activeInvByNo.get(rNo) || 0) + 1);
+
+            const alreadyTrackedByViol =
+              (rId > 0 && linkedPendingComplaintKeys.has(`id:${rId}:c:${cid}`)) ||
+              (rNo && linkedPendingComplaintKeys.has(`no:${rNo}:c:${cid}`));
+            if (!alreadyTrackedByViol && (rId > 0 || rNo)) {
+              const offenseTitle = String(c.violation_type || c.category || "Pending Incident Report").trim();
+              const specificDetails = String(c.complaint_details || c.specific_violation || "").trim();
+              const theme = classifyCaseOffense(offenseTitle, specificDetails, String(c.case_reference_no || ""));
+              const caseRef = formatCaseReference(
+                cid,
+                offenseTitle,
+                specificDetails,
+                typeof c.case_reference_no === "string" ? c.case_reference_no : undefined,
+              );
+              pushPendingItem(rId, rNo, {
+                id: `c-${cid}`,
+                source: "complaint",
+                caseRef,
+                offenseTitle,
+                specificDetails: specificDetails || undefined,
+                tierCode: theme.code,
+                dateLabel: formatPendingCaseDate(String(c.date_of_incident || c.created_at || "")),
+                status: invStatus || "Pending Review",
+              });
+            }
           }
         }
       }
@@ -287,10 +368,18 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
         );
         const resolvedCaseCount = resolvedViolations + resolvedComplaints;
 
+        const mergedPending: GoodMoralPendingCaseItem[] = [];
+        const seenPendingIds = new Set<string>();
+        [...(pendingById.get(studentId) || []), ...(numKey ? pendingByNo.get(numKey) || [] : [])].forEach((item) => {
+          if (seenPendingIds.has(item.id)) return;
+          seenPendingIds.add(item.id);
+          mergedPending.push(item);
+        });
+
         let clearanceState: GoodMoralClearanceState = "cleared_clean";
         let clearanceReason = "No recorded violations or pending complaints";
 
-        if (activeViolations > 0 || activeInvestigations > 0) {
+        if (activeViolations > 0 || activeInvestigations > 0 || mergedPending.length > 0) {
           clearanceState = "blocked";
           const parts: string[] = [];
           if (activeViolations > 0) {
@@ -299,7 +388,18 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
           if (activeInvestigations > 0) {
             parts.push(`${activeInvestigations} pending case${activeInvestigations === 1 ? "" : "s"}`);
           }
-          clearanceReason = parts.join(" • ");
+          clearanceReason = parts.join(" • ") || `${mergedPending.length} pending case${mergedPending.length === 1 ? "" : "s"}`;
+          if (mergedPending.length === 0) {
+            mergedPending.push({
+              id: `summary-${studentId}`,
+              source: activeViolations > 0 ? "violation" : "complaint",
+              caseRef: "ON RECORD",
+              offenseTitle: clearanceReason,
+              tierCode: "LO",
+              dateLabel: "Active",
+              status: "Pending",
+            });
+          }
         } else if (resolvedCaseCount > 0) {
           clearanceState = "cleared_resolved";
           clearanceReason = `${resolvedCaseCount} prior record${resolvedCaseCount === 1 ? "" : "s"} resolved`;
@@ -321,6 +421,7 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
           totalHistoryCount: activeViolations + activeInvestigations + resolvedCaseCount,
           clearanceState,
           clearanceReason,
+          pendingCases: mergedPending,
           created_at: String(s.created_at || ""),
         };
       });
@@ -406,7 +507,8 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
         return false;
       }
       if (q) {
-        const hay = `${s.full_name ?? ""} ${s.student_number ?? ""} ${s.department ?? ""} ${s.year_level ?? ""} ${s.strand ?? ""} ${s.section ?? ""} ${s.clearanceReason ?? ""}`.toLowerCase();
+        const pendingHay = (s.pendingCases || []).map((c) => `${c.caseRef} ${c.offenseTitle} ${c.status}`).join(" ");
+        const hay = `${s.full_name ?? ""} ${s.student_number ?? ""} ${s.department ?? ""} ${s.year_level ?? ""} ${s.strand ?? ""} ${s.section ?? ""} ${s.clearanceReason ?? ""} ${pendingHay}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -446,9 +548,14 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
     return filteredAndSorted.slice(start, start + pageSize);
   }, [filteredAndSorted, safePage, pageSize]);
 
+  const canIssueStudent = useCallback(
+    (student: GoodMoralStudentRecord) => isSuperAdmin || student.clearanceState !== "blocked",
+    [isSuperAdmin],
+  );
+
   const pageEligibleIds = useMemo(
-    () => paginatedStudents.filter((s) => s.clearanceState !== "blocked").map((s) => s.student_id),
-    [paginatedStudents],
+    () => paginatedStudents.filter(canIssueStudent).map((s) => s.student_id),
+    [paginatedStudents, canIssueStudent],
   );
 
   const allPageEligibleSelected =
@@ -476,13 +583,13 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
   };
 
   const selectedEligibleStudents = useMemo(
-    () => students.filter((s) => selectedIds.has(s.student_id) && s.clearanceState !== "blocked"),
-    [students, selectedIds],
+    () => students.filter((s) => selectedIds.has(s.student_id) && canIssueStudent(s)),
+    [students, selectedIds, canIssueStudent],
   );
 
   const eligibleFilteredIds = useMemo(
-    () => filteredAndSorted.filter((s) => s.clearanceState !== "blocked").map((s) => s.student_id),
-    [filteredAndSorted],
+    () => filteredAndSorted.filter(canIssueStudent).map((s) => s.student_id),
+    [filteredAndSorted, canIssueStudent],
   );
 
   const selectAllFilteredEligible = () => {
@@ -499,7 +606,7 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
     purposeValue: string,
     remarksValue: string,
   ) => {
-    if (student.clearanceState === "blocked") {
+    if (!canIssueStudent(student)) {
       setToast({
         kind: "error",
         title: "Clearance Blocked",
@@ -518,18 +625,27 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
         remarks: remarksValue,
       });
 
+      const pendingCount = student.pendingCases?.length || 0;
+      const pendingRefs = (student.pendingCases || []).map((c) => c.caseRef).filter(Boolean).join(", ");
+      const overrideNote = pendingCount > 0
+        ? ` · Super Admin Override (${pendingCount} Pending Case(s)${pendingRefs ? `: ${pendingRefs}` : ""})`
+        : "";
+
       await logActivity({
         action: "download",
         performed_by: actorName,
         affected: `Good Moral Certificate: ${student.full_name} (${student.student_number || "N/A"})`,
-        detail: `Issued Certificate of Good Moral Character (${controlNo}) for ${student.department} · Purpose: ${purposeValue} · SY ${schoolYear}`,
+        detail: `Issued Certificate of Good Moral Character (${controlNo}) for ${student.department} · Purpose: ${purposeValue} · SY ${schoolYear}${overrideNote}`,
       });
 
       setIssuedSessionCount((n) => n + 1);
       setToast({
         kind: "success",
-        title: "Good Moral Certificate Generated",
-        message: `Downloaded ${controlNo} for ${student.full_name} with official dry seal placement guide.`,
+        title: pendingCount > 0 ? "Provisional Certificate Generated" : "Good Moral Certificate Generated",
+        message:
+          pendingCount > 0
+            ? `Downloaded ${controlNo} for ${student.full_name} with ${pendingCount} pending case disclosure(s).`
+            : `Downloaded ${controlNo} for ${student.full_name} with official dry seal placement guide.`,
       });
       setPreviewStudent(null);
     } catch (err) {
@@ -548,7 +664,7 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
     purposeValue: string,
     remarksValue: string,
   ) => {
-    if (student.clearanceState === "blocked") {
+    if (!canIssueStudent(student)) {
       setToast({
         kind: "error",
         title: "Clearance Blocked",
@@ -601,11 +717,12 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
         onProgress: (current, total) => setBatchProgress({ current, total }),
       });
 
+      const pendingSelected = selectedEligibleStudents.filter((s) => (s.pendingCases?.length || 0) > 0).length;
       await logActivity({
         action: "download",
         performed_by: actorName,
         affected: `Good Moral Certificate Batch (${selectedEligibleStudents.length} students)`,
-        detail: `Issued ${selectedEligibleStudents.length} Good Moral Certificate PDF(s) (${controlNos.slice(0, 5).join(", ")}${controlNos.length > 5 ? "..." : ""}) · Purpose: ${resolvedPurpose} · SY ${schoolYear}`,
+        detail: `Issued ${selectedEligibleStudents.length} Good Moral Certificate PDF(s) (${controlNos.slice(0, 5).join(", ")}${controlNos.length > 5 ? "..." : ""}) · Purpose: ${resolvedPurpose} · SY ${schoolYear}${pendingSelected > 0 ? ` · ${pendingSelected} with Pending Case Disclosure` : ""}`,
       });
 
       setIssuedSessionCount((n) => n + selectedEligibleStudents.length);
@@ -822,9 +939,13 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                         type="button"
                         className="rpt-btn rpt-btn-secondary rpt-btn-sm"
                         onClick={selectAllFilteredEligible}
-                        title="Select every eligible student matching current filters across all pages"
+                        title={
+                          isSuperAdmin
+                            ? "Select every student matching current filters across all pages"
+                            : "Select every eligible student matching current filters across all pages"
+                        }
                       >
-                        Select All Eligible ({eligibleFilteredIds.length})
+                        {isSuperAdmin ? `Select All (${eligibleFilteredIds.length})` : `Select All Eligible (${eligibleFilteredIds.length})`}
                       </button>
                     )}
                     {selectedEligibleStudents.length > 0 && (
@@ -1156,7 +1277,10 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                         </tr>
                       ) : (
                         paginatedStudents.map((student) => {
-                          const isBlocked = student.clearanceState === "blocked";
+                          const isPendingClearance = student.clearanceState === "blocked";
+                          const isIssuanceBlocked = isPendingClearance && !isSuperAdmin;
+                          const pendingCases = student.pendingCases || [];
+                          const firstPending = pendingCases[0];
                           const isSelected = selectedIds.has(student.student_id);
                           const levelSection = [
                             student.year_level,
@@ -1179,14 +1303,16 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                                   type="checkbox"
                                   aria-label={`Select ${student.full_name} for batch certificate`}
                                   checked={isSelected}
-                                  disabled={isBlocked}
+                                  disabled={isIssuanceBlocked}
                                   title={
-                                    isBlocked
+                                    isIssuanceBlocked
                                       ? "Blocked — resolve active violations first"
-                                      : "Include in batch Good Moral export"
+                                      : isPendingClearance
+                                        ? "Include in batch export (with pending case disclosure)"
+                                        : "Include in batch Good Moral export"
                                   }
                                   onChange={() => toggleSelectOne(student.student_id)}
-                                  style={{ cursor: isBlocked ? "not-allowed" : "pointer" }}
+                                  style={{ cursor: isIssuanceBlocked ? "not-allowed" : "pointer" }}
                                 />
                               </td>
                               <td>
@@ -1234,18 +1360,38 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                                     Cleared (Resolved)
                                   </span>
                                 ) : (
-                                  <span
-                                    className="rpt-badge"
-                                    style={{
-                                      background: "#fef2f2",
-                                      color: "#b91c1c",
-                                      border: "1px solid #fecaca",
-                                    }}
-                                    title={student.clearanceReason}
-                                  >
-                                    <AlertTriangle size={12} aria-hidden="true" />
-                                    {student.clearanceReason}
-                                  </span>
+                                  <div style={{ display: "grid", gap: 3, whiteSpace: "normal" }}>
+                                    <span
+                                      className="rpt-badge"
+                                      style={{
+                                        background: "#fef2f2",
+                                        color: "#b91c1c",
+                                        border: "1px solid #fecaca",
+                                        width: "fit-content",
+                                      }}
+                                      title={student.clearanceReason}
+                                    >
+                                      <AlertTriangle size={12} aria-hidden="true" />
+                                      {student.clearanceReason}
+                                    </span>
+                                    {firstPending && (
+                                      <span
+                                        style={{
+                                          fontSize: 11.5,
+                                          color: "#7f1d1d",
+                                          lineHeight: 1.3,
+                                          display: "-webkit-box",
+                                          WebkitLineClamp: 2,
+                                          WebkitBoxOrient: "vertical",
+                                          overflow: "hidden",
+                                        }}
+                                        title={pendingCases.map((c) => `${c.caseRef}: ${c.offenseTitle} (${c.status})`).join(" | ")}
+                                      >
+                                        <strong>{firstPending.caseRef}</strong> · {firstPending.offenseTitle}
+                                        {pendingCases.length > 1 ? ` (+${pendingCases.length - 1} more)` : ""}
+                                      </span>
+                                    )}
+                                  </div>
                                 )}
                               </td>
                               <td
@@ -1263,7 +1409,7 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                                     <Eye size={13} color="#047857" />
                                     <span>Preview</span>
                                   </button>
-                                  {isBlocked ? (
+                                  {isIssuanceBlocked ? (
                                     <button
                                       type="button"
                                       className="rpt-btn rpt-btn-secondary rpt-btn-sm"
@@ -1281,6 +1427,11 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                                       style={{ padding: "4px 8px" }}
                                       disabled={issuingId !== null}
                                       onClick={() => void handleGenerateSingle(student, resolvedPurpose, remarks)}
+                                      title={
+                                        isPendingClearance
+                                          ? "Issue Good Moral PDF with pending case disclosure"
+                                          : "Download official Good Moral PDF"
+                                      }
                                     >
                                       <Download size={13} color="#047857" />
                                       <span>{issuingId === student.student_id ? "..." : "PDF"}</span>
@@ -1366,7 +1517,7 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                         Includes a dedicated circular <strong>Official School Dry Seal</strong> placement label above the signatory block.
                       </li>
                       <li>
-                        Students with active violations or pending investigations are automatically blocked until resolved.
+                        Students with active violations or pending investigations are blocked for Department Sub-Admins; <strong>Super Admins</strong> can issue certificates with itemized pending case disclosure.
                       </li>
                       <li>
                         Every issued certificate is recorded in the immutable <strong>Activity Log</strong>.
@@ -1416,7 +1567,7 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
               <button
                 type="button"
                 className="svms-popup-btn svms-popup-btn--secondary"
-                disabled={previewStudent.clearanceState === "blocked" || issuingId !== null}
+                disabled={!canIssueStudent(previewStudent) || issuingId !== null}
                 onClick={() =>
                   void handlePreviewSinglePdf(previewStudent, modalResolvedPurpose, modalRemarks)
                 }
@@ -1427,7 +1578,7 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
               <button
                 type="button"
                 className="svms-popup-btn svms-popup-btn--primary"
-                disabled={previewStudent.clearanceState === "blocked" || issuingId !== null}
+                disabled={!canIssueStudent(previewStudent) || issuingId !== null}
                 onClick={() =>
                   void handleGenerateSingle(previewStudent, modalResolvedPurpose, modalRemarks)
                 }
@@ -1436,9 +1587,11 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                 <span>
                   {issuingId === previewStudent.student_id
                     ? "Generating PDF..."
-                    : previewStudent.clearanceState === "blocked"
+                    : !canIssueStudent(previewStudent)
                       ? "Clearance Blocked"
-                      : "Generate Official PDF"}
+                      : previewStudent.clearanceState === "blocked"
+                        ? "Issue with Pending Case(s)"
+                        : "Generate Official PDF"}
                 </span>
               </button>
             </>
@@ -1475,7 +1628,9 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                   }}
                 >
                   {previewStudent.clearanceState === "blocked"
-                    ? "Issuance Blocked — Pending Clearance"
+                    ? isSuperAdmin
+                      ? "Super Admin Override — Pending Case(s) Will Be Disclosed"
+                      : "Issuance Blocked — Pending Clearance"
                     : previewStudent.clearanceState === "cleared_resolved"
                       ? "Eligible — Prior Records Resolved"
                       : "Eligible — Clean Disciplinary Record"}
@@ -1488,6 +1643,101 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                 {formatCertificateControlNo(previewStudent)}
               </span>
             </div>
+
+            {((previewStudent.pendingCases && previewStudent.pendingCases.length > 0) ||
+              previewStudent.clearanceState === "blocked") && (
+              <div
+                style={{
+                  border: "1px solid #fecaca",
+                  borderRadius: 12,
+                  background: "#fffafa",
+                  overflow: "hidden",
+                }}
+              >
+                <div
+                  style={{
+                    padding: "9px 14px",
+                    background: "#fef2f2",
+                    borderBottom: "1px solid #fecaca",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 7, fontSize: 12, fontWeight: 700, color: "#991b1b" }}>
+                    <AlertTriangle size={14} aria-hidden="true" />
+                    <span>
+                      Pending Disciplinary Cases on Record ({previewStudent.pendingCases?.length || 1})
+                    </span>
+                  </div>
+                  <span style={{ fontSize: 11.5, color: "#7f1d1d" }}>
+                    {isSuperAdmin
+                      ? "Included cleanly on the issued Good Moral PDF"
+                      : "Must be resolved before Sub-Admin issuance"}
+                  </span>
+                </div>
+                <div style={{ display: "grid", gap: 8, padding: "10px 14px", maxHeight: 200, overflowY: "auto" }}>
+                  {(previewStudent.pendingCases && previewStudent.pendingCases.length > 0
+                    ? previewStudent.pendingCases
+                    : [
+                      {
+                        id: "fallback",
+                        source: "violation" as const,
+                        caseRef: "ON RECORD",
+                        offenseTitle: previewStudent.clearanceReason,
+                        tierCode: "LO" as const,
+                        dateLabel: "Active",
+                        status: "Pending",
+                      },
+                    ]
+                  ).map((item) => {
+                    const theme = CASE_OFFENSE_THEMES[item.tierCode] || CASE_OFFENSE_THEMES.LO;
+                    return (
+                      <div
+                        key={item.id}
+                        style={{
+                          display: "flex",
+                          alignItems: "flex-start",
+                          justifyContent: "space-between",
+                          gap: 10,
+                          padding: "8px 10px",
+                          borderRadius: 8,
+                          background: "#ffffff",
+                          border: "1px solid #fee2e2",
+                        }}
+                      >
+                        <div style={{ minWidth: 0, display: "grid", gap: 3 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                            <span
+                              className={`rpt-case-pill rpt-case-pill--${theme.code.toLowerCase()}`}
+                              style={{ fontSize: 11, padding: "1px 7px" }}
+                            >
+                              <span className="rpt-case-dot" />
+                              {item.caseRef}
+                            </span>
+                            <strong style={{ fontSize: 13, color: "#0f172a" }}>{item.offenseTitle}</strong>
+                          </div>
+                          {item.specificDetails &&
+                            item.specificDetails.toLowerCase() !== item.offenseTitle.toLowerCase() && (
+                              <div style={{ fontSize: 12, color: "#475569" }}>{item.specificDetails}</div>
+                            )}
+                        </div>
+                        <div style={{ textAlign: "right", flexShrink: 0, display: "grid", gap: 2 }}>
+                          <span style={{ fontSize: 11.5, fontWeight: 700, color: "#b45309" }}>
+                            {item.status}
+                          </span>
+                          <span className="rpt-cell-mono" style={{ fontSize: 11, color: "#64748b" }}>
+                            {item.dateLabel}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div
               style={{
@@ -1645,10 +1895,10 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                 {/* Institutional Header */}
                 <div style={{ display: "grid", gridTemplateColumns: "56px 1fr 56px", alignItems: "center", gap: 10, paddingBottom: 10, borderBottom: "1.5px solid #14532d" }}>
                   <img src={mfmcCrest} alt="MFMC Crest" style={{ width: 52, height: 52, objectFit: "contain", margin: "0 auto" }} />
-                  <div style={{ textAlign: "center", fontFamily: "Inter, sans-serif" }}>
+                  <div style={{ textAlign: "center", fontFamily: "Arial, sans-serif" }}>
                     <div style={{ fontSize: 9.5, letterSpacing: "0.08em", color: "#475569", textTransform: "uppercase" }}>Republic of the Philippines · Province of Laguna</div>
                     <div style={{ fontSize: 13.5, fontWeight: 800, color: "#14532d", letterSpacing: "0.02em", marginTop: 2 }}>MARCELINO FULE MEMORIAL COLLEGE</div>
-                    <div style={{ fontSize: 9.5, fontWeight: 600, color: "#0f172a", marginTop: 1 }}>Office of Student Affairs &amp; Guidance Services</div>
+                    <div style={{ fontSize: 9.5, fontWeight: 600, color: "#0f172a", marginTop: 1 }}>Guidance Office</div>
                     <div style={{ fontSize: 8.5, color: "#64748b" }}>Del Pilar St., Brgy. II, Alaminos, Laguna</div>
                   </div>
                   <img src={alaminosCrest} alt="Municipality Seal" style={{ width: 50, height: 50, objectFit: "contain", margin: "0 auto" }} />
@@ -1684,7 +1934,7 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                 </div>
 
                 {/* Formal Body */}
-                <div style={{ fontSize: 12.5, lineHeight: 1.65, color: "#0f172a", textAlign: "justify" }}>
+                <div style={{ fontSize: 12.5, lineHeight: 1.65, color: "#0f172a", textAlign: "justify", fontFamily: "Arial, sans-serif" }}>
                   <p style={{ margin: "0 0 10px", fontStyle: "italic" }}>To Whom It May Concern:</p>
                   <p style={{ margin: "0 0 10px", textIndent: "2em" }}>
                     This is to certify that <strong>{pdfPreviewState.student.full_name}</strong>, officially enrolled under{" "}
@@ -1702,10 +1952,62 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                       : ""}{" "}
                     for Academic Year <strong>{schoolYear}</strong>, has been reviewed in the official campus Student Violation Monitoring &amp; Guidance Records.
                   </p>
-                  <p style={{ margin: "0 0 10px", textIndent: "2em" }}>
-                    Based on official guidance and disciplinary clearances, said student possesses good moral character and currently has{" "}
-                    <strong>no pending, unresolved, or disqualifying disciplinary offense</strong> on record as of this date of issuance.
-                  </p>
+                  {pdfPreviewState.student.clearanceState === "blocked" || (pdfPreviewState.student.pendingCases?.length || 0) > 0 ? (
+                    <>
+                      <p style={{ margin: "0 0 10px", textIndent: "2em" }}>
+                        Records maintained by the Guidance Office indicate that the student currently has{" "}
+                        <strong>
+                          {(pdfPreviewState.student.pendingCases?.length || 1)} pending disciplinary matter
+                          {(pdfPreviewState.student.pendingCases?.length || 1) === 1 ? "" : "s"}
+                        </strong>{" "}
+                        on file as of this date of issuance, released under{" "}
+                        <strong>Super Admin authorization</strong> with the itemized active case(s) below:
+                      </p>
+                      <div style={{ border: "1px solid #fecaca", borderRadius: 4, margin: "8px 0 12px", overflow: "hidden", fontSize: 10.5 }}>
+                        <div style={{ background: "#fef2f2", color: "#991b1b", fontWeight: 700, padding: "5px 8px", borderBottom: "1px solid #fecaca", fontSize: 10 }}>
+                          PENDING DISCIPLINARY CASE(S) ON RECORD ({pdfPreviewState.student.pendingCases?.length || 1})
+                        </div>
+                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 10 }}>
+                          <thead>
+                            <tr style={{ background: "#f8fafc", color: "#475569", textAlign: "left" }}>
+                              <th style={{ padding: "4px 6px", borderBottom: "1px solid #e2e8f0" }}>Case Ref</th>
+                              <th style={{ padding: "4px 6px", borderBottom: "1px solid #e2e8f0" }}>Offense / Violation</th>
+                              <th style={{ padding: "4px 6px", borderBottom: "1px solid #e2e8f0" }}>Date</th>
+                              <th style={{ padding: "4px 6px", borderBottom: "1px solid #e2e8f0" }}>Status</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {(pdfPreviewState.student.pendingCases && pdfPreviewState.student.pendingCases.length > 0
+                              ? pdfPreviewState.student.pendingCases
+                              : [
+                                {
+                                  id: "p-summary",
+                                  source: "violation" as const,
+                                  caseRef: "ON RECORD",
+                                  offenseTitle: pdfPreviewState.student.clearanceReason,
+                                  tierCode: "LO" as const,
+                                  dateLabel: "Active",
+                                  status: "Pending",
+                                },
+                              ]
+                            ).map((item) => (
+                              <tr key={item.id}>
+                                <td style={{ padding: "4px 6px", borderBottom: "1px solid #f1f5f9", fontWeight: 700, color: "#991b1b" }}>{item.caseRef}</td>
+                                <td style={{ padding: "4px 6px", borderBottom: "1px solid #f1f5f9" }}>{item.offenseTitle}</td>
+                                <td style={{ padding: "4px 6px", borderBottom: "1px solid #f1f5f9" }}>{item.dateLabel}</td>
+                                <td style={{ padding: "4px 6px", borderBottom: "1px solid #f1f5f9", fontWeight: 600, color: "#b45309" }}>{item.status}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
+                  ) : (
+                    <p style={{ margin: "0 0 10px", textIndent: "2em" }}>
+                      Based on official guidance and disciplinary clearances, said student possesses good moral character and currently has{" "}
+                      <strong>no pending, unresolved, or disqualifying disciplinary offense</strong> on record as of this date of issuance.
+                    </p>
+                  )}
                   <p style={{ margin: "0 0 10px", textIndent: "2em" }}>
                     This certification is issued upon request for{" "}
                     <strong>{pdfPreviewState.purpose || "Official Institutional Purposes"}</strong>.
@@ -1721,14 +2023,14 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                 </div>
 
                 {/* Dry Seal & Signatories */}
-                <div style={{ display: "grid", gridTemplateColumns: "86px 1fr 1fr", gap: 14, alignItems: "end", marginTop: 22, paddingTop: 12, borderTop: "1px solid #cbd5e1", fontFamily: "Inter, sans-serif" }}>
+                <div style={{ display: "grid", gridTemplateColumns: "86px 1fr 1fr", gap: 14, alignItems: "end", marginTop: 22, paddingTop: 12, borderTop: "1px solid #cbd5e1", fontFamily: "Arial, sans-serif" }}>
                   <div style={{ width: 68, height: 68, borderRadius: "50%", border: "1.5px dashed #14532d", display: "grid", placeItems: "center", textAlign: "center", fontSize: 7.5, fontWeight: 800, color: "#14532d", lineHeight: 1.2, padding: 4 }}>
                     OFFICIAL SCHOOL DRY SEAL
                   </div>
                   <div style={{ textAlign: "center" }}>
                     <div style={{ fontSize: 8.5, fontWeight: 700, color: "#64748b", textTransform: "uppercase", marginBottom: 18 }}>Prepared / Attested by</div>
                     <div style={{ borderTop: "1px solid #0f172a", paddingTop: 4, fontSize: 10.5, fontWeight: 700 }}>Guidance Counselor</div>
-                    <div style={{ fontSize: 9, color: "#475569" }}>Office of Student Affairs</div>
+                    <div style={{ fontSize: 9, color: "#475569" }}>Guidance Office</div>
                   </div>
                   <div style={{ textAlign: "center" }}>
                     <div style={{ fontSize: 8.5, fontWeight: 700, color: "#64748b", textTransform: "uppercase", marginBottom: 18 }}>Noted &amp; Approved by</div>

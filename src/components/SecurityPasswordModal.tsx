@@ -48,20 +48,24 @@ function PasswordField({
       <div className="sec-input-wrap">
         <input
           id={id}
-          className="svms-popup-input"
+          className="svms-popup-input assoc-pw-input"
           type={visible ? "text" : "password"}
           value={value}
           onChange={(event) => onChange(event.target.value)}
           autoFocus={autoFocus}
           autoComplete={autoComplete}
+          autoCapitalize="none"
+          spellCheck={false}
           aria-invalid={feedback?.kind === "error" ? true : undefined}
           placeholder="••••••••"
         />
         <button
           type="button"
           className="sec-toggle"
+          onMouseDown={(event) => event.preventDefault()}
           onClick={() => setVisible((current) => !current)}
           aria-label={visible ? "Hide password" : "Show password"}
+          aria-pressed={visible}
           tabIndex={-1}
         >
           {visible ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}

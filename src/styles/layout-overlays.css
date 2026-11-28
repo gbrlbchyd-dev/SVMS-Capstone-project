@@ -1,0 +1,191 @@
+/* Canonical Z-Index Hierarchy Across Tooltips, Popovers, Modals, Dropdowns, & Toasts */
+:root {
+  --z-sticky: 20;
+  --z-topbar: 1000;
+  --z-sidebar: 1001;
+  --z-popover: 1200;
+  --z-sidebar-tooltip: 1250;
+  --z-modal: 2000;
+  --z-modal-nested: 2200;
+  --z-drilldown: 2300;
+  --z-confirm: 2400;
+  --z-lightbox: 2600;
+  --z-dropdown: 2800;
+  --z-toast: 3000;
+  --z-boot: 4000;
+
+  /* Unified Modal / Popup / Spinner Motion Tokens */
+  --svms-spin-duration: 750ms;
+  --svms-anim-enter: 180ms;
+  --svms-anim-exit: 150ms;
+  --svms-anim-ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
+  --svms-anim-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+}
+
+.boot-shell {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-boot);
+  overflow: hidden;
+}
+
+.app-header {
+  z-index: var(--z-topbar) !important;
+}
+
+.admin-sidebar.central-sidebar {
+  z-index: var(--z-sidebar) !important;
+}
+
+.incident-notify__popover,
+.header-calendar__popover,
+.svms-export-popover,
+.drill-popover,
+.al-popover,
+.rpt-actions-menu {
+  z-index: var(--z-popover);
+}
+
+/* Keep sidebar hover cards above page content/popovers, never above open modals */
+.svms-sidebar-tooltip {
+  z-index: var(--z-sidebar-tooltip);
+}
+
+.setup-shell,
+.associate-overlay,
+.as-modal-overlay,
+.rpt-modal-backdrop,
+.svms-modal-backdrop,
+.p2p-modal-backdrop {
+  z-index: var(--z-modal);
+}
+
+.login-dialog-backdrop,
+.session-timeout-backdrop,
+.res-modal-backdrop {
+  z-index: var(--z-modal-nested);
+}
+
+.drill-backdrop {
+  z-index: var(--z-drilldown);
+}
+
+.svms-confirm-backdrop {
+  z-index: var(--z-confirm);
+}
+
+.incident-lightbox-backdrop {
+  z-index: var(--z-lightbox);
+}
+
+.incident-lightbox-close {
+  z-index: calc(var(--z-lightbox) + 1);
+}
+
+.svms-dd-menu,
+.svms-dt-popover,
+.svms-cal-menu,
+.svms-time-menu {
+  z-index: var(--z-dropdown);
+}
+
+.svms-toast,
+.rpt-toast,
+.as-notice,
+.um-toast {
+  z-index: var(--z-toast);
+}
+
+/* Unified Modal Open/Close Transitions & Circular Spinner Timing */
+.svms-modal-backdrop,
+.rpt-modal-backdrop,
+.svms-confirm-backdrop,
+.session-timeout-backdrop,
+.login-dialog-backdrop,
+.associate-overlay,
+.as-modal-overlay,
+.res-modal-backdrop {
+  animation: svmsBackdropIn var(--svms-anim-enter, 180ms) var(--svms-anim-ease-enter, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+
+.svms-modal-card,
+.rpt-modal,
+.svms-confirm-dialog,
+.session-timeout-dialog,
+.login-dialog,
+.associate-modal,
+.as-modal,
+.res-modal-shell {
+  animation: svmsPopupSpring var(--svms-anim-enter, 180ms) var(--svms-anim-ease-enter, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+
+.svms-modal-backdrop.is-closing,
+.rpt-modal-backdrop.is-closing,
+.svms-confirm-backdrop.is-closing,
+.session-timeout-backdrop.is-closing,
+.login-dialog-backdrop.is-closing,
+.associate-overlay.is-closing,
+.as-modal-overlay.is-closing,
+.res-modal-backdrop.is-closing {
+  pointer-events: none;
+  animation: svmsBackdropOut var(--svms-anim-exit, 150ms) var(--svms-anim-ease-exit, cubic-bezier(0.4, 0, 1, 1)) forwards;
+}
+
+.svms-modal-backdrop.is-closing .svms-modal-card,
+.svms-modal-card.is-closing,
+.rpt-modal-backdrop.is-closing .rpt-modal,
+.rpt-modal.is-closing,
+.svms-confirm-backdrop.is-closing .svms-confirm-dialog,
+.svms-confirm-dialog.is-closing,
+.session-timeout-backdrop.is-closing .session-timeout-dialog,
+.session-timeout-dialog.is-closing,
+.login-dialog-backdrop.is-closing .login-dialog,
+.login-dialog.is-closing,
+.associate-overlay.is-closing .associate-modal,
+.associate-modal.is-closing,
+.as-modal-overlay.is-closing .as-modal,
+.as-modal.is-closing,
+.res-modal-backdrop.is-closing .res-modal-shell,
+.res-modal-shell.is-closing {
+  pointer-events: none;
+  animation: svmsPopupOut var(--svms-anim-exit, 150ms) var(--svms-anim-ease-exit, cubic-bezier(0.4, 0, 1, 1)) forwards;
+}
+
+.dm-spin,
+.incident-notify__spin,
+.boot-ring-outer {
+  animation-duration: var(--svms-spin-duration, 750ms);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .svms-modal-backdrop,
+  .svms-modal-backdrop.is-closing,
+  .svms-modal-card,
+  .svms-modal-card.is-closing,
+  .svms-confirm-backdrop,
+  .svms-confirm-backdrop.is-closing,
+  .svms-confirm-dialog,
+  .svms-confirm-dialog.is-closing,
+  .rpt-modal-backdrop,
+  .rpt-modal-backdrop.is-closing,
+  .rpt-modal,
+  .rpt-modal.is-closing,
+  .session-timeout-backdrop,
+  .session-timeout-dialog,
+  .login-dialog-backdrop,
+  .login-dialog,
+  .associate-overlay,
+  .associate-modal,
+  .as-modal-overlay,
+  .as-modal,
+  .res-modal-backdrop,
+  .res-modal-shell,
+  .dm-spin,
+  .incident-notify__spin,
+  .boot-ring-outer,
+  .boot-ring-inner,
+  .boot-loader.is-animated {
+    animation: none !important;
+    transition: none !important;
+  }
+}

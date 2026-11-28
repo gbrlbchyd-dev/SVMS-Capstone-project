@@ -20,10 +20,14 @@ import "@fontsource/eb-garamond/400.css";
 import "@fontsource/eb-garamond/600.css";
 import "@fontsource/eb-garamond/700.css";
 import "./styles.css";
+import "./styles/layout-shell.css";
+import "./styles/layout-tables.css";
+import "./styles/layout-overlays.css";
 
 import AppErrorBoundary from "./components/AppErrorBoundary";
 import { GlobalSidebar } from "./components/AdminSidebar";
 import SessionTimeout from "./components/SessionTimeout";
+import SvmsBootSplashPanel from "./components/SvmsBootSplashPanel";
 import { AppRouter } from "./routes/RouteGuards";
 import AppRoutes from "./routes/AppRoutes";
 
@@ -36,13 +40,31 @@ if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
 }
 
 const isEditableTarget = (target: EventTarget | null) => {
-  const element = target as HTMLElement | null;
-  return element?.matches("input, textarea, select, [contenteditable=\"true\"]") || Boolean(element?.closest("input, textarea, select, [contenteditable=\"true\"]"));
+  const element =
+    target instanceof Element
+      ? target
+      : target instanceof Node
+        ? target.parentElement
+        : null;
+  if (!element) return false;
+  return (
+    element.matches("input, textarea, select, [contenteditable=\"true\"]") ||
+    Boolean(element.closest("input, textarea, select, [contenteditable=\"true\"]"))
+  );
 };
 
 document.addEventListener("selectstart", (event) => {
   if (!isEditableTarget(event.target)) event.preventDefault();
 });
+
+document.addEventListener(
+  "dragstart",
+  (event) => {
+    if (isEditableTarget(event.target)) return;
+    event.preventDefault();
+  },
+  { capture: true },
+);
 
 document.addEventListener("copy", (event) => {
   if (!isEditableTarget(event.target)) event.preventDefault();
@@ -59,9 +81,9 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <AppRouter>
       <SessionTimeout />
-      <GlobalSidebar />
       <AppErrorBoundary>
-        <Suspense fallback={null}>
+        <Suspense fallback={<SvmsBootSplashPanel statusLabel="Loading interface" progressPercent={92} />}>
+          <GlobalSidebar />
           <AppRoutes />
         </Suspense>
       </AppErrorBoundary>

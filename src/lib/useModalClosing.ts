@@ -6,6 +6,7 @@ export function useModalClosing(
   onClose: () => void,
   canClose = true,
   durationMs = 200,
+  handleEscape = true,
 ) {
   const [isClosing, setIsClosing] = useState(false);
   const timerRef = useRef<number | null>(null);
@@ -36,13 +37,13 @@ export function useModalClosing(
   }, [canClose, isClosing, clearTimer, durationMs]);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !handleEscape) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") requestClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, requestClose]);
+  }, [isOpen, handleEscape, requestClose]);
 
   return { isClosing, requestClose };
 }

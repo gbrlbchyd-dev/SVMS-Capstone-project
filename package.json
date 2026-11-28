@@ -1,7 +1,7 @@
 {
   "name": "svms-capstone-project",
   "productName": "SVMS Desktop",
-  "description": "Student Violation Management System (SVMS) Desktop Application",
+  "description": "Standalone Student Violation Monitoring System (SVMS) Desktop Application",
   "author": "SVMS Capstone Development Team",
   "private": true,
   "version": "1.0.0",
@@ -21,6 +21,7 @@
     "test:dpapi": "node scripts/test-dpapi-electron.mjs",
     "test:capabilities": "node scripts/test-system-capabilities.mjs",
     "electron:start": "electron .",
+    "electron:preview-setup": "node scripts/preview-initial-setup.mjs",
     "electron:dev": "npm run build && electron .",
     "electron:smoke": "electron . --smoke-test",
     "electron:pack": "npm run build && electron-builder --dir",

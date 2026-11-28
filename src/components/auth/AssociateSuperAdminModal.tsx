@@ -611,6 +611,8 @@ export default function AssociateSuperAdminModal({ onClose, onCreated }: Props) 
                       type={showPassword ? "text" : "password"}
                       minLength={8}
                       autoComplete="new-password"
+                      autoCapitalize="none"
+                      spellCheck={false}
                       placeholder="At least 8 characters"
                       value={form.password}
                       onChange={(event) => updateForm("password", event.target.value)}
@@ -618,8 +620,11 @@ export default function AssociateSuperAdminModal({ onClose, onCreated }: Props) 
                     <button
                       type="button"
                       className="assoc-pw-toggle"
+                      onMouseDown={(event) => event.preventDefault()}
                       onClick={() => setShowPassword((prev) => !prev)}
                       aria-label={showPassword ? "Hide password" : "Show password"}
+                      aria-pressed={showPassword}
+                      tabIndex={-1}
                     >
                       {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
                     </button>
@@ -657,6 +662,8 @@ export default function AssociateSuperAdminModal({ onClose, onCreated }: Props) 
                       type={showConfirmPassword ? "text" : "password"}
                       minLength={8}
                       autoComplete="new-password"
+                      autoCapitalize="none"
+                      spellCheck={false}
                       placeholder="Re-enter initial password"
                       value={form.confirmPassword}
                       onChange={(event) => updateForm("confirmPassword", event.target.value)}
@@ -664,8 +671,11 @@ export default function AssociateSuperAdminModal({ onClose, onCreated }: Props) 
                     <button
                       type="button"
                       className="assoc-pw-toggle"
+                      onMouseDown={(event) => event.preventDefault()}
                       onClick={() => setShowConfirmPassword((prev) => !prev)}
                       aria-label={showConfirmPassword ? "Hide confirm password" : "Show confirm password"}
+                      aria-pressed={showConfirmPassword}
+                      tabIndex={-1}
                     >
                       {showConfirmPassword ? <EyeOff size={15} /> : <Eye size={15} />}
                     </button>

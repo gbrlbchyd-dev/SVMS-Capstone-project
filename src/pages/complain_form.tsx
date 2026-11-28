@@ -901,6 +901,16 @@ export default function ComplaintForm() {
 
       const resData = await res.json();
       const compId = resData.complaint_id || resData.complaintId;
+      window.dispatchEvent(new CustomEvent("svms_incident_updated"));
+      if (typeof BroadcastChannel !== "undefined") {
+        try {
+          const channel = new BroadcastChannel("svms-notifications");
+          channel.postMessage({ type: "incident_created", complaint_id: compId });
+          channel.close();
+        } catch {
+          // Ignore environments without BroadcastChannel
+        }
+      }
       const successMsg = compId ? `Complaint #${compId} filed and sealed successfully!` : "Complaint filed successfully!";
       setSubmitSuccess(successMsg);
       setToastNotice({
@@ -932,7 +942,6 @@ export default function ComplaintForm() {
   return (
     <>
       <style>{css}</style>
-      <div className="topbar" />
 
       <div className="card" key={step}>
         <h1 className="card-title">File a complaint</h1>

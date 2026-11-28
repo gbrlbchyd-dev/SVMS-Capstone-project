@@ -2,6 +2,7 @@ import autoTable from "jspdf-autotable";
 import { classifyCaseOffense, formatCaseReference } from "./caseSeverity";
 import {
   OFFICIAL_PDF_COLORS,
+  PDF_FONT_FAMILY,
   createOfficialPdfDocument,
   downloadPdf,
   drawOffenseColorLegendBar,
@@ -57,6 +58,10 @@ export interface RepeatOffenderStudent {
   offense_count: number;
   active_offense_count: number;
   resolved_offense_count: number;
+  consecutive_offense_count?: number;
+  consecutive_active_streak?: number;
+  max_consecutive_streak?: number;
+  is_consecutive_flagged?: boolean;
   latest_offense_date: string;
   offenses: ResolutionOffenseEntry[];
   violation_ids: number[];
@@ -183,7 +188,6 @@ function collectImportantBoldTerms(resolution: DisciplinaryResolutionRecord): st
     "NOW, THEREFORE",
     "BE IT RESOLVED",
     "Student Code of Conduct",
-    "Office of Student Affairs",
     "Super Administrator",
     "Super Admin",
     "Guidance Office",
@@ -499,7 +503,7 @@ function prepareRichPdfBlocks(
   tabWidthMm = 12,
 ): PreparedPdfBlock[] {
   const measureWidth = (text: string, style: InlineStyle): number => {
-    pdf.setFont("helvetica", getJsPdfFontStyle(style));
+    pdf.setFont(PDF_FONT_FAMILY, getJsPdfFontStyle(style));
     pdf.setFontSize(style.fontSizePt);
     return pdf.getTextWidth(text);
   };
@@ -639,7 +643,7 @@ function renderWrappedLineToPdf(
       run.kind === "space" && extraPerSpace > 0 ? run.width + extraPerSpace : run.width;
 
     if (run.kind === "word") {
-      pdf.setFont("helvetica", getJsPdfFontStyle(run.style));
+      pdf.setFont(PDF_FONT_FAMILY, getJsPdfFontStyle(run.style));
       pdf.setFontSize(run.style.fontSizePt);
       pdf.text(run.text, drawX, lineY);
     }
@@ -671,7 +675,7 @@ export async function downloadDisciplinaryResolutionPdf(
 
   const doc = await createOfficialPdfDocument({
     layoutMode: "formal",
-    eyebrow: "OFFICE OF STUDENT AFFAIRS • OFFICIAL BOARD RESOLUTION",
+    eyebrow: "GUIDANCE OFFICE • OFFICIAL BOARD RESOLUTION",
     title: resolution.resolution_title || "Formal Disciplinary Resolution (3+ Offenses)",
     department: resolution.department || undefined,
     statusBadge: resolution.resolution_number,
@@ -744,7 +748,12 @@ export async function downloadDisciplinaryResolutionPdf(
       head: [["Sequence", "Incident Date", "Reference", "Violation & Details", "Prior Sanction", "Status"]],
       body: offenseRows,
       columnStyles: {
-        0: { cellWidth: 22, fontStyle: "bold" },
+        0: {
+          cellWidth: 26,
+          minCellWidth: 26,
+          fontStyle: "bold",
+          cellPadding: { top: 2.5, right: 1.6, bottom: 2.5, left: 1.6 },
+        },
         1: { cellWidth: 25, fontStyle: "bold" },
         2: { cellWidth: 24, fontStyle: "bold" },
         3: { cellWidth: "auto", fontStyle: "bold" },
@@ -775,7 +784,7 @@ export async function downloadDisciplinaryResolutionPdf(
   curY = addSectionBar("II. FORMAL DISCIPLINARY RESOLUTION & FINDINGS", curY);
 
   // Dynamic Enforced Action Highlight Card (prevents overlap on long sanctions)
-  pdf.setFont("helvetica", "bold");
+  pdf.setFont(PDF_FONT_FAMILY, "bold");
   pdf.setFontSize(9.5);
   const actionMaxWidth = contentWidth - 52;
   const actionLines = pdf.splitTextToSize(
@@ -793,12 +802,12 @@ export async function downloadDisciplinaryResolutionPdf(
   pdf.setFillColor(...OFFICIAL_PDF_COLORS.forest);
   pdf.rect(margin, curY, 1.4, bannerHeight, "F");
 
-  pdf.setFont("helvetica", "bold");
+  pdf.setFont(PDF_FONT_FAMILY, "bold");
   pdf.setFontSize(7.6);
   pdf.setTextColor(...OFFICIAL_PDF_COLORS.emerald);
   pdf.text("ENFORCED DISCIPLINARY ACTION", margin + 5.5, curY + 4.8);
 
-  pdf.setFont("helvetica", "bold");
+  pdf.setFont(PDF_FONT_FAMILY, "bold");
   pdf.setFontSize(9.5);
   pdf.setTextColor(...OFFICIAL_PDF_COLORS.ink);
   pdf.text(actionLines, margin + 5.5, curY + 9.6);
@@ -809,11 +818,11 @@ export async function downloadDisciplinaryResolutionPdf(
   pdf.setLineWidth(0.3);
   pdf.line(dividerX, curY + 2.5, dividerX, curY + bannerHeight - 2.5);
 
-  pdf.setFont("helvetica", "bold");
+  pdf.setFont(PDF_FONT_FAMILY, "bold");
   pdf.setFontSize(7.2);
   pdf.setTextColor(...OFFICIAL_PDF_COLORS.slate);
   pdf.text("EFFECTIVE DATE", margin + contentWidth - 4, curY + 5, { align: "right" });
-  pdf.setFont("helvetica", "bold");
+  pdf.setFont(PDF_FONT_FAMILY, "bold");
   pdf.setFontSize(8.8);
   pdf.setTextColor(...OFFICIAL_PDF_COLORS.forest);
   pdf.text(
@@ -837,7 +846,7 @@ export async function downloadDisciplinaryResolutionPdf(
 
   const subjectText = `RE: Formal Disciplinary Resolution — ${resolution.student_name} (${resolution.student_number || "N/A"
     }) | ${resolution.department || "College"} • ${formatYearSectionWithStrand(resolution.year_level, resolution.strand, resolution.section, resolution.department)}`;
-  pdf.setFont("helvetica", "bold");
+  pdf.setFont(PDF_FONT_FAMILY, "bold");
   pdf.setFontSize(8.8);
   const subjectLines = pdf.splitTextToSize(subjectText, letterTextWidth) as string[];
   const subjectBlockHeight = subjectLines.length * 4.1 + 5.5;
@@ -855,7 +864,7 @@ export async function downloadDisciplinaryResolutionPdf(
   // Crisp neutral header strip inside Formal Letter Box for the "RE:" subject line
   pdf.setFillColor(...OFFICIAL_PDF_COLORS.tintSurface);
   pdf.rect(margin, letterCardTopY, contentWidth, subjectBlockHeight, "F");
-  pdf.setFont("helvetica", "bold");
+  pdf.setFont(PDF_FONT_FAMILY, "bold");
   pdf.setFontSize(8.8);
   pdf.setTextColor(...OFFICIAL_PDF_COLORS.forestDeep);
   pdf.text(subjectLines, margin + 5.5, letterCardTopY + 4.8);
@@ -963,7 +972,7 @@ export async function downloadDisciplinaryResolutionPdf(
     pdf.setLineWidth(0.35);
     pdf.line(boxX + 6, curY + 11.5, boxX + sigBoxWidth - 6, curY + 11.5);
 
-    pdf.setFont("helvetica", "bold");
+    pdf.setFont(PDF_FONT_FAMILY, "bold");
     pdf.setFontSize(7.6);
     pdf.setTextColor(...OFFICIAL_PDF_COLORS.ink);
     pdf.text(
@@ -973,7 +982,7 @@ export async function downloadDisciplinaryResolutionPdf(
       { align: "center" },
     );
 
-    pdf.setFont("helvetica", "normal");
+    pdf.setFont(PDF_FONT_FAMILY, "normal");
     pdf.setFontSize(6.9);
     pdf.setTextColor(...OFFICIAL_PDF_COLORS.muted);
     pdf.text(

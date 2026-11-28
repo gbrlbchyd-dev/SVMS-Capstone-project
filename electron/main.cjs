@@ -19,6 +19,8 @@ const {
   app,
   BrowserWindow,
   Menu,
+  Tray,
+  nativeImage,
   ipcMain,
   dialog,
   shell,
@@ -51,8 +53,10 @@ if (IS_SMOKE_TEST) {
 }
 
 let mainWindow = null;
+let systemTray = null;
 let serverProcess = null;
 let isQuitting = false;
+let screenCaptureProtectionEnabled = process.env.SVMS_ALLOW_SCREEN_CAPTURE !== "1";
 
 // Circular buffer for backend logs & captured runtime errors for developer testing
 const MAX_LOG_ENTRIES = 400;
@@ -98,9 +102,10 @@ function pushRuntimeError(source, payload) {
 
 function resolveAppPaths() {
   const appRoot = path.resolve(__dirname, "..");
+  const sealPngPath = path.join(appRoot, "src", "assets", "marcellino.png");
   const iconPath = fs.existsSync(path.join(appRoot, "build", "icon.ico"))
     ? path.join(appRoot, "build", "icon.ico")
-    : path.join(appRoot, "src", "marcellino.png");
+    : sealPngPath;
 
   if (!app.isPackaged) {
     const dbDir = path.join(appRoot, "db");
@@ -114,6 +119,7 @@ function resolveAppPaths() {
     return {
       appRoot,
       iconPath,
+      sealPngPath,
       serverScript: path.join(appRoot, "server.js"),
       distDir: path.join(appRoot, "dist"),
       seedDbPath: path.join(dbDir, "sqlite.db"),
@@ -135,6 +141,7 @@ function resolveAppPaths() {
   return {
     appRoot,
     iconPath,
+    sealPngPath,
     serverScript: path.join(appRoot, "server.js"),
     distDir: path.join(appRoot, "dist"),
     seedDbPath: path.join(seedResourceDbDir, "sqlite.db"),
@@ -648,14 +655,16 @@ function registerOfflineFileApiBridge() {
   });
 }
 
-async function startBackendServer() {
+async function startBackendServer(onBootStage) {
   const paths = resolveAppPaths();
+  onBootStage?.(1, app.isPackaged || (process.env.SVMS_ENABLE_DPAPI_VAULT === "1" && Boolean(process.env.SVMS_DB_PATH)) ? "DPAPI Key" : "Checking DB");
   ensureWritableDatabase(paths, false);
 
-  if (!app.isPackaged && !IS_SMOKE_TEST) {
+  if (!app.isPackaged && !IS_SMOKE_TEST && !process.env.SVMS_DB_PATH) {
     const alreadyUp = await checkBackendHealth(800);
     if (alreadyUp) {
       pushBackendLog("INFO", `[Desktop] Connected to existing SVMS backend at ${BACKEND_URL}`);
+      onBootStage?.(2, `127.0.0.1:${BACKEND_PORT}`);
       return true;
     }
   }
@@ -677,6 +686,8 @@ async function startBackendServer() {
   const vaultMasterKey = enableDpapiVault
     ? await resolveOrCreateVaultMasterKey(path.dirname(paths.activeDbPath))
     : "";
+
+  onBootStage?.(2, `127.0.0.1:${BACKEND_PORT}`);
   const backendEnv = {
     ...process.env,
     ELECTRON_RUN_AS_NODE: "1",
@@ -954,6 +965,7 @@ function buildApplicationMenu() {
           click: async () => {
             stopBackendServer();
             await startBackendServer();
+            createOrUpdateSystemTray(paths);
             mainWindow?.webContents.reload();
           },
         },
@@ -974,7 +986,24 @@ function buildApplicationMenu() {
               stopBackendServer();
               ensureWritableDatabase(paths, true);
               await startBackendServer();
+              createOrUpdateSystemTray(paths);
               mainWindow?.webContents.reload();
+            }
+          },
+        },
+        {
+          label: "Launch Initial Super Admin Setup Preview (Isolated Sandbox)",
+          click: () => {
+            const previewScript = path.join(paths.appRoot, "scripts", "preview-initial-setup.mjs");
+            if (fs.existsSync(previewScript)) {
+              const cleanEnv = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
+              spawn(process.execPath, [previewScript], {
+                cwd: paths.appRoot,
+                env: cleanEnv,
+                detached: true,
+                stdio: "ignore",
+                windowsHide: true,
+              }).unref();
             }
           },
         },
@@ -982,15 +1011,9 @@ function buildApplicationMenu() {
         {
           label: "OS Screen-Capture Protection (Anti-Exfiltration)",
           type: "checkbox",
-          checked: process.env.SVMS_ALLOW_SCREEN_CAPTURE !== "1",
+          checked: screenCaptureProtectionEnabled,
           click: (menuItem) => {
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.setContentProtection(Boolean(menuItem.checked));
-              pushBackendLog(
-                "info",
-                `[Security] OS Screen-Capture Protection ${menuItem.checked ? "ENABLED" : "DISABLED (Developer QA Mode)"}`,
-              );
-            }
+            setScreenCaptureProtection(Boolean(menuItem.checked), paths);
           },
         },
       ],
@@ -1000,66 +1023,295 @@ function buildApplicationMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-function getLoadingSplashHtml() {
+function focusAndShowMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!mainWindow.isVisible()) {
+    mainWindow.show();
+  }
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  mainWindow.focus();
+}
+
+function navigateMainWindowToRoute(routePath) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  focusAndShowMainWindow();
+  const safePath = String(routePath || "/").startsWith("/") ? String(routePath) : `/${routePath}`;
+  if (app.isPackaged || process.env.SVMS_FORCE_FILE_LOAD === "1") {
+    mainWindow.webContents
+      .executeJavaScript(`window.history.pushState({}, '', '${safePath}'); window.dispatchEvent(new PopStateEvent('popstate'));`)
+      .catch(() => {});
+  } else {
+    mainWindow.loadURL(`${BACKEND_URL}${safePath}`).catch(() => {});
+  }
+}
+
+function setScreenCaptureProtection(enabled, paths) {
+  screenCaptureProtectionEnabled = Boolean(enabled);
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setContentProtection(screenCaptureProtectionEnabled);
+  }
+  pushBackendLog(
+    "INFO",
+    `[Security] OS Screen-Capture Protection ${screenCaptureProtectionEnabled ? "ENABLED" : "DISABLED (Developer QA Mode)"}`,
+  );
+  buildApplicationMenu();
+  createOrUpdateSystemTray(paths || resolveAppPaths());
+}
+
+function createManualRecoverySnapshotWithFeedback(paths) {
+  try {
+    const activeDbPath = paths.activeDbPath;
+    if (!activeDbPath || !fs.existsSync(activeDbPath)) {
+      dialog.showMessageBox(mainWindow, {
+        type: "warning",
+        title: "Database Not Found",
+        message: "Active SQLCipher database file was not found.",
+      });
+      return;
+    }
+    const prevEnv = process.env.SVMS_ENABLE_SNAPSHOTS;
+    process.env.SVMS_ENABLE_SNAPSHOTS = "1";
+    const snapshotPath = createRollingRecoverySnapshot(activeDbPath, { minIntervalMs: 0 });
+    if (prevEnv === undefined) {
+      delete process.env.SVMS_ENABLE_SNAPSHOTS;
+    } else {
+      process.env.SVMS_ENABLE_SNAPSHOTS = prevEnv;
+    }
+    if (snapshotPath) {
+      dialog.showMessageBox(mainWindow, {
+        type: "info",
+        title: "Recovery Snapshot Created",
+        message: "Encrypted rolling recovery snapshot saved successfully.",
+        detail: snapshotPath,
+      });
+    }
+  } catch (err) {
+    pushBackendLog("WARN", `[Tray] Manual snapshot failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+function destroySystemTray() {
+  if (systemTray) {
+    try {
+      systemTray.destroy();
+    } catch (_) {}
+    systemTray = null;
+  }
+}
+
+function createOrUpdateSystemTray(paths) {
+  if (IS_SMOKE_TEST) return;
+  try {
+    if (!systemTray) {
+      const iconSource =
+        paths.iconPath && fs.existsSync(paths.iconPath)
+          ? paths.iconPath
+          : paths.sealPngPath;
+      const trayImage = nativeImage.createFromPath(iconSource);
+      systemTray = new Tray(trayImage);
+      systemTray.setToolTip("Standalone Student Violation Monitoring System (SVMS Desktop)");
+      systemTray.on("double-click", () => {
+        focusAndShowMainWindow();
+        createOrUpdateSystemTray(paths);
+      });
+    }
+
+    const isWindowVisible = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible());
+    const vaultHealthy = Boolean(serverProcess);
+
+    const contextMenu = Menu.buildFromTemplate([
+      {
+        label: "Standalone Student Violation Monitoring System",
+        enabled: false,
+      },
+      {
+        label: `SQLCipher Vault: ${vaultHealthy ? "Active" : "Starting"} · 127.0.0.1:${BACKEND_PORT}`,
+        enabled: false,
+      },
+      { type: "separator" },
+      {
+        label: isWindowVisible ? "Hide Window to System Tray" : "Show SVMS Desktop Window",
+        click: () => {
+          if (!mainWindow || mainWindow.isDestroyed()) return;
+          if (mainWindow.isVisible()) {
+            mainWindow.hide();
+          } else {
+            focusAndShowMainWindow();
+          }
+          createOrUpdateSystemTray(paths);
+        },
+      },
+      {
+        label: "Open Incident Report Kiosk (/complain_form)",
+        click: () => {
+          navigateMainWindowToRoute("/complain_form");
+          createOrUpdateSystemTray(paths);
+        },
+      },
+      { type: "separator" },
+      {
+        label: "Create Recovery Snapshot Now",
+        click: () => {
+          createManualRecoverySnapshotWithFeedback(paths);
+        },
+      },
+      {
+        label: "Open Encrypted Vault & Logs Folder",
+        click: () => {
+          shell.showItemInFolder(paths.activeDbPath);
+        },
+      },
+      { type: "separator" },
+      {
+        label: "OS Screen-Capture Protection",
+        type: "checkbox",
+        checked: screenCaptureProtectionEnabled,
+        click: (menuItem) => {
+          setScreenCaptureProtection(Boolean(menuItem.checked), paths);
+        },
+      },
+      {
+        label: "Restart Embedded Server",
+        click: async () => {
+          stopBackendServer();
+          await startBackendServer();
+          createOrUpdateSystemTray(paths);
+          mainWindow?.webContents.reload();
+        },
+      },
+      { type: "separator" },
+      {
+        label: "Exit SVMS Desktop",
+        click: () => {
+          isQuitting = true;
+          app.quit();
+        },
+      },
+    ]);
+
+    systemTray.setContextMenu(contextMenu);
+  } catch (err) {
+    pushBackendLog("WARN", `[Desktop] System Tray initialization skipped: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+function getLoadingSplashHtml(_paths) {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>Starting SVMS Desktop...</title>
+  <title>Standalone Student Violation Monitoring System</title>
   <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-user-drag: none; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #f6f7f9;
+      color: #0f172a;
+      font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
     body {
-      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
-      background: linear-gradient(135deg, #0b2414 0%, #143d22 50%, #0f172a 100%);
-      color: #f8fafc;
-      height: 100vh;
       display: flex;
       align-items: center;
       justify-content: center;
+      padding: 24px;
       user-select: none;
     }
-    .card {
-      background: rgba(255, 255, 255, 0.06);
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      backdrop-filter: blur(12px);
-      border-radius: 18px;
-      padding: 38px 44px;
+    @keyframes bootSpin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+    @keyframes bootCounterSpin {
+      to {
+        transform: rotate(-360deg);
+      }
+    }
+    .boot-loader {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
       text-align: center;
-      max-width: 440px;
-      box-shadow: 0 24px 48px rgba(0, 0, 0, 0.4);
     }
-    .spinner {
-      width: 46px;
-      height: 46px;
-      border: 4px solid rgba(16, 185, 129, 0.25);
-      border-top-color: #10b981;
-      border-radius: 50%;
-      animation: spin 0.85s linear infinite;
-      margin: 0 auto 20px;
+    .boot-ring-stage {
+      position: relative;
+      width: 64px;
+      height: 64px;
+      display: grid;
+      place-items: center;
     }
-    @keyframes spin { to { transform: rotate(360deg); } }
-    h1 { font-size: 19px; font-weight: 700; margin-bottom: 8px; letter-spacing: -0.01em; }
-    p { font-size: 13px; color: #cbd5e1; line-height: 1.5; }
-    .badge {
-      display: inline-block;
-      margin-top: 16px;
-      padding: 4px 12px;
+    .boot-ring-outer {
+      position: absolute;
+      inset: 0;
+      width: 64px;
+      height: 64px;
+      animation: bootSpin 750ms linear infinite;
+    }
+    .boot-ring-inner {
+      width: 42px;
+      height: 42px;
+      animation: bootCounterSpin 1100ms linear infinite;
+    }
+    .boot-ring-dot {
+      position: absolute;
+      width: 6px;
+      height: 6px;
       border-radius: 999px;
-      background: rgba(16, 185, 129, 0.16);
-      border: 1px solid rgba(16, 185, 129, 0.35);
-      color: #6ee7b7;
-      font-size: 11px;
-      font-weight: 600;
+      background: #12472d;
+    }
+    .boot-ring-label {
+      min-height: 18px;
+      font-size: 12.5px;
+      font-weight: 500;
+      letter-spacing: 0.01em;
+      color: #475569;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .boot-ring-outer,
+      .boot-ring-inner {
+        animation: none !important;
+      }
     }
   </style>
 </head>
 <body>
-  <div class="card">
-    <div class="spinner"></div>
-    <h1>Student Violation Management System</h1>
-    <p>Initializing local SQLite database and starting embedded Express server...</p>
-    <span class="badge">Desktop Application Edition • QA Diagnostics Enabled</span>
+  <div class="boot-loader" role="status" aria-label="System startup status" aria-live="polite">
+    <div class="boot-ring-stage" aria-hidden="true">
+      <svg class="boot-ring-outer" viewBox="0 0 64 64" fill="none">
+        <circle cx="32" cy="32" r="28" stroke="#d3e4d9" stroke-width="2.75" />
+        <path d="M32 4A28 28 0 0 1 60 32" stroke="#12472d" stroke-width="2.75" stroke-linecap="round" />
+      </svg>
+      <svg class="boot-ring-inner" viewBox="0 0 42 42" fill="none">
+        <circle cx="21" cy="21" r="17" stroke="rgba(16, 185, 129, 0.22)" stroke-width="2.25" />
+        <path d="M21 4A17 17 0 0 1 38 21" stroke="#10b981" stroke-width="2.25" stroke-linecap="round" />
+      </svg>
+      <span class="boot-ring-dot"></span>
+    </div>
+    <span class="boot-ring-label" id="boot-status-label">Initializing system…</span>
   </div>
+  <script>
+    document.addEventListener('dragstart', function(event) {
+      event.preventDefault();
+    }, true);
+    window.__svmsSetBootStage = function(stage, statusText) {
+      var label = document.getElementById('boot-status-label');
+      if (!label) return;
+      if (stage === 1) {
+        label.textContent = statusText ? 'Verifying vault · ' + statusText : 'Verifying vault…';
+      } else if (stage === 2) {
+        label.textContent = 'Starting local service…';
+      } else if (stage === 3) {
+        label.textContent = 'Opening workspace…';
+      } else if (stage === 4) {
+        label.textContent = 'Ready';
+      }
+    };
+  </script>
 </body>
 </html>`;
 }
@@ -1076,9 +1328,9 @@ async function createMainWindow() {
     height: 900,
     minWidth: 1024,
     minHeight: 680,
-    title: "Student Violation Management System (SVMS)",
+    title: "Standalone Student Violation Monitoring System (SVMS)",
     icon: paths.iconPath,
-    backgroundColor: "#0f172a",
+    backgroundColor: "#f6f7f9",
     show: !IS_SMOKE_TEST,
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
@@ -1093,8 +1345,13 @@ async function createMainWindow() {
   // Enable OS-level window content protection by default so screen capture / sharing tools
   // (Windows Snipping Tool, PrtScn, OBS, Discord screen share) render a black window.
   // Developers can set SVMS_ALLOW_SCREEN_CAPTURE=1 if taking QA documentation screenshots.
-  const enableScreenCaptureProtection = process.env.SVMS_ALLOW_SCREEN_CAPTURE !== "1";
-  mainWindow.setContentProtection(enableScreenCaptureProtection);
+  mainWindow.setContentProtection(screenCaptureProtectionEnabled);
+
+  mainWindow.on("show", () => createOrUpdateSystemTray(paths));
+  mainWindow.on("hide", () => createOrUpdateSystemTray(paths));
+  mainWindow.on("minimize", () => createOrUpdateSystemTray(paths));
+  mainWindow.on("restore", () => createOrUpdateSystemTray(paths));
+  createOrUpdateSystemTray(paths);
 
   mainWindow.webContents.on("render-process-gone", (_event, details) => {
     pushRuntimeError("render-process-gone", {
@@ -1132,12 +1389,42 @@ async function createMainWindow() {
     return { action: "deny" };
   });
 
+  mainWindow.webContents.on("will-navigate", (event, targetUrl) => {
+    if (
+      targetUrl.startsWith("http://127.0.0.1") ||
+      targetUrl.startsWith("http://localhost") ||
+      targetUrl.startsWith("data:text/html") ||
+      (targetUrl.startsWith("file:///") && targetUrl.toLowerCase().endsWith("/dist/index.html"))
+    ) {
+      return;
+    }
+    event.preventDefault();
+  });
+
+  const pushBootStage = async (stage, statusText) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    try {
+      await mainWindow.webContents.executeJavaScript(
+        `window.__svmsSetBootStage && window.__svmsSetBootStage(${Number(stage)}, ${JSON.stringify(statusText || "")})`,
+      );
+    } catch (_) {}
+  };
+
   await mainWindow.loadURL(
-    `data:text/html;charset=utf-8,${encodeURIComponent(getLoadingSplashHtml())}`,
+    `data:text/html;charset=utf-8,${encodeURIComponent(getLoadingSplashHtml(paths))}`,
   );
 
-  const backendReady = await startBackendServer();
+  const backendReady = await startBackendServer((stage, statusText) => {
+    void pushBootStage(stage, statusText);
+  });
+  createOrUpdateSystemTray(paths);
+
   if (backendReady) {
+    await pushBootStage(3, `Launching :${BACKEND_PORT}`);
+    if (!IS_SMOKE_TEST) {
+      await new Promise((r) => setTimeout(r, 220));
+    }
+
     const packagedBundlePath = path.join(__dirname, "../dist/index.html");
     if (app.isPackaged || process.env.SVMS_FORCE_FILE_LOAD === "1") {
       await mainWindow.loadFile(packagedBundlePath);
@@ -1167,12 +1454,14 @@ async function createMainWindow() {
     const errorHtml = `<!DOCTYPE html>
 <html>
 <head><meta charset="utf-8"><title>Backend Startup Error</title></head>
-<body style="font-family:system-ui;background:#0f172a;color:#f8fafc;padding:40px;">
-  <h2 style="color:#f87171;">Failed to start embedded SVMS server on ${BACKEND_URL}</h2>
-  <p>Press <b>Ctrl+Shift+D</b> or <b>F12</b> to inspect logs, or use the <b>Developer &amp; Bug Testing</b> menu.</p>
-  <pre style="background:#1e293b;padding:16px;border-radius:8px;overflow:auto;max-height:400px;font-size:12px;">${backendLogs
-    .map((l) => `[${l.timestamp}] [${l.level}] ${l.message}`)
-    .join("\n")}</pre>
+<body style="font-family:system-ui;background:#f6f7f9;color:#0f172a;padding:40px;">
+  <div style="max-width:680px;margin:0 auto;background:#ffffff;border:1px solid #fecaca;border-radius:8px;padding:24px;">
+    <h2 style="color:#b91c1c;margin:0 0 8px;font-size:18px;">Failed to start embedded SVMS server on ${BACKEND_URL}</h2>
+    <p style="color:#334155;font-size:13px;margin:0 0 16px;">Press <b>Ctrl+Shift+D</b> or <b>F12</b> to inspect logs, or use the <b>Developer &amp; Bug Testing</b> menu.</p>
+    <pre style="background:#f8fafc;border:1px solid #e2e8f0;color:#0f172a;padding:14px;border-radius:6px;overflow:auto;max-height:360px;font-size:12px;">${backendLogs
+      .map((l) => `[${l.timestamp}] [${l.level}] ${l.message}`)
+      .join("\n")}</pre>
+  </div>
 </body>
 </html>`;
     await mainWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(errorHtml)}`);
@@ -1190,10 +1479,12 @@ async function createMainWindow() {
         dbChecksTotal: report.databaseSelfTest?.totalChecks ?? 0,
         capturedRuntimeErrorsCount: report.capturedRuntimeErrorsCount,
       }));
+      destroySystemTray();
       stopBackendServer();
       app.exit(report.ok ? 0 : 1);
     } catch (err) {
       console.error("SMOKE_TEST_FAILED:", err);
+      destroySystemTray();
       stopBackendServer();
       app.exit(1);
     }
@@ -1253,20 +1544,18 @@ ipcMain.handle("svms:export-diagnostics", async () => {
 });
 
 const gotLock = app.requestSingleInstanceLock();
-if (!gotLock && !IS_SMOKE_TEST) {
+if (!gotLock && !IS_SMOKE_TEST && process.env.SVMS_PREVIEW_INITIAL_SETUP !== "1") {
   app.quit();
 } else {
   app.on("second-instance", () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
-    }
+    focusAndShowMainWindow();
   });
 
   app.whenReady().then(createMainWindow);
 
   app.on("before-quit", () => {
     isQuitting = true;
+    destroySystemTray();
     stopBackendServer();
     try {
       const paths = resolveAppPaths();
@@ -1276,6 +1565,7 @@ if (!gotLock && !IS_SMOKE_TEST) {
 
   app.on("window-all-closed", () => {
     isQuitting = true;
+    destroySystemTray();
     stopBackendServer();
     try {
       const paths = resolveAppPaths();

@@ -2,6 +2,7 @@ import { Fragment, type ReactNode } from "react";
 import autoTable from "jspdf-autotable";
 import {
   OFFICIAL_PDF_COLORS,
+  PDF_FONT_FAMILY,
   createOfficialPdfDocument,
   downloadPdf,
   getExportActorDisplayName,
@@ -546,7 +547,7 @@ export async function exportHandbookToPdf(
   const renderPdfParagraph = (text: string, fontSize = 9.4, isBold = false, indent = 0) => {
     const clean = stripMarkdownSyntax(text);
     if (!clean) return;
-    pdf.setFont("helvetica", isBold ? "bold" : "normal");
+    pdf.setFont(PDF_FONT_FAMILY, isBold ? "bold" : "normal");
     pdf.setFontSize(fontSize);
     pdf.setTextColor(...OFFICIAL_PDF_COLORS.ink);
     const lines = pdf.splitTextToSize(clean, Math.max(40, contentWidth - indent));
@@ -570,7 +571,7 @@ export async function exportHandbookToPdf(
         ensureRoom(10);
         y += 1.5;
         const size = block.level <= 2 ? 10.6 : 9.6;
-        pdf.setFont("helvetica", "bold");
+        pdf.setFont(PDF_FONT_FAMILY, "bold");
         pdf.setFontSize(size);
         pdf.setTextColor(...OFFICIAL_PDF_COLORS.forest);
         const hLines = pdf.splitTextToSize(
@@ -613,7 +614,7 @@ export async function exportHandbookToPdf(
       } else if (block.type === "callout") {
         if (block.title) {
           ensureRoom(8);
-          pdf.setFont("helvetica", "bold");
+          pdf.setFont(PDF_FONT_FAMILY, "bold");
           pdf.setFontSize(9.2);
           pdf.setTextColor(...OFFICIAL_PDF_COLORS.forest);
           pdf.text(stripMarkdownSyntax(block.title).toUpperCase(), margin + indent + 2, y);

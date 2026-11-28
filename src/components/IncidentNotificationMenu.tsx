@@ -156,6 +156,13 @@ const getDepartmentColor = (dept?: string) => {
   return { bg: "#f1f5f9", text: "#334155", border: "#e2e8f0", label: dept || "General" };
 };
 
+const DEPT_FILTER_TO_QUERY: Record<string, string> = {
+  elementary: "Elementary",
+  junior_high: "Junior High School",
+  senior_high: "Senior High School",
+  college: "College",
+};
+
 const matchesDeptFilter = (department: string | undefined, selectedDeptFilter: string): boolean => {
   if (selectedDeptFilter === "all") return true;
   const itemDept = (department || "").toLowerCase();
@@ -164,6 +171,16 @@ const matchesDeptFilter = (department: string | undefined, selectedDeptFilter: s
   if (selectedDeptFilter === "senior_high") return itemDept.includes("senior high");
   if (selectedDeptFilter === "college") return itemDept.includes("college");
   return true;
+};
+
+const matchesIncidentDept = (item: IncidentReportItem, selectedDeptFilter: string): boolean => {
+  if (selectedDeptFilter === "all") return true;
+  if (matchesDeptFilter(item.department, selectedDeptFilter)) return true;
+  if (item.respondents?.some((r) => matchesDeptFilter(r.department, selectedDeptFilter))) return true;
+  if (item.victims?.some((v) => matchesDeptFilter(v.department, selectedDeptFilter))) return true;
+  if (matchesDeptFilter(item.complainant_department, selectedDeptFilter)) return true;
+  if (matchesDeptFilter(item.student_department, selectedDeptFilter)) return true;
+  return false;
 };
 
 function fallbackRedirect(targetRoute: string) {
@@ -358,6 +375,18 @@ export default function IncidentNotificationMenu() {
     window.addEventListener("svms_incident_updated", handleIncidentUpdated);
     window.addEventListener("svms-school-year-change", handleSchoolYearChanged);
 
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        channel = new BroadcastChannel("svms-notifications");
+        channel.onmessage = () => {
+          void fetchNotifications(true, !isOpenRef.current);
+        };
+      } catch {
+        channel = null;
+      }
+    }
+
     return () => {
       window.clearTimeout(initTimer);
       clearInterval(interval);
@@ -365,6 +394,7 @@ export default function IncidentNotificationMenu() {
       document.removeEventListener("visibilitychange", handleWindowFocus);
       window.removeEventListener("svms_incident_updated", handleIncidentUpdated);
       window.removeEventListener("svms-school-year-change", handleSchoolYearChanged);
+      channel?.close();
     };
   }, [fetchNotifications]);
 
@@ -517,53 +547,88 @@ export default function IncidentNotificationMenu() {
   const handleMarkAllAsRead = async () => {
     if (isMarkingAll) return;
     setIsMarkingAll(true);
+    const deptQueryValue =
+      isSuperAdmin && selectedDeptFilter !== "all" ? DEPT_FILTER_TO_QUERY[selectedDeptFilter] : "";
+    const deptQuerySuffix = deptQueryValue ? `?department=${encodeURIComponent(deptQueryValue)}` : "";
     try {
       if (categoryTab === "infractions") {
-        const res = await fetch("/api/notifications/disciplinary-alerts/mark-all-read", { method: "POST" });
+        const res = await fetch(`/api/notifications/disciplinary-alerts/mark-all-read${deptQuerySuffix}`, {
+          method: "POST",
+        });
         if (res.ok) {
           setDisciplinaryAlerts((prev) =>
-            prev.map((item) => ({
-              ...item,
-              is_acknowledged: 1,
-              acknowledged_infraction_count: item.infraction_count,
-              acknowledged_at: new Date().toISOString(),
-            }))
+            prev.map((item) =>
+              !isSuperAdmin || matchesDeptFilter(item.department, selectedDeptFilter)
+                ? {
+                  ...item,
+                  is_acknowledged: 1,
+                  acknowledged_infraction_count: item.infraction_count,
+                  acknowledged_at: new Date().toISOString(),
+                }
+                : item
+            )
           );
-          setUnreadDisciplinaryCount(0);
-          setUnreadCount(unreadIncidentsCount);
+          if (!deptQueryValue) {
+            setUnreadDisciplinaryCount(0);
+            setUnreadCount(unreadIncidentsCount);
+          } else {
+            void fetchNotifications(true, !isOpenRef.current);
+          }
         }
       } else if (categoryTab === "incidents") {
-        const res = await fetch("/api/notifications/incidents/mark-all-read", { method: "POST" });
+        const res = await fetch(`/api/notifications/incidents/mark-all-read${deptQuerySuffix}`, {
+          method: "POST",
+        });
         if (res.ok) {
           setIncidents((prev) =>
-            prev.map((item) => ({
-              ...item,
-              is_reviewed: 1,
-              reviewed_at: new Date().toISOString(),
-            }))
+            prev.map((item) =>
+              !isSuperAdmin || matchesIncidentDept(item, selectedDeptFilter)
+                ? {
+                  ...item,
+                  is_reviewed: 1,
+                  reviewed_at: new Date().toISOString(),
+                }
+                : item
+            )
           );
-          setUnreadIncidentsCount(0);
-          setUnreadCount(unreadDisciplinaryCount);
+          if (!deptQueryValue) {
+            setUnreadIncidentsCount(0);
+            setUnreadCount(unreadDisciplinaryCount);
+          } else {
+            void fetchNotifications(true, !isOpenRef.current);
+          }
         }
       } else {
         await Promise.all([
-          fetch("/api/notifications/incidents/mark-all-read", { method: "POST" }),
-          fetch("/api/notifications/disciplinary-alerts/mark-all-read", { method: "POST" }),
+          fetch(`/api/notifications/incidents/mark-all-read${deptQuerySuffix}`, { method: "POST" }),
+          fetch(`/api/notifications/disciplinary-alerts/mark-all-read${deptQuerySuffix}`, { method: "POST" }),
         ]);
         setIncidents((prev) =>
-          prev.map((item) => ({ ...item, is_reviewed: 1, reviewed_at: new Date().toISOString() }))
+          prev.map((item) =>
+            !isSuperAdmin || matchesIncidentDept(item, selectedDeptFilter)
+              ? { ...item, is_reviewed: 1, reviewed_at: new Date().toISOString() }
+              : item
+          )
         );
         setDisciplinaryAlerts((prev) =>
-          prev.map((item) => ({
-            ...item,
-            is_acknowledged: 1,
-            acknowledged_infraction_count: item.infraction_count,
-            acknowledged_at: new Date().toISOString(),
-          }))
+          prev.map((item) =>
+            !isSuperAdmin || matchesDeptFilter(item.department, selectedDeptFilter)
+              ? {
+                ...item,
+                is_acknowledged: 1,
+                acknowledged_infraction_count: item.infraction_count,
+                acknowledged_at: new Date().toISOString(),
+              }
+              : item
+          )
         );
-        setUnreadIncidentsCount(0);
-        setUnreadDisciplinaryCount(0);
-        setUnreadCount(0);
+        if (!deptQueryValue) {
+          setUnreadIncidentsCount(0);
+          setUnreadDisciplinaryCount(0);
+          setUnreadCount(0);
+        } else {
+          void fetchNotifications(true, !isOpenRef.current);
+        }
       }
       window.dispatchEvent(new CustomEvent("svms_incident_updated"));
     } catch (err) {
@@ -576,7 +641,7 @@ export default function IncidentNotificationMenu() {
   // Department-scoped slices for accurate counts & lists
   const scopedIncidents = useMemo(() => {
     if (!isSuperAdmin || selectedDeptFilter === "all") return incidents;
-    return incidents.filter((item) => matchesDeptFilter(item.department, selectedDeptFilter));
+    return incidents.filter((item) => matchesIncidentDept(item, selectedDeptFilter));
   }, [incidents, selectedDeptFilter, isSuperAdmin]);
 
   const scopedDisciplinaryAlerts = useMemo(() => {
@@ -1017,7 +1082,11 @@ export default function IncidentNotificationMenu() {
 
                   // Incident Report Card
                   const incident = entry.data;
-                  const deptColor = getDepartmentColor(incident.department);
+                  const matchedRespDept =
+                    isSuperAdmin && selectedDeptFilter !== "all"
+                      ? incident.respondents?.find((r) => matchesDeptFilter(r.department, selectedDeptFilter))?.department
+                      : undefined;
+                  const deptColor = getDepartmentColor(matchedRespDept || incident.department);
                   const offenseTheme = classifyCaseOffense(
                     incident.violation_type,
                     incident.complaint_details,

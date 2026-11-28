@@ -2235,6 +2235,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                 ref={canvasRef}
                 width={480}
                 height={180}
+                style={{ touchAction: "none", userSelect: "none" }}
                 onMouseDown={startDrawing}
                 onMouseMove={drawInk}
                 onMouseUp={stopDrawing}

@@ -1,24 +1,16 @@
 import type { ReactNode } from "react";
 import { BrowserRouter, HashRouter, Navigate } from "react-router-dom";
-import AdminSidebar from "../components/AdminSidebar";
 import { lazy } from "react";
 
 const JhDashboard = lazy(() => import("../departments/junior-high/jhdash"));
 
 export function JuniorHighRoute({
-  activeHref,
   children,
 }: {
-  activeHref: string;
+  activeHref?: string;
   children: ReactNode;
 }) {
-  return (
-    <>
-      <style>{`.sve-sidebar, .inv-sidebar, .if-sidebar { display: none !important; }`}</style>
-      <AdminSidebar variant="junior-high" activePath={activeHref} />
-      {children}
-    </>
-  );
+  return <>{children}</>;
 }
 
 export function JuniorHighDashboardRoute() {

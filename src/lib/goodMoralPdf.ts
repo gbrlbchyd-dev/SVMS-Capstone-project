@@ -7,6 +7,7 @@ import {
   downloadPdf,
   OFFICIAL_PDF_COLORS,
   OFFICIAL_PDF_FORMAT,
+  PDF_FONT_FAMILY,
   type OfficialPdfContext,
   type PdfMetaField,
 } from "./pdfBranding";
@@ -14,6 +15,17 @@ import { getStudentIdFieldLabel } from "./studentNumber";
 import { inferStrandFromSection, isSeniorHighDepartment } from "./shsStrands";
 
 export type GoodMoralClearanceState = "cleared_clean" | "cleared_resolved" | "blocked";
+
+export interface GoodMoralPendingCaseItem {
+  id: string;
+  source: "violation" | "complaint";
+  caseRef: string;
+  offenseTitle: string;
+  specificDetails?: string;
+  tierCode: "LO" | "MO" | "GO";
+  dateLabel: string;
+  status: string;
+}
 
 export interface GoodMoralStudentRecord {
   student_id: number;
@@ -31,7 +43,18 @@ export interface GoodMoralStudentRecord {
   totalHistoryCount: number;
   clearanceState: GoodMoralClearanceState;
   clearanceReason: string;
+  pendingCases?: GoodMoralPendingCaseItem[];
   created_at?: string;
+}
+
+function getGoodMoralStandingLabel(student: GoodMoralStudentRecord): string {
+  if (student.clearanceState === "blocked" || (student.pendingCases?.length || 0) > 0) {
+    return "WITH PENDING CASE(S) · SUPER ADMIN";
+  }
+  if (student.clearanceState === "cleared_resolved") {
+    return "CLEARED · RESOLVED";
+  }
+  return "CLEARED · GOOD STANDING";
 }
 
 export interface GoodMoralCertificateOptions {
@@ -90,25 +113,25 @@ function drawGoodMoralHeaderAndParticulars(
 
     const centerX = pageWidth / 2;
 
-    pdf.setFont("times", "bold");
+    pdf.setFont(PDF_FONT_FAMILY, "bold");
     pdf.setFontSize(14);
     pdf.setTextColor(...OFFICIAL_PDF_COLORS.forest);
     pdf.text("MARCELINO FULE MEMORIAL COLLEGE", centerX, 11.4, { align: "center" });
 
-    pdf.setFont("helvetica", "normal");
+    pdf.setFont(PDF_FONT_FAMILY, "normal");
     pdf.setFontSize(8.2);
     pdf.setTextColor(...OFFICIAL_PDF_COLORS.slate);
     pdf.text("M.H. Del Pilar Street, 1, Alaminos, Laguna", centerX, 15.8, { align: "center" });
 
-    pdf.setFont("helvetica", "bold");
+    pdf.setFont(PDF_FONT_FAMILY, "bold");
     pdf.setFontSize(9.2);
     pdf.setTextColor(...OFFICIAL_PDF_COLORS.forestDeep);
-    pdf.text("OFFICE OF STUDENT AFFAIRS & GUIDANCE", centerX, 20.8, { align: "center" });
+    pdf.text("GUIDANCE OFFICE", centerX, 20.8, { align: "center" });
 
-    pdf.setFont("times", "italic");
+    pdf.setFont(PDF_FONT_FAMILY, "italic");
     pdf.setFontSize(8.4);
     pdf.setTextColor(...OFFICIAL_PDF_COLORS.muted);
-    pdf.text("Student Violation Monitoring System", centerX, 25.2, { align: "center" });
+    pdf.text("Standalone Student Violation Monitoring System", centerX, 25.2, { align: "center" });
 
     pdf.setDrawColor(...OFFICIAL_PDF_COLORS.forest);
     pdf.setLineWidth(0.55);
@@ -127,7 +150,7 @@ function drawGoodMoralHeaderAndParticulars(
     month: "long",
     day: "numeric",
   });
-  pdf.setFont("helvetica", "bold");
+  pdf.setFont(PDF_FONT_FAMILY, "bold");
   pdf.setFontSize(7.6);
   pdf.setTextColor(...OFFICIAL_PDF_COLORS.slate);
   pdf.text(`CONTROL NO.: ${controlNo}`, margin, curY);
@@ -135,7 +158,7 @@ function drawGoodMoralHeaderAndParticulars(
   pdf.text(`DATE ISSUED: ${dateLabel.toUpperCase()}`, pageWidth - margin, curY, { align: "right" });
 
   curY += 7.5;
-  pdf.setFont("times", "bold");
+  pdf.setFont(PDF_FONT_FAMILY, "bold");
   pdf.setFontSize(16);
   pdf.setTextColor(...OFFICIAL_PDF_COLORS.forestDeep);
   pdf.text("CERTIFICATE OF GOOD MORAL CHARACTER", centerX, curY, { align: "center" });
@@ -162,12 +185,12 @@ function drawGoodMoralHeaderAndParticulars(
     const cellX = margin + 4 + col * (colW + 4);
     const cellY = curY + 3.6 + row * rowH;
 
-    pdf.setFont("helvetica", "bold");
+    pdf.setFont(PDF_FONT_FAMILY, "bold");
     pdf.setFontSize(6.5);
     pdf.setTextColor(...OFFICIAL_PDF_COLORS.muted);
     pdf.text(item.label.toUpperCase(), cellX, cellY);
 
-    pdf.setFont("helvetica", "normal");
+    pdf.setFont(PDF_FONT_FAMILY, "normal");
     pdf.setFontSize(8.5);
     pdf.setTextColor(...OFFICIAL_PDF_COLORS.ink);
     const valText = pdf.splitTextToSize(item.value || "—", colW - 2)[0] || "—";
@@ -230,7 +253,7 @@ function drawRichParagraph(
     const isSpace = /^\s+$/.test(tok.text);
     if (isSpace && currentLine.length === 0) continue;
 
-    pdf.setFont("times", tok.bold ? "bold" : "normal");
+    pdf.setFont(PDF_FONT_FAMILY, tok.bold ? "bold" : "normal");
     const w = pdf.getTextWidth(tok.text);
 
     if (!isSpace && currentLine.length > 0 && currentWidth + w > maxWidth) {
@@ -256,7 +279,7 @@ function drawRichParagraph(
   for (const line of lines) {
     let cursorX = x;
     for (const tok of line) {
-      pdf.setFont("times", tok.bold ? "bold" : "normal");
+      pdf.setFont(PDF_FONT_FAMILY, tok.bold ? "bold" : "normal");
       pdf.text(tok.text, cursorX, cursorY);
       cursorX += pdf.getTextWidth(tok.text);
     }
@@ -315,7 +338,7 @@ function drawGoodMoralBodyAndDrySeal(
   const innerX = margin + 11;
   const innerW = contentWidth - 22;
 
-  pdf.setFont("times", "bold");
+  pdf.setFont(PDF_FONT_FAMILY, "bold");
   pdf.setFontSize(11.4);
   pdf.setTextColor(...OFFICIAL_PDF_COLORS.ink);
   pdf.text("TO WHOM IT MAY CONCERN:", innerX, textY);
@@ -350,10 +373,44 @@ function drawGoodMoralBodyAndDrySeal(
     { text: "." },
   ];
 
-  textY = drawRichParagraph(pdf, paragraph1Runs, innerX, textY, innerW, 11.4, 6.2) + 5.5;
+  const isPendingIssuance =
+    student.clearanceState === "blocked" || (student.pendingCases?.length || 0) > 0;
+  const effectivePendingCases: GoodMoralPendingCaseItem[] =
+    student.pendingCases && student.pendingCases.length > 0
+      ? student.pendingCases
+      : isPendingIssuance
+        ? [
+          {
+            id: "summary",
+            source: student.activeViolationCount > 0 ? "violation" : "complaint",
+            caseRef: "ON RECORD",
+            offenseTitle: student.clearanceReason || "Pending disciplinary matter on file",
+            tierCode: "LO",
+            dateLabel: "Active",
+            status: "Pending",
+          },
+        ]
+        : [];
+  const bodyFontSize = isPendingIssuance ? 10.6 : 11.4;
+  const bodyLineHeight = isPendingIssuance ? 5.5 : 6.2;
 
-  const paragraph2Runs: Array<{ text: string; bold?: boolean }> =
-    student.clearanceState === "cleared_resolved"
+  const paragraphSpacing = isPendingIssuance ? 4.0 : 5.5;
+  textY = drawRichParagraph(pdf, paragraph1Runs, innerX, textY, innerW, bodyFontSize, bodyLineHeight) + paragraphSpacing;
+
+  const paragraph2Runs: Array<{ text: string; bold?: boolean }> = isPendingIssuance
+    ? [
+      { text: "Records maintained by the Guidance Office indicate that " },
+      { text: studentDisplayName, bold: true },
+      { text: " currently has " },
+      {
+        text: `${effectivePendingCases.length} pending disciplinary matter${effectivePendingCases.length === 1 ? "" : "s"}`,
+        bold: true,
+      },
+      { text: " on file as of the date of issuance, released under " },
+      { text: "Super Admin authorization", bold: true },
+      { text: " with the active record(s) listed below:" },
+    ]
+    : student.clearanceState === "cleared_resolved"
       ? [
         { text: "Records maintained by the Guidance & Discipline Office verify that all prior conduct matters concerning " },
         { text: studentDisplayName, bold: true },
@@ -371,7 +428,7 @@ function drawGoodMoralBodyAndDrySeal(
         { text: " on file as of the date of issuance." },
       ];
 
-  textY = drawRichParagraph(pdf, paragraph2Runs, innerX, textY, innerW, 11.4, 6.2) + 5.5;
+  textY = drawRichParagraph(pdf, paragraph2Runs, innerX, textY, innerW, bodyFontSize, bodyLineHeight) + paragraphSpacing;
 
   const cleanPurpose = String(purpose || "Official Institutional Purposes").trim();
   const paragraph3Runs: Array<{ text: string; bold?: boolean }> = [
@@ -384,19 +441,20 @@ function drawGoodMoralBodyAndDrySeal(
     { text: ", M.H. Del Pilar Street, Alaminos, Laguna." },
   ];
 
-  textY = drawRichParagraph(pdf, paragraph3Runs, innerX, textY, innerW, 11.4, 6.2) + 5;
+  textY = drawRichParagraph(pdf, paragraph3Runs, innerX, textY, innerW, bodyFontSize, bodyLineHeight) + (isPendingIssuance ? 3.5 : 5);
 
   if (remarks && remarks.trim()) {
     pdf.setFillColor(...OFFICIAL_PDF_COLORS.tintSurface);
     pdf.setDrawColor(...OFFICIAL_PDF_COLORS.border);
     pdf.setLineWidth(0.22);
     const remarkLines = pdf.splitTextToSize(`Remarks: ${remarks.trim()}`, innerW - 8) as string[];
-    const remarkH = remarkLines.length * 4.8 + 5.5;
+    const remarkH = remarkLines.length * 4.5 + 4.5;
     pdf.rect(innerX, textY, innerW, remarkH, "FD");
-    pdf.setFont("times", "italic");
-    pdf.setFontSize(9.5);
+    pdf.setFont(PDF_FONT_FAMILY, "italic");
+    pdf.setFontSize(9.2);
     pdf.setTextColor(...OFFICIAL_PDF_COLORS.slate);
-    pdf.text(remarkLines, innerX + 4, textY + 5.0);
+    pdf.text(remarkLines, innerX + 4, textY + 4.4);
+    textY += remarkH + 3.5;
   }
 
   // Dedicated Dry Seal Placement & Verification Zone (anchored cleanly above the signatory block)
@@ -404,6 +462,100 @@ function drawGoodMoralBodyAndDrySeal(
   const sealBoxY = y + frameH - sealBoxH - 6.5;
   const sealBoxX = innerX;
   const sealBoxW = innerW;
+
+  // Render Pending Disciplinary Case(s) disclosure table cleanly above the Dry Seal zone
+  if (effectivePendingCases.length > 0 && sealBoxY - textY >= 20) {
+    const headerH = 5.6;
+    const colHeadH = 4.8;
+    const rowH = 5.0;
+    const availableBodyH = sealBoxY - textY - headerH - colHeadH - 7.5;
+    const maxRows = Math.max(1, Math.min(effectivePendingCases.length, Math.floor(availableBodyH / rowH)));
+    const visibleCases = effectivePendingCases.slice(0, maxRows);
+    const hiddenCount = effectivePendingCases.length - visibleCases.length;
+    const extraFootH = hiddenCount > 0 ? 4.4 : 0;
+    const boxH = headerH + colHeadH + visibleCases.length * rowH + extraFootH;
+
+    pdf.setFillColor(254, 242, 242);
+    pdf.setDrawColor(220, 38, 38);
+    pdf.setLineWidth(0.28);
+    pdf.rect(innerX, textY, innerW, headerH, "FD");
+    pdf.setFont(PDF_FONT_FAMILY, "bold");
+    pdf.setFontSize(7.4);
+    pdf.setTextColor(153, 27, 27);
+    pdf.text(
+      `PENDING DISCIPLINARY CASE(S) ON RECORD (${effectivePendingCases.length}) — SUPER ADMIN OVERRIDE`,
+      innerX + 3,
+      textY + 3.9,
+    );
+
+    const colRefW = 28;
+    const colDateW = 24;
+    const colStatusW = 25;
+    const colOffenseW = innerW - colRefW - colDateW - colStatusW;
+
+    const headY = textY + headerH;
+    pdf.setFillColor(248, 250, 252);
+    pdf.setDrawColor(...OFFICIAL_PDF_COLORS.border);
+    pdf.setLineWidth(0.2);
+    pdf.rect(innerX, headY, innerW, colHeadH, "FD");
+    pdf.setFont(PDF_FONT_FAMILY, "bold");
+    pdf.setFontSize(6.8);
+    pdf.setTextColor(...OFFICIAL_PDF_COLORS.slate);
+    pdf.text("CASE REF", innerX + 2.5, headY + 3.4);
+    pdf.text("OFFENSE / VIOLATION", innerX + colRefW + 2.5, headY + 3.4);
+    pdf.text("DATE", innerX + colRefW + colOffenseW + 2.5, headY + 3.4);
+    pdf.text("STATUS", innerX + colRefW + colOffenseW + colDateW + 2.5, headY + 3.4);
+
+    let rowY = headY + colHeadH;
+    visibleCases.forEach((item, idx) => {
+      pdf.setFillColor(idx % 2 === 0 ? 255 : 250, idx % 2 === 0 ? 255 : 251, idx % 2 === 0 ? 255 : 253);
+      pdf.setDrawColor(...OFFICIAL_PDF_COLORS.border);
+      pdf.rect(innerX, rowY, innerW, rowH, "FD");
+
+      pdf.setFont(PDF_FONT_FAMILY, "bold");
+      pdf.setFontSize(7.0);
+      pdf.setTextColor(153, 27, 27);
+      const refLine = (pdf.splitTextToSize(item.caseRef || "PENDING", colRefW - 4) as string[])[0] || "PENDING";
+      pdf.text(refLine, innerX + 2.5, rowY + 3.5);
+
+      pdf.setFont(PDF_FONT_FAMILY, "normal");
+      pdf.setTextColor(...OFFICIAL_PDF_COLORS.ink);
+      const fullOffense = item.specificDetails && item.specificDetails.toLowerCase() !== item.offenseTitle.toLowerCase()
+        ? `${item.offenseTitle} — ${item.specificDetails}`
+        : item.offenseTitle;
+      const offLine = (pdf.splitTextToSize(fullOffense || "Pending Case", colOffenseW - 4) as string[])[0] || "—";
+      pdf.text(offLine, innerX + colRefW + 2.5, rowY + 3.5);
+
+      pdf.setTextColor(...OFFICIAL_PDF_COLORS.slate);
+      const dateStr = (pdf.splitTextToSize(item.dateLabel || "—", colDateW - 4) as string[])[0] || "—";
+      pdf.text(dateStr, innerX + colRefW + colOffenseW + 2.5, rowY + 3.5);
+
+      pdf.setFont(PDF_FONT_FAMILY, "bold");
+      pdf.setTextColor(180, 83, 9);
+      const statusStr = (pdf.splitTextToSize(item.status || "Pending", colStatusW - 4) as string[])[0] || "Pending";
+      pdf.text(statusStr, innerX + colRefW + colOffenseW + colDateW + 2.5, rowY + 3.5);
+
+      rowY += rowH;
+    });
+
+    if (hiddenCount > 0) {
+      pdf.setFillColor(254, 242, 242);
+      pdf.setDrawColor(...OFFICIAL_PDF_COLORS.border);
+      pdf.rect(innerX, rowY, innerW, extraFootH, "FD");
+      pdf.setFont(PDF_FONT_FAMILY, "italic");
+      pdf.setFontSize(6.6);
+      pdf.setTextColor(153, 27, 27);
+      pdf.text(
+        `+ ${hiddenCount} additional pending case${hiddenCount === 1 ? "" : "s"} recorded in the Guidance Office ledger.`,
+        innerX + 2.5,
+        rowY + 3.0,
+      );
+    }
+
+    pdf.setDrawColor(...OFFICIAL_PDF_COLORS.border);
+    pdf.setLineWidth(0.22);
+    pdf.rect(innerX, textY, innerW, boxH, "S");
+  }
 
   pdf.setFillColor(...OFFICIAL_PDF_COLORS.white);
   pdf.setDrawColor(...OFFICIAL_PDF_COLORS.border);
@@ -432,7 +584,7 @@ function drawGoodMoralBodyAndDrySeal(
   pdf.setLineWidth(0.25);
   pdf.circle(sealCenterX, sealCenterY, innerRadius, "S");
 
-  pdf.setFont("helvetica", "bold");
+  pdf.setFont(PDF_FONT_FAMILY, "bold");
   pdf.setFontSize(6.6);
   pdf.setTextColor(...OFFICIAL_PDF_COLORS.forest);
   pdf.text("OFFICIAL SCHOOL", sealCenterX, sealCenterY - 4.2, { align: "center" });
@@ -441,7 +593,7 @@ function drawGoodMoralBodyAndDrySeal(
   pdf.setFontSize(6.1);
   pdf.setTextColor(...OFFICIAL_PDF_COLORS.emerald);
   pdf.text("PLACE DRY SEAL HERE", sealCenterX, sealCenterY + 4.8, { align: "center" });
-  pdf.setFont("helvetica", "normal");
+  pdf.setFont(PDF_FONT_FAMILY, "normal");
   pdf.setFontSize(5.4);
   pdf.setTextColor(...OFFICIAL_PDF_COLORS.muted);
   pdf.text("Not valid without dry seal", sealCenterX, sealCenterY + 8.5, { align: "center" });
@@ -453,7 +605,7 @@ function drawGoodMoralBodyAndDrySeal(
   pdf.line(infoX - 5, sealBoxY + 5, infoX - 5, sealBoxY + sealBoxH - 5);
 
   // Right verification metadata & embossing instruction
-  pdf.setFont("helvetica", "bold");
+  pdf.setFont(PDF_FONT_FAMILY, "bold");
   pdf.setFontSize(8);
   pdf.setTextColor(...OFFICIAL_PDF_COLORS.forestDeep);
   pdf.text("VERIFICATION & DRY SEAL AUTHENTICATION", infoX, sealBoxY + 9);
@@ -464,20 +616,22 @@ function drawGoodMoralBodyAndDrySeal(
     ["Purpose:", cleanPurpose],
     [
       "Clearance Status:",
-      student.clearanceState === "cleared_resolved"
-        ? "Cleared — Prior Conduct Records Resolved"
-        : "Cleared — No Disciplinary Violations on Record",
+      isPendingIssuance
+        ? "Issued with Pending Case(s) — Super Admin Override"
+        : student.clearanceState === "cleared_resolved"
+          ? "Cleared — Prior Conduct Records Resolved"
+          : "Cleared — No Disciplinary Violations on Record",
     ],
   ];
 
   let infoY = sealBoxY + 15.5;
   infoRows.forEach(([lbl, val]) => {
-    pdf.setFont("helvetica", "bold");
+    pdf.setFont(PDF_FONT_FAMILY, "bold");
     pdf.setFontSize(7.6);
     pdf.setTextColor(...OFFICIAL_PDF_COLORS.muted);
     pdf.text(lbl, infoX, infoY);
 
-    pdf.setFont("helvetica", "normal");
+    pdf.setFont(PDF_FONT_FAMILY, "normal");
     pdf.setFontSize(8);
     pdf.setTextColor(...OFFICIAL_PDF_COLORS.ink);
     const valLines = pdf.splitTextToSize(val, sealBoxW - 60) as string[];
@@ -485,7 +639,7 @@ function drawGoodMoralBodyAndDrySeal(
     infoY += 5.4;
   });
 
-  pdf.setFont("helvetica", "italic");
+  pdf.setFont(PDF_FONT_FAMILY, "italic");
   pdf.setFontSize(6.9);
   pdf.setTextColor(...OFFICIAL_PDF_COLORS.slate);
   pdf.text(
@@ -504,10 +658,7 @@ export async function createGoodMoralCertificatePdfDoc(
 ): Promise<{ pdf: jsPDF; filename: string; controlNo: string }> {
   const issuedDate = options.issuedDate || new Date();
   const controlNo = formatCertificateControlNo(options.student, issuedDate);
-  const standingLabel =
-    options.student.clearanceState === "cleared_resolved"
-      ? "CLEARED · RESOLVED"
-      : "CLEARED · GOOD STANDING";
+  const standingLabel = getGoodMoralStandingLabel(options.student);
 
   const doc = await createOfficialPdfDocument({
     layoutMode: "formal",
@@ -576,8 +727,7 @@ export async function generateGoodMoralBatchPdf(
   const issuedDate = new Date();
   const firstStudent = students[0];
   const firstControlNo = formatCertificateControlNo(firstStudent, issuedDate);
-  const firstBadge =
-    firstStudent.clearanceState === "cleared_resolved" ? "CLEARED · RESOLVED" : "CLEARED · GOOD STANDING";
+  const firstBadge = getGoodMoralStandingLabel(firstStudent);
 
   const doc = await createOfficialPdfDocument({
     layoutMode: "formal",
@@ -657,8 +807,7 @@ export async function generateGoodMoralBatchPdf(
     const student = students[idx];
     const ctrlNo = formatCertificateControlNo(student, issuedDate);
     controlNos.push(ctrlNo);
-    const badge =
-      student.clearanceState === "cleared_resolved" ? "CLEARED · RESOLVED" : "CLEARED · GOOD STANDING";
+    const badge = getGoodMoralStandingLabel(student);
 
     doc.pdf.addPage(OFFICIAL_PDF_FORMAT, "portrait");
     const nextY = drawGoodMoralHeaderAndParticulars(

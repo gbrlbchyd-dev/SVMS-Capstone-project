@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { startTransition, useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
@@ -7,6 +7,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
 } from "lucide-react";
+import { preloadRouteModule } from "../lib/routePreload";
 import { getSidebarIcon, type SidebarIcon } from "../lib/sidebarIcons";
 import {
   clearStudentNotificationCache,
@@ -547,6 +548,26 @@ export default function AdminSidebar({
     };
   }, []);
 
+  // Idle-prefetch visible sidebar workspace routes so module switching stays instantaneous
+  useEffect(() => {
+    const routePaths: string[] = [];
+    visibleSections.forEach((section) => {
+      section.entries.forEach((entry) => {
+        if (isSidebarGroup(entry)) {
+          entry.items.forEach((sub) => routePaths.push(sub.path));
+        } else {
+          routePaths.push(entry.path);
+        }
+      });
+    });
+    const timer = window.setTimeout(() => {
+      routePaths.forEach((routePath) => {
+        void preloadRouteModule(routePath);
+      });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [visibleSections]);
+
   // Keep the group containing the active route expanded when sidebar is open
   useEffect(() => {
     const t = window.setTimeout(() => {
@@ -734,10 +755,12 @@ export default function AdminSidebar({
         key={item.path}
         to={item.path}
         viewTransition
+        draggable={false}
         className={`${parentGroup ? "sve-s-sub" : "sve-s-item"} ${active ? "active" : ""}`.trim()}
         aria-current={active ? "page" : undefined}
         title={!isExpanded ? `${item.label}${tooltipDetail ? ` — ${tooltipDetail}` : ""}` : undefined}
-        onMouseEnter={(e) =>
+        onMouseEnter={(e) => {
+          void preloadRouteModule(item.path);
           showFloatingTooltip(
             e.currentTarget,
             item.label,
@@ -749,10 +772,11 @@ export default function AdminSidebar({
               tone: badgeTone,
               breakdown: breakdownData,
             }
-          )
-        }
+          );
+        }}
         onMouseLeave={hideCollapsedTooltip}
-        onFocus={(e) =>
+        onFocus={(e) => {
+          void preloadRouteModule(item.path);
           showFloatingTooltip(
             e.currentTarget,
             item.label,
@@ -764,15 +788,19 @@ export default function AdminSidebar({
               tone: badgeTone,
               breakdown: breakdownData,
             }
-          )
-        }
+          );
+        }}
         onBlur={hideCollapsedTooltip}
-        onClick={() => {
+        onClick={(e) => {
+          e.preventDefault();
           hideCollapsedTooltip();
           setActiveNav?.(parentGroup ?? item.label);
           if (item.label === "Home" || item.label === "Dashboard" || HOME_PATHS.has(item.path)) {
             onHomeClick?.();
           }
+          startTransition(() => {
+            navigate(item.path, { viewTransition: true });
+          });
         }}
       >
         <span className="sve-s-icon">
