@@ -9,6 +9,7 @@ import {
   PDF_FONT_FAMILY,
 } from "./pdfBranding";
 import { getStudentIdFieldLabel } from "./studentNumber";
+import { formatYearSectionWithStrand } from "./shsStrands";
 
 export interface StudentViolationPdfSourceRecord {
   id?: number | string;
@@ -94,13 +95,18 @@ function aggregateViolationsPerStudent(
       return `[${tier.code}] ${entry.violation || "General Violation"} (${formatShortDate(entry.date)})`;
     });
 
+    const yearSec = formatYearSectionWithStrand(
+      lead.yearLevel,
+      lead.strand,
+      lead.section,
+      lead.department || fallbackDept,
+    );
     const levelDetails = [
       lead.department || fallbackDept,
-      lead.strand ? `${lead.yearLevel || ""} (${lead.strand})`.trim() : lead.yearLevel,
-      lead.section,
+      yearSec !== "—" ? yearSec : "",
     ]
       .filter(Boolean)
-      .join(" · ");
+      .join(" • ");
 
     const resolvedDateRaw =
       sorted.find((entry) => String(entry.dateResolved || "").trim())?.dateResolved || lead.dateResolved;

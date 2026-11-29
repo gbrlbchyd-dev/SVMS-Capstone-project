@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import {
   ArrowRight,
   CheckCircle2,
@@ -53,6 +53,7 @@ export interface DepartmentRecordCounts {
   complaints: number;
   witnesses: number;
   violations: number;
+  activeViolations?: number;
   resolvedViolations?: number;
   investigations: number;
   violators: number;
@@ -483,6 +484,34 @@ const SHARED_DEPT_CSS = `
   font-size: 12px;
   color: var(--svms-text-muted, #64748b);
 }
+.dept-scope-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  gap: 2px;
+}
+.dept-scope-btn {
+  border: none;
+  background: transparent;
+  color: #475569;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+.dept-scope-btn:hover {
+  color: #0f172a;
+}
+.dept-scope-btn.is-active {
+  background: #12472d;
+  color: #ffffff;
+}
 .dept-grade-strip {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
@@ -766,6 +795,7 @@ export default function DepartmentDashboardShell({
   sidebarWidth = 72,
   renderSidebar,
 }: DepartmentDashboardShellProps) {
+  const location = useLocation();
   const [sidebarHovered, setSidebarHovered] = useState(false);
   const [year, setYear] = useState("");
   const [academicYearError, setAcademicYearError] = useState<string | null>(null);
@@ -781,11 +811,13 @@ export default function DepartmentDashboardShell({
     complaints: 0,
     witnesses: 0,
     violations: 0,
+    activeViolations: 0,
     resolvedViolations: 0,
     investigations: 0,
     violators: 0,
     enrolledStudents: 0,
   });
+  const [chartStatusScope, setChartStatusScope] = useState<"all" | "active" | "resolved">("all");
   const [departmentLedgerRows, setDepartmentLedgerRows] = useState<DrillDownRecord[]>([]);
   const [ledgerPageState, setLedgerPageState] = useState({ dept: apiDepartment, page: 1 });
   const ledgerPage = ledgerPageState.dept === apiDepartment ? ledgerPageState.page : 1;
@@ -831,11 +863,12 @@ export default function DepartmentDashboardShell({
       isFetching = true;
       try {
         const [gradeRes, countsRes, ledgerRes] = await Promise.all([
-          fetch(`/api/dashboard/grade-counts?department=${encodeURIComponent(apiDepartment)}`, {
-            cache: "no-store",
-          }),
           fetch(
-            `/api/dashboard/department-record-counts?department=${encodeURIComponent(apiDepartment)}`,
+            `/api/dashboard/grade-counts?department=${encodeURIComponent(apiDepartment)}&status_scope=${encodeURIComponent(chartStatusScope)}`,
+            { cache: "no-store" },
+          ),
+          fetch(
+            `/api/dashboard/department-record-counts?department=${encodeURIComponent(apiDepartment)}&status_scope=${encodeURIComponent(chartStatusScope)}`,
             { cache: "no-store" },
           ),
           fetch(
@@ -892,10 +925,16 @@ export default function DepartmentDashboardShell({
       window.removeEventListener("svms:students-imported", fetchDepartmentDashboardData);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
     };
-  }, [apiDepartment, deptTitle]);
+  }, [apiDepartment, deptTitle, chartStatusScope]);
 
   const handleOpenDrillDown = async (target: DrillDownTarget) => {
-    setDrillDownTarget(target);
+    const effectiveScope = target.statusScope || chartStatusScope;
+    const effectiveIncludeResolved = target.includeResolved ?? effectiveScope !== "active";
+    setDrillDownTarget({
+      ...target,
+      statusScope: effectiveScope,
+      includeResolved: effectiveIncludeResolved,
+    });
     setDrillDownLoading(true);
     setDrillDownError(null);
     setDrillDownRecords([]);
@@ -912,10 +951,14 @@ export default function DepartmentDashboardShell({
         const json = await res.json();
         const rows: DrillDownRecord[] = Array.isArray(json.records) ? json.records : [];
         setDepartmentLedgerRows(rows);
-        const activeRows = rows.filter((r) => !isResolvedCaseStatus(r.status));
+        const scopedRows = chartStatusScope === "all"
+          ? rows
+          : chartStatusScope === "active"
+            ? rows.filter((r) => !isResolvedCaseStatus(r.status))
+            : rows.filter((r) => isResolvedCaseStatus(r.status));
         const filtered = target.scope === "strand"
-          ? activeRows.filter((r) => inferStrandFromSection(r.section, r.strand) === target.value)
-          : activeRows.filter(
+          ? scopedRows.filter((r) => inferStrandFromSection(r.section, r.strand) === target.value)
+          : scopedRows.filter(
             (r) =>
               (String(r.violation_type || "").trim() || "General Violation") === target.value,
           );
@@ -927,7 +970,10 @@ export default function DepartmentDashboardShell({
       params.set("scope", target.scope);
       if (target.value) params.set("value", target.value);
       params.set("department", target.department || apiDepartment);
-      if (target.includeResolved) params.set("include_resolved", "true");
+      params.set("status_scope", target.statusScope || chartStatusScope);
+      if (target.includeResolved ?? chartStatusScope !== "active") {
+        params.set("include_resolved", "true");
+      }
 
       const response = await fetch(`/api/dashboard/drilldown?${params.toString()}`, {
         cache: "no-store",
@@ -953,8 +999,17 @@ export default function DepartmentDashboardShell({
     { label: "Victims", count: departmentCounts.victims ?? 0, key: "victims" },
   ];
 
-  // Active-only ledger rows (resolved cases excluded from Student Violation Ledger lists)
+  // Active-only ledger rows (resolved cases excluded from Student Violation Ledger table)
   const allUnresolvedLedgerRows = departmentLedgerRows.filter((r) => !isResolvedCaseStatus(r.status));
+  const allResolvedLedgerRows = departmentLedgerRows.filter((r) => isResolvedCaseStatus(r.status));
+  const chartScopeLedgerRows = chartStatusScope === "all"
+    ? departmentLedgerRows
+    : chartStatusScope === "active"
+      ? allUnresolvedLedgerRows
+      : allResolvedLedgerRows;
+  const periodAnalyticsLedgerRows = chartScopeLedgerRows.filter((r) =>
+    matchesSelectedPeriod(r.date_of_incident || r.created_at, activePeriod, periods),
+  );
   const periodActiveLedgerRows = allUnresolvedLedgerRows.filter((r) =>
     matchesSelectedPeriod(r.date_of_incident || r.created_at, activePeriod, periods),
   );
@@ -982,13 +1037,17 @@ export default function DepartmentDashboardShell({
       .toLowerCase();
     return haystack.includes(q);
   });
+  const activeViolationsTotal = Math.max(
+    allUnresolvedLedgerRows.length,
+    Number(departmentCounts.activeViolations) || 0,
+  );
   const resolvedCountTotal = Math.max(
-    departmentLedgerRows.filter((r) => isResolvedCaseStatus(r.status)).length,
+    allResolvedLedgerRows.length,
     Number(departmentCounts.resolvedViolations) || 0,
   );
   const periodSeverityData = (() => {
     const counts = { LO: 0, MO: 0, GO: 0 };
-    periodActiveLedgerRows.forEach((r) => {
+    periodAnalyticsLedgerRows.forEach((r) => {
       const code = classifyCaseOffense(r.violation_type || "", r.specific_violation || r.details || "").code;
       counts[code] += 1;
     });
@@ -1129,10 +1188,10 @@ export default function DepartmentDashboardShell({
           },
         ],
         kpis: [
-          { label: "Total Violations", value: String(departmentCounts.violations) },
           { label: "Active Ledger Cases", value: String(activeLedgerRows.length) },
-          { label: "Resolved Archived", value: String(resolvedCountTotal) },
           { label: "Investigations", value: String(departmentCounts.investigations) },
+          { label: "Resolved Archived", value: String(resolvedCountTotal) },
+          { label: "Total Violations", value: String(departmentCounts.violations) },
         ],
         footerTitle: `Official Department Report (${deptTitle})`,
       });
@@ -1336,41 +1395,8 @@ export default function DepartmentDashboardShell({
               </div>
             </div>
 
-            {/* Tier 1: Balanced 4-Card Executive Summary Grid */}
+            {/* Tier 1: Balanced 4-Card Executive Summary Grid (Total Violations anchored right) */}
             <div className="dept-shell-kpi-grid" data-count="4">
-              <button
-                type="button"
-                className="dept-kpi-card highlighted"
-                onClick={() =>
-                  handleOpenDrillDown({
-                    scope: "department",
-                    department: apiDepartment,
-                    title: `${deptTitle} — All Violations`,
-                    subtitle: `Complete violation roster for ${deptTitle} (${activeLedgerRows.length} active, ${resolvedCountTotal} resolved)`,
-                    includeResolved: true,
-                  })
-                }
-              >
-                <div>
-                  <div className="dept-kpi-head">
-                    <span className="dept-kpi-label">Total Violations</span>
-                    <span className="dept-kpi-icon" aria-hidden="true">
-                      <ShieldAlert size={16} strokeWidth={1.75} />
-                    </span>
-                  </div>
-                  <h3 className="dept-kpi-value">
-                    {loading ? (
-                      <span className="svms-skeleton svms-skeleton--kpi" style={{ opacity: 0.25 }} aria-label="Loading" />
-                    ) : (
-                      departmentCounts.violations.toLocaleString()
-                    )}
-                  </h3>
-                </div>
-                <div className="dept-kpi-meta">
-                  <span>{activeLedgerRows.length} Active · {resolvedCountTotal} Resolved</span>
-                </div>
-              </button>
-
               <button
                 type="button"
                 className="dept-kpi-card"
@@ -1380,6 +1406,8 @@ export default function DepartmentDashboardShell({
                     department: apiDepartment,
                     title: `${deptTitle} — Active Cases (${activePeriod})`,
                     subtitle: `Unresolved student violation reports for ${activePeriod}`,
+                    includeResolved: false,
+                    statusScope: "active",
                   })
                 }
               >
@@ -1394,7 +1422,7 @@ export default function DepartmentDashboardShell({
                     {loading ? (
                       <span className="svms-skeleton svms-skeleton--kpi" aria-label="Loading" />
                     ) : (
-                      activeLedgerRows.length.toLocaleString()
+                      periodActiveLedgerRows.length.toLocaleString()
                     )}
                   </h3>
                 </div>
@@ -1409,9 +1437,9 @@ export default function DepartmentDashboardShell({
                 onClick={() =>
                   handleOpenDrillDown({
                     scope: "category",
-                    value: "complaints",
+                    value: "investigations",
                     department: apiDepartment,
-                    title: `${deptTitle} — Investigations & Complaints`,
+                    title: `${deptTitle} — Ongoing Investigations`,
                     subtitle: `Active hearing and inquiry queues in ${deptTitle}`,
                   })
                 }
@@ -1460,18 +1488,84 @@ export default function DepartmentDashboardShell({
                   <span>Completed &amp; documented cases</span>
                 </div>
               </Link>
+
+              <button
+                type="button"
+                className="dept-kpi-card highlighted"
+                onClick={() =>
+                  handleOpenDrillDown({
+                    scope: "department",
+                    department: apiDepartment,
+                    title:
+                      chartStatusScope === "active"
+                        ? `${deptTitle} — Active Violations`
+                        : chartStatusScope === "resolved"
+                          ? `${deptTitle} — Resolved Violations`
+                          : `${deptTitle} — All Violations`,
+                    subtitle: `${activeViolationsTotal} active, ${resolvedCountTotal} resolved in ${deptTitle}`,
+                    includeResolved: chartStatusScope !== "active",
+                    statusScope: chartStatusScope,
+                  })
+                }
+              >
+                <div>
+                  <div className="dept-kpi-head">
+                    <span className="dept-kpi-label">
+                      {chartStatusScope === "active"
+                        ? "Active Violations"
+                        : chartStatusScope === "resolved"
+                          ? "Resolved Violations"
+                          : "Total Violations"}
+                    </span>
+                    <span className="dept-kpi-icon" aria-hidden="true">
+                      <ShieldAlert size={16} strokeWidth={1.75} />
+                    </span>
+                  </div>
+                  <h3 className="dept-kpi-value">
+                    {loading ? (
+                      <span className="svms-skeleton svms-skeleton--kpi" style={{ opacity: 0.25 }} aria-label="Loading" />
+                    ) : (
+                      departmentCounts.violations.toLocaleString()
+                    )}
+                  </h3>
+                </div>
+                <div className="dept-kpi-meta">
+                  <span>{activeViolationsTotal} Active · {resolvedCountTotal} Resolved</span>
+                </div>
+              </button>
             </div>
 
             {/* Tier 2: Compact Interactive Grade / Year Level Distribution Panel */}
             <div className="dept-grade-panel">
               <div className="dept-grade-panel-head">
-                <h3 className="dept-grade-panel-title">Cases by Grade / Year Level</h3>
-                <span className="dept-grade-panel-sub">
-                  Select any level to inspect records
-                  {(gradeCounts.Unassigned ?? 0) > 0
-                    ? ` · ${gradeCounts.Unassigned} record(s) with unassigned grade/year`
-                    : ""}
-                </span>
+                <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                  <h3 className="dept-grade-panel-title">Cases by Grade / Year Level</h3>
+                  <span className="dept-grade-panel-sub">
+                    Select any level to inspect records
+                    {(gradeCounts.Unassigned ?? 0) > 0
+                      ? ` · ${gradeCounts.Unassigned} record(s) with unassigned grade/year`
+                      : ""}
+                  </span>
+                </div>
+                <div className="dept-scope-toggle" role="group" aria-label="Filter department analytics by case status">
+                  {(
+                    [
+                      { id: "all" as const, label: "All Cases" },
+                      { id: "active" as const, label: "Active" },
+                      { id: "resolved" as const, label: "Resolved" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={`dept-scope-btn${chartStatusScope === opt.id ? " is-active" : ""}`}
+                      onClick={() => setChartStatusScope(opt.id)}
+                      aria-pressed={chartStatusScope === opt.id}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
               </div>
               <div
                 className="dept-grade-strip"
@@ -1556,11 +1650,11 @@ export default function DepartmentDashboardShell({
                 </div>
                 <div className="svms-strand-strip__grid">
                   {SHS_STRAND_OPTIONS.map((strandOpt) => {
-                    const count = allUnresolvedLedgerRows.filter(
+                    const count = chartScopeLedgerRows.filter(
                       (r) => inferStrandFromSection(r.section, r.strand) === strandOpt.code,
                     ).length;
-                    const pct = allUnresolvedLedgerRows.length > 0
-                      ? Math.round((count / allUnresolvedLedgerRows.length) * 100)
+                    const pct = chartScopeLedgerRows.length > 0
+                      ? Math.round((count / chartScopeLedgerRows.length) * 100)
                       : 0;
                     return (
                       <button
@@ -1726,7 +1820,7 @@ export default function DepartmentDashboardShell({
                                 value: item.label,
                                 department: apiDepartment,
                                 title: `${deptTitle} — ${item.display || item.label} Offenses`,
-                                subtitle: `Active violations categorized as ${item.display || item.label}`,
+                                subtitle: `${chartStatusScope === "active" ? "Active" : chartStatusScope === "resolved" ? "Resolved" : "Recorded"} violations categorized as ${item.display || item.label}`,
                               });
                             }
                           }}
@@ -1760,7 +1854,7 @@ export default function DepartmentDashboardShell({
                             value: tierLabel,
                             department: apiDepartment,
                             title: `${deptTitle} — ${display} Offenses`,
-                            subtitle: `Active violations categorized as ${display}`,
+                            subtitle: `${chartStatusScope === "active" ? "Active" : chartStatusScope === "resolved" ? "Resolved" : "Recorded"} violations categorized as ${display}`,
                           })
                         }
                       >
@@ -1780,10 +1874,8 @@ export default function DepartmentDashboardShell({
             {/* Frequently Occurring Offenses Panel */}
             <FrequentOffensesPanel
               title={`Frequently Occurring Offenses — ${deptTitle}`}
-              subtitle={`Most recurring offense kinds and specific behaviors in ${deptTitle} (${activePeriod}).`}
-              rows={departmentLedgerRows.filter((r) =>
-                matchesSelectedPeriod(r.date_of_incident || r.created_at, activePeriod, periods),
-              )}
+              subtitle={`Most recurring offense kinds and specific behaviors in ${deptTitle} (${activePeriod} · ${chartStatusScope === "all" ? "All Cases" : chartStatusScope === "active" ? "Active Only" : "Resolved Only"}).`}
+              rows={periodAnalyticsLedgerRows}
               onSelectOffense={(item) => {
                 setDrillDownTarget({
                   scope: "offense_category",
@@ -1791,6 +1883,8 @@ export default function DepartmentDashboardShell({
                   value: item.offenseName,
                   title: `${deptTitle} — ${item.offenseName}`,
                   subtitle: `Rank #${item.rank} recurring offense (${item.count} cases • ${item.percentage}%)`,
+                  statusScope: chartStatusScope,
+                  includeResolved: chartStatusScope !== "active",
                 });
                 setDrillDownLoading(false);
                 setDrillDownError(null);
@@ -1974,6 +2068,7 @@ export default function DepartmentDashboardShell({
                             {r.student_id ? (
                               <Link
                                 to={`/profile/${r.student_id}`}
+                                state={{ returnTo: location.pathname }}
                                 className="rpt-btn rpt-btn-ghost rpt-btn-sm"
                                 style={{ minHeight: 32, padding: "5px 12px", textDecoration: "none" }}
                               >

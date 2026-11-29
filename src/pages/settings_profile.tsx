@@ -37,7 +37,6 @@ import {
   RECOVERY_KEY_LENGTH_OPTIONS,
   formatRecoveryKeyPreview,
 } from "../lib/recoveryKeyOptions";
-import { UnifiedDatePicker } from "../components/UnifiedDateTimePicker";
 import UnifiedSelect from "../components/UnifiedSelect";
 
 export interface SettingsProfileProps {
@@ -63,8 +62,6 @@ interface ProfileData {
   photoUrl?: string;
   department: string;
   signatureData?: string | null;
-  prcLicenseNo?: string;
-  prcValidityDate?: string;
   officeHours?: string;
   officeVenue?: string;
   remainingRecoveryKeys: number;
@@ -91,7 +88,6 @@ interface CounselorRosterItem {
   twoFactorEnabled: boolean;
   openCases: number;
   designation: string;
-  prcLicenseNo: string;
   lastLogin: string | null;
 }
 
@@ -189,8 +185,6 @@ export default function AdminProfileSettings({
     address: "",
     department: "",
     signatureData: null,
-    prcLicenseNo: "",
-    prcValidityDate: "",
     officeHours: "Mon-Fri 1:00 PM - 4:00 PM",
     officeVenue: "Guidance Office",
     remainingRecoveryKeys: 5,
@@ -316,8 +310,6 @@ export default function AdminProfileSettings({
     fullName: "",
     username: "",
     designation: "",
-    prcLicenseNo: "",
-    prcValidityDate: "",
     officeHours: "",
     officeVenue: "",
     contact: "",
@@ -391,8 +383,6 @@ export default function AdminProfileSettings({
           photoUrl: data.profile || "",
           department: data.department || "",
           signatureData: data.signature_data || null,
-          prcLicenseNo: data.prc_license_no || "",
-          prcValidityDate: data.prc_validity_date || "",
           officeHours: data.office_hours || "Mon-Fri 1:00 PM - 4:00 PM",
           officeVenue: data.office_venue || "Guidance Office",
           remainingRecoveryKeys: data.remaining_recovery_keys ?? 5,
@@ -432,8 +422,6 @@ export default function AdminProfileSettings({
           fullName: formatFormalNameInput(data.full_name || ""),
           username: data.username || "",
           designation: data.designation || (data.role?.includes("sub") ? "Registered Guidance Counselor (RGC)" : "Chief Disciplinary Administrator"),
-          prcLicenseNo: data.prc_license_no || "",
-          prcValidityDate: data.prc_validity_date || "",
           officeHours: data.office_hours || "Mon-Fri 1:00 PM - 4:00 PM",
           officeVenue: data.office_venue || "Guidance Office",
           contact: sanitizeContactNumber(data.contact || ""),
@@ -543,8 +531,6 @@ export default function AdminProfileSettings({
       designation:
         profile.designation ||
         (isSubRole ? "Registered Guidance Counselor (RGC)" : "Chief Disciplinary Administrator"),
-      prcLicenseNo: profile.prcLicenseNo || "",
-      prcValidityDate: profile.prcValidityDate || "",
       officeHours: profile.officeHours || "Mon-Fri 1:00 PM - 4:00 PM",
       officeVenue: profile.officeVenue || "Guidance Office",
       contact: sanitizeContactNumber(profile.phone || ""),
@@ -775,8 +761,6 @@ export default function AdminProfileSettings({
         name: savedName,
         username: savedUsername,
         designation: credentialDraft.designation,
-        prcLicenseNo: credentialDraft.prcLicenseNo,
-        prcValidityDate: credentialDraft.prcValidityDate,
         officeHours: credentialDraft.officeHours,
         officeVenue: credentialDraft.officeVenue,
         phone: credentialDraft.contact,
@@ -1373,23 +1357,6 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                             <span className="ps-meta-label">Office Hours</span>
                             <span className="ps-meta-val ps-mono-nums">{profile.officeHours || "Mon-Fri 1-4 PM"}</span>
                           </div>
-
-                          {!isSuperAdmin && (
-                            <>
-                              <div className="ps-meta-cell">
-                                <span className="ps-meta-label">PRC License No.</span>
-                                <span className="ps-meta-val ps-mono">
-                                  {profile.prcLicenseNo || "—"}
-                                </span>
-                              </div>
-                              <div className="ps-meta-cell">
-                                <span className="ps-meta-label">License Validity</span>
-                                <span className="ps-meta-val ps-mono">
-                                  {profile.prcValidityDate || "—"}
-                                </span>
-                              </div>
-                            </>
-                          )}
                         </>
                       )}
                     </div>
@@ -2128,44 +2095,6 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
               }}
             />
           </div>
-
-          {!isSuperAdmin && (
-            <>
-              <div className="svms-popup-field">
-                <label htmlFor="ps-cred-prc-no" className="svms-popup-label">
-                  PRC License Number
-                </label>
-                <input
-                  id="ps-cred-prc-no"
-                  className="svms-popup-input"
-                  value={credentialDraft.prcLicenseNo}
-                  onChange={(e) => {
-                    setCredentialsError(null);
-                    setCredentialDraft((prev) => ({
-                      ...prev,
-                      prcLicenseNo: e.target.value,
-                    }));
-                  }}
-                />
-              </div>
-              <div className="svms-popup-field">
-                <label htmlFor="ps-cred-prc-validity" className="svms-popup-label">
-                  License Validity Date
-                </label>
-                <UnifiedDatePicker
-                  id="ps-cred-prc-validity"
-                  value={credentialDraft.prcValidityDate}
-                  onChange={(e) => {
-                    setCredentialsError(null);
-                    setCredentialDraft((prev) => ({
-                      ...prev,
-                      prcValidityDate: e.target.value,
-                    }));
-                  }}
-                />
-              </div>
-            </>
-          )}
         </div>
       </UnifiedModal>
 

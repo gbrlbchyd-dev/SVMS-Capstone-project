@@ -1,5 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { CheckCircle2 } from "lucide-react";
 import { handleFormalNameInput } from "../lib/nameFormat";
+import { formatYearSectionWithStrand } from "../lib/shsStrands";
 
 export interface StudentNameOption {
   student_id: number;
@@ -217,8 +219,9 @@ export default function StudentNameInput<T extends StudentNameInputOption>({
             fontWeight: 600,
           }}
         >
+          <CheckCircle2 size={13} strokeWidth={2.25} aria-hidden="true" />
           <span>
-            ✓ Identified in Student Database — existing details auto-filled
+            Identified in Student Database — existing details auto-filled
             {matchedRecord.student_number && !maskStudentNumbers
               ? ` (ID: ${matchedRecord.student_number})`
               : ""}
@@ -254,15 +257,19 @@ export default function StudentNameInput<T extends StudentNameInputOption>({
           </div>
           {matchingStudents.length ? (
             matchingStudents.map((student, index) => {
+              const yearSectionLabel = formatYearSectionWithStrand(
+                student.year_level,
+                student.strand,
+                student.section,
+                student.department,
+              );
               const metaParts = [
                 student.student_number
                   ? maskStudentNumbers
                     ? "ID: ************"
                     : `ID: ${student.student_number}`
                   : "No ID",
-                student.year_level || "",
-                student.strand || "",
-                student.section ? `Sec: ${student.section}` : "",
+                yearSectionLabel !== "—" ? yearSectionLabel : "",
                 student.gender || "",
                 student.contactNo || student.contact_no || "",
               ].filter(Boolean);

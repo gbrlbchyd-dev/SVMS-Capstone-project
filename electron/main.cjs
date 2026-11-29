@@ -1470,6 +1470,15 @@ async function createMainWindow() {
   if (IS_SMOKE_TEST) {
     try {
       const report = await runComprehensiveDiagnostics();
+      const stderrLines = backendLogs
+        .filter((entry) => entry.level === "STDERR")
+        .map((entry) => entry.message);
+      const dpapiOrSqlCipherWarnings = backendLogs
+        .filter((entry) =>
+          (entry.level === "WARN" || entry.level === "ERROR" || entry.level === "STDERR") &&
+          /dpapi|sqlcipher|cipher|vault|skipped migrating|failed to decrypt/i.test(entry.message),
+        )
+        .map((entry) => `[${entry.level}] ${entry.message}`);
       console.log("SMOKE_TEST_REPORT:" + JSON.stringify({
         ok: report.ok,
         totalDurationMs: report.totalDurationMs,
@@ -1478,6 +1487,9 @@ async function createMainWindow() {
         dbChecksPassed: report.databaseSelfTest?.passedChecks ?? 0,
         dbChecksTotal: report.databaseSelfTest?.totalChecks ?? 0,
         capturedRuntimeErrorsCount: report.capturedRuntimeErrorsCount,
+        stderrCount: stderrLines.length,
+        stderrLines: stderrLines.slice(-20),
+        dpapiOrSqlCipherWarnings: dpapiOrSqlCipherWarnings.slice(-20),
       }));
       destroySystemTray();
       stopBackendServer();

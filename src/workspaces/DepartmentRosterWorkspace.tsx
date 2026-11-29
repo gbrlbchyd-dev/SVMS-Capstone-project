@@ -19,6 +19,7 @@ import { logActivity } from "../lib/logActivity";
 import { getStudentIdFieldLabel, isDepEdDepartment } from "../lib/studentNumber";
 import {
   SHS_STRAND_CODES,
+  formatYearSectionWithStrand,
   inferStrandFromSection,
   isSeniorHighDepartment,
 } from "../lib/shsStrands";
@@ -1118,11 +1119,11 @@ export default function DepartmentRosterWorkspace({
                 <div ref={tableScrollRef} className="dm-table-scroll">
                   <table className={`dm-table dm-table--stacked-id${dense ? " is-dense" : ""}`}>
                     <colgroup>
-                      <col style={{ width: "36%" }} />
-                      <col style={{ width: "21%" }} />
-                      <col style={{ width: "15%" }} />
-                      <col style={{ width: "10%" }} />
-                      <col style={{ width: "18%" }} />
+                      <col style={{ width: "34%" }} />
+                      <col style={{ width: "22%" }} />
+                      <col style={{ width: "16%" }} />
+                      <col style={{ width: "12%" }} />
+                      <col style={{ width: "16%" }} />
                     </colgroup>
                     <thead>
                       <tr>
@@ -1214,27 +1215,19 @@ export default function DepartmentRosterWorkspace({
                               </td>
                               <td
                                 className="dm-cell-truncate"
-                                title={[
+                                title={formatYearSectionWithStrand(
                                   student.year_level,
-                                  isSeniorHighDepartment(department)
-                                    ? inferStrandFromSection(student.section, student.strand)
-                                    : "",
+                                  student.strand,
                                   student.section,
-                                ]
-                                  .map((val) => String(val || "").trim())
-                                  .filter((val) => val && val.toLowerCase() !== "null")
-                                  .join(" · ") || "--"}
+                                  department,
+                                )}
                               >
-                                {[
+                                {formatYearSectionWithStrand(
                                   student.year_level,
-                                  isSeniorHighDepartment(department)
-                                    ? inferStrandFromSection(student.section, student.strand)
-                                    : "",
+                                  student.strand,
                                   student.section,
-                                ]
-                                  .map((val) => String(val || "").trim())
-                                  .filter((val) => val && val.toLowerCase() !== "null")
-                                  .join(" · ") || "--"}
+                                  department,
+                                )}
                               </td>
                               <td className="dm-mono dm-cell-muted">
                                 {formatRecordDate(student.created_at)}

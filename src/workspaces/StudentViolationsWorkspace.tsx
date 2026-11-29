@@ -78,6 +78,7 @@ import {
 } from "../lib/studentNumber";
 import {
   SHS_STRAND_OPTIONS,
+  formatYearSectionWithStrand,
   inferStrandFromSection,
   isSeniorHighDepartment,
 } from "../lib/shsStrands";
@@ -1483,14 +1484,14 @@ export default function StudentViolationsWorkspace({
                 <ActiveFilterChips chips={activeFilterChips} onClearAll={resetAllFilters} />
 
                 <div ref={tableScrollRef} className="rpt-table-scroll rpt-table-scroll--paged">
-                  <table className={`rpt-table rpt-table--wide${dense ? " is-dense" : ""}`}>
+                  <table className={`rpt-table rpt-table--wide rpt-table--sv${dense ? " is-dense" : ""}`}>
                     <colgroup>
-                      <col style={{ width: "13%" }} />
+                      <col style={{ width: "12%" }} />
+                      <col style={{ width: "22%" }} />
                       <col style={{ width: "23%" }} />
-                      <col style={{ width: "29%" }} />
-                      <col style={{ width: "14%" }} />
-                      <col style={{ width: "10%" }} />
-                      <col style={{ width: "11%" }} />
+                      <col style={{ width: "16%" }} />
+                      <col style={{ width: "12.5%" }} />
+                      <col style={{ width: "14.5%" }} />
                     </colgroup>
                     <thead>
                       <tr>
@@ -1561,13 +1562,12 @@ export default function StudentViolationsWorkspace({
                           const totalCount = offenseCountsByKey[grp.key] || grp.records.length;
                           const tierTheme = CASE_OFFENSE_THEMES[grp.highestTier];
                           const ageLabel = formatAgeShort(grp.latestDate);
-                          const academicMeta = [
+                          const academicMeta = formatYearSectionWithStrand(
                             lead.yearLevel,
                             lead.strand,
-                            lead.section ? `Sec. ${lead.section}` : "",
-                          ]
-                            .filter(Boolean)
-                            .join(" · ");
+                            lead.section,
+                            lead.department,
+                          );
                           return (
                             <tr
                               key={grp.key}
@@ -1657,13 +1657,12 @@ export default function StudentViolationsWorkspace({
                           const ageLabel = formatAgeShort(rec.date);
                           const totalStudentOffenses =
                             offenseCountsByKey[getStudentOffenseKey(rec)] || 0;
-                          const academicMeta = [
+                          const academicMeta = formatYearSectionWithStrand(
                             rec.yearLevel,
                             rec.strand,
-                            rec.section ? `Sec. ${rec.section}` : "",
-                          ]
-                            .filter(Boolean)
-                            .join(" · ");
+                            rec.section,
+                            rec.department,
+                          );
                           return (
                             <tr
                               key={`${rec.violationId}-${idx}`}
@@ -2229,7 +2228,7 @@ export default function StudentViolationsWorkspace({
             tone={totalActive >= 3 && !isInspectingResolved ? "danger" : "emerald"}
             eyebrow={isInspectingResolved ? "Resolved Violation Timeline" : "Active Violation Timeline"}
             title={`${inspectRecord.name} — ${isInspectingResolved ? "Resolved History" : "Active Violation Timeline"}`}
-            subtitle={`${inspectRecord.department} · ${inspectRecord.yearLevel || "—"}${inspectRecord.section ? ` (${inspectRecord.section})` : ""}`}
+            subtitle={`${inspectRecord.department} · ${formatYearSectionWithStrand(inspectRecord.yearLevel, inspectRecord.strand, inspectRecord.section, inspectRecord.department)}`}
             icon={<FileText size={18} strokeWidth={2} />}
             closeLabel="Close inspection dialog"
             footer={
@@ -2288,7 +2287,7 @@ export default function StudentViolationsWorkspace({
               <div className="rpt-sv-meta-card">
                 <div className="rpt-sv-meta-label">Department · Level &amp; Section</div>
                 <div className="rpt-sv-meta-val">
-                  {inspectRecord.department} · {inspectRecord.yearLevel || "—"} {inspectRecord.section ? `(${inspectRecord.section})` : ""}
+                  {inspectRecord.department} · {formatYearSectionWithStrand(inspectRecord.yearLevel, inspectRecord.strand, inspectRecord.section, inspectRecord.department)}
                 </div>
               </div>
               <div className="rpt-sv-meta-card">

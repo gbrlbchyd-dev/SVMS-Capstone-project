@@ -1,4 +1,5 @@
 import { formatCaseReference } from "./caseSeverity";
+import { formatYearSectionWithStrand } from "./shsStrands";
 
 export interface ResolvedCaseParty {
   roleLabel: string;
@@ -102,7 +103,13 @@ export function mapViolationToResolvedDossier(raw: Record<string, unknown>): Res
   const category = str(raw.violation_type) || str(raw.violation) || "Student Violation";
   const specific = str(raw.specific_violation);
   const sanction = str(raw.sanction);
-  const yearSection = [str(raw.year_level), str(raw.section)].filter(Boolean).join(" / ");
+  const levelSection = formatYearSectionWithStrand(
+    str(raw.year_level),
+    str(raw.strand),
+    str(raw.section),
+    department,
+  );
+  const yearSection = levelSection === "—" ? "" : levelSection;
   const dateResolved = str(raw.date_resolved) || str(raw.date_of_incident) || str(raw.created_at);
 
   return {
@@ -167,37 +174,48 @@ export function mapComplaintToResolvedDossier(raw: Record<string, unknown>): Res
   const parties: ResolvedCaseParty[] = [];
   const complainantName = str(raw.complainant_name);
   if (complainantName) {
+    const comDept = str(raw.complainant_department);
+    const comLevel = formatYearSectionWithStrand(
+      str(raw.complainant_year_level),
+      str(raw.complainant_strand),
+      str(raw.complainant_section),
+      comDept,
+    );
     parties.push({
       roleLabel: "Complainant",
       name: complainantName,
       studentNumber: str(raw.complainant_student_number),
-      department: str(raw.complainant_department),
-      yearSection: [str(raw.complainant_year_level), str(raw.complainant_section)].filter(Boolean).join(" / "),
+      department: comDept,
+      yearSection: comLevel === "—" ? "" : comLevel,
       contact: str(raw.complainant_contact) || str(raw.complainant_email),
     });
   }
   victims.forEach((v) => {
     const name = str(v.name);
     if (!name) return;
+    const vDept = str(v.department);
+    const vLevel = formatYearSectionWithStrand(str(v.year_level), str(v.strand), str(v.section), vDept);
     parties.push({
       roleLabel: "Victim",
       name,
       studentNumber: str(v.student_number),
-      department: str(v.department),
-      yearSection: [str(v.year_level), str(v.section)].filter(Boolean).join(" / "),
+      department: vDept,
+      yearSection: vLevel === "—" ? "" : vLevel,
       contact: str(v.contact_number),
     });
   });
   respondents.forEach((r) => {
     const name = str(r.name);
     if (!name) return;
+    const rDept = str(r.department);
+    const rLevel = formatYearSectionWithStrand(str(r.year_level), str(r.strand), str(r.section), rDept);
     parties.push({
       roleLabel: "Respondent",
       name,
       studentId: Number(r.student_id) || null,
       studentNumber: str(r.student_number),
-      department: str(r.department),
-      yearSection: [str(r.year_level), str(r.section)].filter(Boolean).join(" / "),
+      department: rDept,
+      yearSection: rLevel === "—" ? "" : rLevel,
       contact: str(r.contact_number),
     });
   });

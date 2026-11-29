@@ -14,9 +14,21 @@ export interface ViolationStudentOption {
 export const normalizeLookupName = (name?: string | null) =>
   String(name || "").trim().replace(/\s+/g, " ").toLowerCase();
 
-export const isDepartmentMatch = (department: string | null | undefined, expected: string) =>
-  String(department || "").trim().toLowerCase().replace(/\s+school$/, "") ===
-  expected.trim().toLowerCase().replace(/\s+school$/, "");
+const canonicalDeptLookup = (raw?: string | null) => {
+  const v = String(raw || "").trim().toLowerCase().replace(/\s+/g, " ");
+  if (!v) return "";
+  if (v.includes("elementary") || v === "elem" || v === "elem dept" || v === "primary") return "elementary";
+  if (v.includes("junior high") || v === "jhs" || v === "jh" || v === "jhs dept") return "junior high school";
+  if (v.includes("senior high") || v === "shs" || v === "sh" || v === "shs dept") return "senior high school";
+  if (v.includes("college") || v === "tertiary" || v === "higher education") return "college";
+  return v.replace(/\s+school$/, "");
+};
+
+export const isDepartmentMatch = (department: string | null | undefined, expected: string) => {
+  const actual = canonicalDeptLookup(department);
+  const target = canonicalDeptLookup(expected);
+  return Boolean(actual && target && actual === target);
+};
 
 export const hasStudentNumberNameConflict = (
   students: ViolationStudentOption[],

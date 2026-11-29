@@ -956,19 +956,19 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                 <ActiveFilterChips chips={activeFilterChips} onClearAll={resetFilters} />
 
                 <div ref={tableScrollRef} className="rpt-table-scroll rpt-table-scroll--paged">
-                  <table className={`rpt-table rpt-table--wide${dense ? " is-dense" : ""}`}>
+                  <table className={`rpt-table rpt-table--wide rpt-table--sv${dense ? " is-dense" : ""}`}>
                     <colgroup>
-                      <col style={{ width: isSuperAdmin ? "14.5%" : "15.5%" }} />
-                      <col style={{ width: isSuperAdmin ? "22%" : "24%" }} />
-                      <col style={{ width: isSuperAdmin ? "13.5%" : "15.5%" }} />
-                      {isSuperAdmin && <col style={{ width: "8.5%" }} />}
-                      <col style={{ width: isSuperAdmin ? "15%" : "17%" }} />
-                      <col style={{ width: isSuperAdmin ? "10.5%" : "11.5%" }} />
-                      <col style={{ width: isSuperAdmin ? "16%" : "16.5%" }} />
+                      <col style={{ width: isSuperAdmin ? "13.5%" : "15%" }} />
+                      <col style={{ width: isSuperAdmin ? "20.5%" : "23.5%" }} />
+                      <col style={{ width: isSuperAdmin ? "11.5%" : "14%" }} />
+                      {isSuperAdmin && <col style={{ width: "10%" }} />}
+                      <col style={{ width: isSuperAdmin ? "12.5%" : "15%" }} />
+                      <col style={{ width: isSuperAdmin ? "14%" : "15%" }} />
+                      <col style={{ width: isSuperAdmin ? "18%" : "17.5%" }} />
                     </colgroup>
                     <thead>
                       <tr>
-                        <th style={{ padding: "11px 8px 11px 12px" }}>Case Reference</th>
+                        <th style={{ padding: "11px 8px 11px 12px" }}>Case Ref</th>
                         <SortableTh
                           label="Respondent & Offense"
                           active={sortBy === "az"}
@@ -1138,8 +1138,7 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                                     return profileId ? (
                                       <button
                                         type="button"
-                                        className="rpt-btn rpt-btn-ghost rpt-btn-sm"
-                                        style={{ padding: "4px 7px" }}
+                                        className="rpt-btn rpt-btn-ghost rpt-btn-sm rpt-sv-icon-btn"
                                         title="View student disciplinary profile"
                                         aria-label={`View student profile for ${dossier.respondentSummary}`}
                                         onClick={(e) => {
@@ -1148,7 +1147,6 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                                         }}
                                       >
                                         <UserRound size={13} color="#047857" />
-                                        <span>Profile</span>
                                       </button>
                                     ) : null;
                                   })()}
@@ -1276,8 +1274,7 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                                     return profileId ? (
                                       <button
                                         type="button"
-                                        className="rpt-btn rpt-btn-ghost rpt-btn-sm"
-                                        style={{ padding: "4px 7px" }}
+                                        className="rpt-btn rpt-btn-ghost rpt-btn-sm rpt-sv-icon-btn"
                                         title="View student disciplinary profile"
                                         aria-label={`View student profile for ${dossier.respondentSummary}`}
                                         onClick={(e) => {
@@ -1286,7 +1283,6 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                                         }}
                                       >
                                         <UserRound size={13} color="#047857" />
-                                        <span>Profile</span>
                                       </button>
                                     ) : null;
                                   })()}

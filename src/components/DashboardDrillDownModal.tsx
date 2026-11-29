@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import {
   ArrowRight,
   ChevronRight,
@@ -36,23 +36,26 @@ import { formatYearSectionWithStrand } from "../lib/shsStrands";
 
 export interface DrillDownTarget {
   scope:
-    | "department"
-    | "enrolled"
-    | "total_violations"
-    | "gender"
-    | "grade"
-    | "strand"
-    | "severity"
-    | "offense_tier"
-    | "offense_category"
-    | "year"
-    | "quarter"
-    | "category";
+  | "department"
+  | "enrolled"
+  | "total_violations"
+  | "gender"
+  | "grade"
+  | "strand"
+  | "severity"
+  | "offense_tier"
+  | "offense_category"
+  | "year"
+  | "month"
+  | "status"
+  | "quarter"
+  | "category";
   value?: string;
   department?: string;
   title: string;
   subtitle?: string;
   includeResolved?: boolean;
+  statusScope?: "all" | "active" | "resolved";
 }
 
 export interface DrillDownRecord {
@@ -174,15 +177,15 @@ export default function DashboardDrillDownModal({
     scopedModalState.key === targetKey
       ? scopedModalState
       : {
-          key: targetKey,
-          searchInput: "",
-          debouncedSearch: "",
-          statusFilter: "all" as DrillStatusFilter,
-          highRiskOnly: false,
-          currentPage: 1,
-          selectedRowKey: null,
-          popoverOpen: false,
-        };
+        key: targetKey,
+        searchInput: "",
+        debouncedSearch: "",
+        statusFilter: "all" as DrillStatusFilter,
+        highRiskOnly: false,
+        currentPage: 1,
+        selectedRowKey: null,
+        popoverOpen: false,
+      };
 
   const {
     searchInput,
@@ -229,15 +232,15 @@ export default function DashboardDrillDownModal({
           prev.key === targetKey
             ? prev
             : {
-                key: targetKey,
-                searchInput: "",
-                debouncedSearch: "",
-                statusFilter: "all" as DrillStatusFilter,
-                highRiskOnly: false,
-                currentPage: 1,
-                selectedRowKey: null,
-                popoverOpen: false,
-              };
+              key: targetKey,
+              searchInput: "",
+              debouncedSearch: "",
+              statusFilter: "all" as DrillStatusFilter,
+              highRiskOnly: false,
+              currentPage: 1,
+              selectedRowKey: null,
+              popoverOpen: false,
+            };
         const next = typeof updater === "function" ? updater(base.popoverOpen) : updater;
         return { ...base, popoverOpen: next };
       }),
@@ -245,6 +248,7 @@ export default function DashboardDrillDownModal({
   );
 
   const [pageSize, setPageSize] = useState(25);
+  const location = useLocation();
   const [isMaximized, setIsMaximized] = useState(false);
   const [isClosingModal, setIsClosingModal] = useState(false);
   const [exportToastMessage, setExportToastMessage] = useState("");
@@ -339,15 +343,15 @@ export default function DashboardDrillDownModal({
         ...(prev.key === targetKey
           ? prev
           : {
-              key: targetKey,
-              searchInput,
-              debouncedSearch: "",
-              statusFilter: "all",
-              highRiskOnly: false,
-              currentPage: 1,
-              selectedRowKey: null,
-              popoverOpen: false,
-            }),
+            key: targetKey,
+            searchInput,
+            debouncedSearch: "",
+            statusFilter: "all",
+            highRiskOnly: false,
+            currentPage: 1,
+            selectedRowKey: null,
+            popoverOpen: false,
+          }),
         debouncedSearch: searchInput,
         currentPage: 1,
       }));
@@ -412,12 +416,20 @@ export default function DashboardDrillDownModal({
     return () => document.removeEventListener("mousedown", handleOutsideClick);
   }, [popoverOpen, setPopoverOpen]);
 
+  const includeResolvedRecords =
+    isVictimView ||
+    isWitnessView ||
+    isComplaintView ||
+    target.statusScope === "all" ||
+    target.statusScope === "resolved" ||
+    Boolean(target.includeResolved);
+
   const activeRecords = useMemo(
     () =>
-      !isVictimView && !isWitnessView && !isComplaintView
+      !includeResolvedRecords
         ? records.filter((r) => !isResolvedStatus(r.status))
         : records,
-    [records, isVictimView, isWitnessView, isComplaintView],
+    [records, includeResolvedRecords],
   );
 
   const filteredRecords = useMemo(() => {
@@ -586,7 +598,7 @@ export default function DashboardDrillDownModal({
         r.student_number || "N/A",
         r.full_name || "Unknown Student",
         r.department || "N/A",
-        `${r.year_level || ""} ${r.section ? "- " + r.section : ""}`.trim() || "N/A",
+        formatYearSectionWithStrand(r.year_level, r.strand, r.section, r.department),
         r.gender || "N/A",
         r.violation_count || 0,
         (r.created_at || "").slice(0, 10) || "N/A",
@@ -610,7 +622,7 @@ export default function DashboardDrillDownModal({
         r.student_number || "N/A",
         r.full_name || "Unknown Student",
         r.department || "N/A",
-        `${r.year_level || ""} ${r.section ? "- " + r.section : ""}`.trim() || "N/A",
+        formatYearSectionWithStrand(r.year_level, r.strand, r.section, r.department),
         r.gender || "N/A",
         r.violation_count || 1,
         r.violation_types || "N/A",
@@ -635,7 +647,7 @@ export default function DashboardDrillDownModal({
         r.student_number || "N/A",
         r.full_name || "Unknown Student",
         r.department || "N/A",
-        `${r.year_level || ""} ${r.section ? "- " + r.section : ""}`.trim() || "N/A",
+        formatYearSectionWithStrand(r.year_level, r.strand, r.section, r.department),
         r.gender || "N/A",
         r.violation_type || "N/A",
         r.date_of_incident || "N/A",
@@ -705,7 +717,7 @@ export default function DashboardDrillDownModal({
         r.full_name || "Unknown Student",
         r.student_number || "N/A",
         r.department || "N/A",
-        `${r.year_level || ""} ${r.section ? "- " + r.section : ""}`.trim() || "N/A",
+        formatYearSectionWithStrand(r.year_level, r.strand, r.section, r.department),
         r.gender || "N/A",
         r.violation_type || "General Violation",
         r.specific_violation || r.details || "—",
@@ -1457,7 +1469,9 @@ export default function DashboardDrillDownModal({
                           style={{ marginBottom: 8 }}
                           onClick={() => {
                             onCloseRef.current();
-                            navigate(`/profile/${sel.student_id}`);
+                            navigate(`/profile/${sel.student_id}`, {
+                              state: { returnTo: location.pathname },
+                            });
                           }}
                         >
                           <UserRound size={14} aria-hidden="true" />

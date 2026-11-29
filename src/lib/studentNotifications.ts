@@ -283,7 +283,7 @@ export async function fetchStudentNotificationCounts(
       const resolvedDept =
         normalizeNotificationDept(matchedStudent?.department || row.department) ||
         normalizedFixedDept ||
-        "College";
+        "";
       const violationText =
         String(row.violation || "") ||
         [row.violation_type, row.specific_violation].filter(Boolean).map(String).join(" - ");
@@ -302,7 +302,7 @@ export async function fetchStudentNotificationCounts(
     });
 
     const activeListedViolations = dedupeViolationRecords(mappedLedger).filter(
-      (rec) => !rec.resolved && (!normalizedFixedDept || rec.department === normalizedFixedDept)
+      (rec) => Boolean(rec.department) && !rec.resolved && (!normalizedFixedDept || rec.department === normalizedFixedDept)
     );
 
     const vByDeptCounts = new Map<string, number>();
@@ -331,8 +331,8 @@ export async function fetchStudentNotificationCounts(
       const rowDept =
         normalizeNotificationDept(row.department || matchedStudent?.department || complaint?.complainant_department) ||
         normalizedFixedDept ||
-        "College";
-      if (normalizedFixedDept && rowDept !== normalizedFixedDept) continue;
+        "";
+      if (!rowDept || (normalizedFixedDept && rowDept !== normalizedFixedDept)) continue;
 
       iTotalCount += 1;
       iByDeptCounts.set(rowDept, (iByDeptCounts.get(rowDept) ?? 0) + 1);

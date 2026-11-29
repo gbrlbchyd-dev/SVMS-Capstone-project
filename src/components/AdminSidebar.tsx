@@ -267,7 +267,7 @@ const CONFIG: Record<SidebarVariant, { sections: SidebarSection[] }> = {
               "/user_log",
               "/acad_period",
               true,
-              ["/profile"],
+              undefined,
               ["/activitylog"],
               ["/academic-settings"]
             ),
@@ -316,7 +316,7 @@ const CONFIG: Record<SidebarVariant, { sections: SidebarSection[] }> = {
             label: "Settings & Security",
             icon: getSidebarIcon("Settings & Security"),
             tooltip: "Profile, activity logs & academic term",
-            items: settingsItems("/profile_elem", "/elem_log", "/elem_acad", false, ["/elementary_profile"]),
+            items: settingsItems("/profile_elem", "/elem_log", "/elem_acad"),
           },
         ],
       },
@@ -517,7 +517,12 @@ export default function AdminSidebar({
     [resolvedVariant, isSubAdminVariant]
   );
 
-  const currentPath = activePath ?? location.pathname;
+  const stateReturnTo =
+    typeof location.state === "object" && location.state !== null && "returnTo" in location.state
+      ? String((location.state as { returnTo?: unknown }).returnTo || "").trim()
+      : "";
+  const isStudentProfileRoute = /^\/(profile|elementary_profile)(\/\d+)?$/i.test(location.pathname);
+  const currentPath = activePath ?? (isStudentProfileRoute ? stateReturnTo : location.pathname);
 
   const [internalExpanded, setInternalExpanded] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
@@ -758,7 +763,6 @@ export default function AdminSidebar({
         draggable={false}
         className={`${parentGroup ? "sve-s-sub" : "sve-s-item"} ${active ? "active" : ""}`.trim()}
         aria-current={active ? "page" : undefined}
-        title={!isExpanded ? `${item.label}${tooltipDetail ? ` — ${tooltipDetail}` : ""}` : undefined}
         onMouseEnter={(e) => {
           void preloadRouteModule(item.path);
           showFloatingTooltip(
@@ -848,9 +852,14 @@ export default function AdminSidebar({
           className="sidebar-toggle-btn"
           onClick={toggleExpanded}
           aria-label={isExpanded ? "Collapse sidebar (Ctrl+B)" : "Expand sidebar (Ctrl+B)"}
-          title={isExpanded ? "Collapse sidebar (Ctrl+B)" : "Expand sidebar (Ctrl+B)"}
           onMouseEnter={(e) =>
-            showFloatingTooltip(e.currentTarget, "Expand Navigation", "Ctrl+B")
+            showFloatingTooltip(
+              e.currentTarget,
+              isExpanded ? "Collapse Navigation" : "Expand Navigation",
+              "Ctrl+B",
+              undefined,
+              { forceWhenExpanded: true },
+            )
           }
           onMouseLeave={hideCollapsedTooltip}
         >
@@ -902,7 +911,6 @@ export default function AdminSidebar({
                     type="button"
                     className={`sve-s-item sve-s-group-btn ${isGroupHeaderActive ? "active" : ""} ${isOpen ? "open" : ""}`}
                     aria-expanded={isOpen && isExpanded}
-                    title={!isExpanded ? `${entry.label}${groupTooltipDetail ? ` — ${groupTooltipDetail}` : ""}` : undefined}
                     onMouseEnter={(e) =>
                       showFloatingTooltip(
                         e.currentTarget,
@@ -985,7 +993,6 @@ export default function AdminSidebar({
       <div className="sve-sidebar-bottom">
         <div
           className="svms-role-identity"
-          title={!isExpanded ? `${identity.displayName} (${scopeLabel})` : undefined}
           onMouseEnter={(e) => showFloatingTooltip(e.currentTarget, identity.displayName, scopeLabel)}
           onMouseLeave={hideCollapsedTooltip}
         >
@@ -994,7 +1001,7 @@ export default function AdminSidebar({
             <span className="svms-role-identity__status" />
           </span>
           <div className="svms-role-identity__details">
-            <strong title={identity.displayName}>{identity.displayName}</strong>
+            <strong>{identity.displayName}</strong>
             <span className="svms-role-identity__scope">{scopeLabel}</span>
           </div>
         </div>
@@ -1023,7 +1030,6 @@ export default function AdminSidebar({
           <button
             type="button"
             className="sve-s-item sve-s-logout-btn"
-            title={!isExpanded ? "Log Out" : undefined}
             onMouseEnter={(e) => showFloatingTooltip(e.currentTarget, "Log Out", "End active session")}
             onMouseLeave={hideCollapsedTooltip}
             onFocus={(e) => showFloatingTooltip(e.currentTarget, "Log Out", "End active session")}

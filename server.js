@@ -2776,7 +2776,7 @@ const initializeDatabase = () =>
             if (!seedRow || !seedRow.totp_secret) return "";
             return decryptTotpSecret(seedRow.totp_secret);
           } catch (seedErr) {
-            console.warn(`[TOTP] Could not read portable seed DB for ${tableName} (${username}):`, seedErr instanceof Error ? seedErr.message : seedErr);
+            console.log(`[TOTP] Portable seed DB lookup skipped for ${tableName} (${username}):`, seedErr instanceof Error ? seedErr.message : seedErr);
             return "";
           } finally {
             try { seedSnap?.close(); } catch {}
@@ -2791,14 +2791,22 @@ const initializeDatabase = () =>
             try {
               const reEncrypted = encryptTotpSecret(row.totp_secret);
               await runAsync(`UPDATE ${tableName} SET totp_secret = ? WHERE id = ?`, [reEncrypted, row.id]);
-            } catch (err) {
+            } catch {
               const healedPlain = loadBundledPortableTotpSecret(tableName, row.username);
               if (healedPlain) {
                 const reEncrypted = encryptTotpSecret(healedPlain);
                 await runAsync(`UPDATE ${tableName} SET totp_secret = ?, last_totp_step = 0 WHERE id = ?`, [reEncrypted, row.id]);
                 console.log(`[TOTP] Auto-healed ${tableName} #${row.id} (${row.username}) from portable seed DB.`);
               } else {
-                console.warn(`[TOTP] Skipped migrating ${tableName} #${row.id}:`, err instanceof Error ? err.message : err);
+                // Reset unrecoverable cross-device/foreign-DPAPI secrets cleanly so startup emits zero [STDERR]
+                // and the user is guided into fresh 2FA QR enrollment on next login.
+                await runAsync(
+                  `UPDATE ${tableName} SET totp_secret = NULL, two_factor_enabled = 0, last_totp_step = 0 WHERE id = ?`,
+                  [row.id],
+                );
+                console.log(
+                  `[TOTP] Reset unreadable cross-device secret for ${tableName} #${row.id} (${row.username}); fresh 2FA enrollment will run on next login.`,
+                );
               }
             }
           }
@@ -3439,11 +3447,13 @@ const buildSchoolYearClause = (alias, schoolYearCtx, params) => {
 const normalizeDepartmentValue = (department) => {
   if (!department) return null;
 
-  const normalized = department.toString().trim().toLowerCase();
+  const normalized = department.toString().trim().toLowerCase().replace(/\s+/g, " ");
   if (
     normalized === "junior high" ||
     normalized === "junior high school" ||
     normalized === "jhs" ||
+    normalized === "jhs dept" ||
+    normalized === "junior high dept" ||
     normalized === "junior high department"
   ) {
     return "Junior High School";
@@ -3453,6 +3463,8 @@ const normalizeDepartmentValue = (department) => {
     normalized === "senior high" ||
     normalized === "senior high school" ||
     normalized === "shs" ||
+    normalized === "shs dept" ||
+    normalized === "senior high dept" ||
     normalized === "senior high department"
   ) {
     return "Senior High School";
@@ -3461,7 +3473,9 @@ const normalizeDepartmentValue = (department) => {
   if (
     normalized === "elementary" ||
     normalized === "elementary department" ||
+    normalized === "elementary dept" ||
     normalized === "elem" ||
+    normalized === "elem dept" ||
     normalized === "primary"
   ) {
     return "Elementary";
@@ -3470,6 +3484,7 @@ const normalizeDepartmentValue = (department) => {
   if (
     normalized === "college" ||
     normalized === "college department" ||
+    normalized === "college dept" ||
     normalized === "tertiary" ||
     normalized === "higher education"
   ) {
@@ -3512,20 +3527,17 @@ const getDepartmentFilterValues = (department) => {
   if (!normalized) return [];
 
   const aliases = [normalized];
-  if (normalized === "Elementary") aliases.push("Elementary Department");
-  if (normalized === "Junior High School") aliases.push("Junior High");
-  if (normalized === "Senior High School") aliases.push("Senior High");
   if (normalized === "Elementary") {
-    aliases.push("Elementary Department", "Elem", "Primary");
+    aliases.push("Elementary Department", "Elementary Dept", "Elem", "Elem Dept", "Primary");
   }
   if (normalized === "Junior High School") {
-    aliases.push("Junior High", "JHS", "Junior High Department");
+    aliases.push("Junior High", "JHS", "JHS Dept", "Junior High Dept", "Junior High Department");
   }
   if (normalized === "Senior High School") {
-    aliases.push("Senior High", "SHS", "Senior High Department");
+    aliases.push("Senior High", "SHS", "SHS Dept", "Senior High Dept", "Senior High Department");
   }
   if (normalized === "College") {
-    aliases.push("College Department", "Tertiary", "Higher Education");
+    aliases.push("College Department", "College Dept", "Tertiary", "Higher Education");
   }
 
   return [...new Set(aliases)];
@@ -3533,6 +3545,101 @@ const getDepartmentFilterValues = (department) => {
 
 const getLowerDepartmentFilterValues = (department) =>
   getDepartmentFilterValues(department).map((d) => d.trim().toLowerCase());
+
+const resolveNotificationDepartmentScope = (req) => {
+  if (req.auth?.accountType === "sub_admin") {
+    const authDept = normalizeDepartmentValue(req.auth.department);
+    if (!authDept) {
+      return {
+        error: "Your sub-admin account does not have a valid department assignment.",
+        status: 403,
+      };
+    }
+    return {
+      isSubAdmin: true,
+      normalizedDepartment: authDept,
+      departmentFilterValues: getLowerDepartmentFilterValues(authDept),
+    };
+  }
+  const requestedDept = normalizeDepartmentValue(req.query?.department?.toString());
+  return {
+    isSubAdmin: false,
+    normalizedDepartment: requestedDept,
+    departmentFilterValues: requestedDept ? getLowerDepartmentFilterValues(requestedDept) : [],
+  };
+};
+
+// Strict hierarchical incident ownership for notification scoping:
+// Respondent department(s) -> Victim department(s) -> Complainant department.
+const buildIncidentNotificationDepartmentPredicate = (
+  lowerDeptValues,
+  params,
+  complaintAlias = "c",
+  complainantStudentAlias = "s",
+) => {
+  const placeholders = lowerDeptValues.map(() => "?").join(", ");
+  params.push(...lowerDeptValues, ...lowerDeptValues, ...lowerDeptValues, ...lowerDeptValues);
+  return `(
+    EXISTS (
+      SELECT 1 FROM violations v_cmp
+      LEFT JOIN students s_cmp ON (
+        (v_cmp.student_id IS NOT NULL AND s_cmp.student_id = v_cmp.student_id)
+        OR (
+          v_cmp.student_id IS NULL
+          AND NULLIF(TRIM(COALESCE(v_cmp.student_number, '')), '') IS NOT NULL
+          AND LOWER(TRIM(COALESCE(s_cmp.student_number, ''))) = LOWER(TRIM(v_cmp.student_number))
+        )
+      )
+      WHERE v_cmp.complaint_id = ${complaintAlias}.complaint_id
+        AND LOWER(TRIM(COALESCE(NULLIF(TRIM(s_cmp.department), ''), NULLIF(TRIM(v_cmp.department), ''), ''))) IN (${placeholders})
+    )
+    OR (
+      NOT EXISTS (
+        SELECT 1 FROM violations v_any
+        LEFT JOIN students s_any ON (
+          (v_any.student_id IS NOT NULL AND s_any.student_id = v_any.student_id)
+          OR (
+            v_any.student_id IS NULL
+            AND NULLIF(TRIM(COALESCE(v_any.student_number, '')), '') IS NOT NULL
+            AND LOWER(TRIM(COALESCE(s_any.student_number, ''))) = LOWER(TRIM(v_any.student_number))
+          )
+        )
+        WHERE v_any.complaint_id = ${complaintAlias}.complaint_id
+          AND NULLIF(TRIM(COALESCE(NULLIF(TRIM(s_any.department), ''), NULLIF(TRIM(v_any.department), ''), '')), '') IS NOT NULL
+      )
+      AND (
+        CASE
+          WHEN EXISTS (
+            SELECT 1 FROM complaint_victims cv_any
+            JOIN students sv_any ON sv_any.student_id = cv_any.student_id
+            WHERE cv_any.complaint_id = ${complaintAlias}.complaint_id
+              AND NULLIF(TRIM(COALESCE(sv_any.department, '')), '') IS NOT NULL
+          ) OR EXISTS (
+            SELECT 1 FROM complaint_victim_details cvd_any
+            LEFT JOIN students svd_any ON svd_any.student_id = cvd_any.student_id
+            WHERE cvd_any.complaint_id = ${complaintAlias}.complaint_id
+              AND NULLIF(TRIM(COALESCE(NULLIF(TRIM(svd_any.department), ''), cvd_any.department, '')), '') IS NOT NULL
+          )
+          THEN (
+            EXISTS (
+              SELECT 1 FROM complaint_victims cv_cmp
+              JOIN students sv_cmp ON sv_cmp.student_id = cv_cmp.student_id
+              WHERE cv_cmp.complaint_id = ${complaintAlias}.complaint_id
+                AND LOWER(TRIM(COALESCE(sv_cmp.department, ''))) IN (${placeholders})
+            )
+            OR EXISTS (
+              SELECT 1 FROM complaint_victim_details cvd_cmp
+              LEFT JOIN students svd_cmp ON svd_cmp.student_id = svd_cmp.student_id
+              WHERE cvd_cmp.complaint_id = ${complaintAlias}.complaint_id
+                AND LOWER(TRIM(COALESCE(NULLIF(TRIM(svd_cmp.department), ''), cvd_cmp.department, ''))) IN (${placeholders})
+            )
+          )
+          ELSE LOWER(TRIM(COALESCE(NULLIF(TRIM(${complainantStudentAlias}.department), ''), ${complaintAlias}.complainant_department, ''))) IN (${placeholders})
+        END
+      )
+    )
+  )`;
+};
 
 const buildComplaintDepartmentPredicate = (
   lowerDeptValues,
@@ -7037,6 +7144,49 @@ const departmentGroup = (value) => {
     return best;
   };
 
+  const resolveAnalyticsStatusScope = (req, alias = "v") => {
+    const raw = String(req.query.status_scope || req.query.statusScope || "")
+      .trim()
+      .toLowerCase();
+    if (raw === "active" || req.query.include_resolved === "false") {
+      return { scope: "active", clause: buildActiveUnresolvedViolationClause(alias) };
+    }
+    if (raw === "resolved") {
+      return { scope: "resolved", clause: `NOT (${buildActiveUnresolvedViolationClause(alias)})` };
+    }
+    return { scope: "all", clause: "1=1" };
+  };
+
+  /**
+   * Matches a violation/incident timestamp against a UI academic term/semester/quarter label.
+   */
+  const matchesDashboardPeriodDateServer = (dateStr, selectedPeriod) => {
+    const period = String(selectedPeriod || "").trim();
+    if (!period || period.toLowerCase() === "all" || period.toLowerCase() === "all terms") return true;
+    if (!dateStr) return true;
+    const parsed = new Date(dateStr);
+    if (Number.isNaN(parsed.getTime())) return true;
+    const month = parsed.getMonth() + 1;
+    const day = parsed.getDate();
+
+    if (/term/i.test(period)) {
+      if (period.startsWith("1st")) return (month >= 6 && month <= 8) || (month === 9 && day <= 15);
+      if (period.startsWith("2nd")) return (month === 9 && day >= 16) || (month >= 10 && month <= 12);
+      if (period.startsWith("3rd")) return month >= 1 && month <= 5;
+    }
+    if (/semester/i.test(period)) {
+      if (period.startsWith("1st")) return month >= 6 && month <= 11;
+      if (period.startsWith("2nd")) return month === 12 || (month >= 1 && month <= 5);
+    }
+    if (/quarter/i.test(period)) {
+      if (period.startsWith("1st")) return month >= 6 && month <= 8;
+      if (period.startsWith("2nd")) return month >= 9 && month <= 10;
+      if (period.startsWith("3rd")) return month >= 11 && month <= 12;
+      if (period.startsWith("4th")) return month >= 1 && month <= 5;
+    }
+    return true;
+  };
+
   app.get("/api/dashboard/grade-counts", async (req, res) => {
     try {
       const schoolYearCtx = await resolveRequestedSchoolYear(req);
@@ -7073,9 +7223,7 @@ const departmentGroup = (value) => {
 
       const syParams = [];
       const syClause = buildSchoolYearClause("v", schoolYearCtx, syParams);
-      const violationStateClause = schoolYearCtx.isArchivedView
-        ? "1=1"
-        : buildActiveUnresolvedViolationClause("v");
+      const { clause: violationStateClause } = resolveAnalyticsStatusScope(req, "v");
       const rows = await allAsync(
         `
         SELECT LOWER(TRIM(COALESCE(NULLIF(TRIM(v.year_level), ''), NULLIF(TRIM(s.year_level), ''), ''))) AS grade,
@@ -7138,9 +7286,10 @@ const departmentGroup = (value) => {
 
       const violationDeptClause = `LOWER(TRIM(COALESCE(NULLIF(TRIM(v.department), ''), s.department, ''))) IN (${placeholders})`;
       const activeClause = buildActiveUnresolvedViolationClause("v");
+      const { clause: scopedViolationClause } = resolveAnalyticsStatusScope(req, "v");
       const activeInvExclusion = "LOWER(TRIM(COALESCE(i.current_status, ''))) NOT IN ('resolved', 'closed', 'dismissed', 'completed', 'cleared')";
 
-      const [victims, complaints, witnesses, violations, resolvedViolations, investigations, violators, enrolledStudents] = await Promise.all([
+      const [victims, complaints, witnesses, violations, activeViolations, resolvedViolations, investigations, violators, enrolledStudents] = await Promise.all([
         getAsync(
           `SELECT COUNT(*) AS count
          FROM (
@@ -7185,8 +7334,18 @@ const departmentGroup = (value) => {
             s.student_id = v.student_id
            OR(NULLIF(TRIM(v.student_number), '') IS NOT NULL AND LOWER(TRIM(s.student_number)) = LOWER(TRIM(v.student_number)))
           )
-         WHERE ${ violationDeptClause } AND ${ activeClause } AND ${ vActiveSyClause }`,
+         WHERE ${ violationDeptClause } AND ${ scopedViolationClause } AND ${ vActiveSyClause }`,
         [...departmentValues, ...vActiveSyParams],
+      ),
+      getAsync(
+        `SELECT COUNT(*) AS count
+         FROM violations v
+         LEFT JOIN students s ON(
+            s.student_id = v.student_id
+           OR(NULLIF(TRIM(v.student_number), '') IS NOT NULL AND LOWER(TRIM(s.student_number)) = LOWER(TRIM(v.student_number)))
+          )
+         WHERE ${ violationDeptClause } AND ${ activeClause } AND ${ vResSyClause }`,
+        [...departmentValues, ...vResSyParams],
       ),
       getAsync(
         `SELECT COUNT(*) AS count
@@ -7244,7 +7403,7 @@ const departmentGroup = (value) => {
            OR(NULLIF(TRIM(v.student_number), '') IS NOT NULL AND LOWER(TRIM(s.student_number)) = LOWER(TRIM(v.student_number)))
           )
          WHERE ${ violationDeptClause }
-           AND ${ activeClause }
+           AND ${ scopedViolationClause }
            AND ${ vtorSyClause }`,
         [...departmentValues, ...vtorSyParams],
       ),
@@ -7264,6 +7423,7 @@ const departmentGroup = (value) => {
       complaints: complaints?.count || 0,
       witnesses: witnesses?.count || 0,
       violations: violations?.count || 0,
+      activeViolations: activeViolations?.count || 0,
       resolvedViolations: resolvedViolations?.count || 0,
       investigations: investigations?.count || 0,
       violators: violators?.count || 0,
@@ -7287,9 +7447,7 @@ app.get("/api/dashboard/violation-severity-counts", async (req, res) => {
     const placeholders = departmentValues.map(() => "?").join(", ");
     const syParams = [];
     const syClause = buildSchoolYearClause("v", schoolYearCtx, syParams);
-    const violationStateClause = schoolYearCtx.isArchivedView
-      ? "1=1"
-      : buildActiveUnresolvedViolationClause("v");
+    const { clause: violationStateClause } = resolveAnalyticsStatusScope(req, "v");
     const rows = await allAsync(
       `SELECT v.violation_type, v.specific_violation
        FROM violations v
@@ -7504,6 +7662,58 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
         });
       }
 
+      if (cat.includes("investigation")) {
+        const params = [];
+        const syClause = buildSchoolYearClause("i", effectiveYearCtx, params);
+        const activeInvExclusion = "LOWER(TRIM(COALESCE(i.current_status, ''))) NOT IN ('resolved', 'closed', 'dismissed', 'completed', 'cleared')";
+        let deptFilter = "";
+        if (deptFilterValues.length > 0) {
+          deptFilter = ` AND (
+            LOWER(TRIM(COALESCE(s.department, ''))) IN(${deptPlaceholders})
+            OR LOWER(TRIM(COALESCE(c.complainant_department, ''))) IN(${deptPlaceholders})
+            OR EXISTS(
+              SELECT 1 FROM violations v2
+              LEFT JOIN students s2 ON s2.student_id = v2.student_id
+              WHERE v2.complaint_id = i.complaint_id
+                AND LOWER(TRIM(COALESCE(NULLIF(TRIM(v2.department), ''), s2.department, ''))) IN(${deptPlaceholders})
+            )
+          )`;
+          params.push(...deptFilterValues, ...deptFilterValues, ...deptFilterValues);
+        }
+        const rows = (await allAsync(`
+          SELECT DISTINCT
+            i.investigation_id AS id,
+            COALESCE(NULLIF(TRIM(i.personinvolved_name), ''), s.full_name, 'Respondent') AS full_name,
+            COALESCE(s.student_number, 'N/A') AS student_number,
+            COALESCE(NULLIF(TRIM(i.personinvolved_role), ''), 'Respondent') AS role,
+            COALESCE(NULLIF(TRIM(s.department), ''), NULLIF(TRIM(c.complainant_department), ''), 'N/A') AS department,
+            COALESCE(s.year_level, c.complainant_year_level, '') AS year_level,
+            COALESCE(s.section, c.complainant_section, '') AS section,
+            COALESCE(NULLIF(TRIM(i.personinvolved_contact), ''), c.complainant_contact, s.contactNo, 'N/A') AS contact_no,
+            COALESCE(c.violation_type, 'Disciplinary Investigation') AS violation_type,
+            COALESCE(NULLIF(TRIM(c.complaint_details), ''), NULLIF(TRIM(i.summary_respondent), ''), i.case_note, '') AS details,
+            c.date_of_incident,
+            COALESCE(i.date_filed, c.date_filed, c.date_of_incident) AS record_date,
+            COALESCE(i.current_status, 'Under Investigation') AS status,
+            COALESCE(i.personinvolved_name, s.full_name, '') AS respondent_name,
+            c.complaint_id,
+            'Complaint' AS record_type
+          FROM investigations i
+          LEFT JOIN complaints c ON c.complaint_id = i.complaint_id
+          LEFT JOIN students s ON s.student_id = i.student_id
+          WHERE ${activeInvExclusion} AND (${syClause}) ${deptFilter}
+          ORDER BY datetime(COALESCE(i.date_filed, c.date_filed, c.date_of_incident)) DESC
+        `, params)).map((r) => ({ ...r, details: decryptVaultText(r.details) }));
+        return res.json({
+          scope: "category",
+          category: "investigations",
+          title: `${normalizedDept || "Institutional"} — Ongoing Investigations`,
+          recordType: "complaint",
+          totalCount: rows.length,
+          records: rows,
+        });
+      }
+
       if (cat.includes("complaint")) {
         const params = [];
         const syClause = buildSchoolYearClause("c", effectiveYearCtx, params);
@@ -7551,9 +7761,7 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
       if (cat.includes("violator")) {
         const params = [];
         const syClause = buildSchoolYearClause("v", effectiveYearCtx, params);
-        const violatorActiveClause = effectiveYearCtx.isArchivedView
-          ? "1=1"
-          : buildActiveUnresolvedViolationClause("v");
+        const { clause: violatorScopeClause } = resolveAnalyticsStatusScope(req, "v");
         let sql = `
   SELECT
   COALESCE(s.student_id, v.student_id) AS id,
@@ -7575,7 +7783,7 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
                                 s.student_id = v.student_id OR
                                 (NULLIF(TRIM(v.student_number), '') IS NOT NULL AND LOWER(TRIM(s.student_number)) = LOWER(TRIM(v.student_number)))
                               )
-          WHERE ${ violatorActiveClause } AND ${ syClause }
+          WHERE ${ violatorScopeClause } AND ${ syClause }
   `;
         if (deptFilterValues.length > 0) {
           sql += ` AND LOWER(TRIM(COALESCE(NULLIF(TRIM(v.department), ''), s.department, ''))) IN(${ deptPlaceholders })`;
@@ -7597,12 +7805,13 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
       }
     }
 
-    const includeResolved = req.query.include_resolved === "true" || effectiveYearCtx.isArchivedView || scope === "year";
+    const { scope: drillStatusScope, clause: drillStatusClause } = resolveAnalyticsStatusScope(req, "v");
+    const { clause: drillCountScopeClause } = resolveAnalyticsStatusScope(req, "vcnt");
 
     // ── Drill down into Violations: Department, Total, Gender, Grade, Severity, Academic Year, Quarter ──
     const params = [];
     const syClause = buildSchoolYearClause("v", effectiveYearCtx, params);
-    const activeDrillCountClause = includeResolved ? "1=1" : buildActiveUnresolvedViolationClause("vcnt");
+    const activeDrillCountClause = drillStatusScope === "all" ? "1=1" : drillCountScopeClause;
     let sql = `
   SELECT
   v.violation_id AS id,
@@ -7653,7 +7862,7 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
         ORDER BY i2.investigation_id DESC
         LIMIT 1
       )
-      WHERE ${ includeResolved ? "1=1" : buildActiveUnresolvedViolationClause("v") } AND ${ syClause }
+      WHERE ${ drillStatusClause } AND ${ syClause }
 `;
     params.unshift(effectiveYearCtx.activeSchoolYear);
 
@@ -7711,7 +7920,11 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
     // Academic year drill-down already applies effectiveYearCtx via syClause above.
     sql += ` ORDER BY datetime(COALESCE(v.date_of_incident, v.created_at)) DESC`;
 
-    const rows = await allAsync(sql, params);
+    const allRows = await allAsync(sql, params);
+    const rows =
+      scope === "quarter" && value
+        ? allRows.filter((r) => matchesDashboardPeriodDateServer(r.date_of_incident || r.created_at, value))
+        : allRows;
     res.json({
       scope,
       value,
@@ -7772,9 +7985,10 @@ app.get("/api/dashboard/metrics", async (req, res) => {
     const datesParams = [];
     const datesSyClause = buildSchoolYearClause("v", schoolYearCtx, datesParams);
 
-    const violationStateClause = schoolYearCtx.isArchivedView
-      ? "1=1"
-      : buildActiveUnresolvedViolationClause("v");
+    const { clause: violationStateClause } = resolveAnalyticsStatusScope(req, "v");
+    const activeViolationClause = buildActiveUnresolvedViolationClause("v");
+    const statusSplitParams = [];
+    const statusSplitSyClause = buildSchoolYearClause("v", schoolYearCtx, statusSplitParams);
 
     const [
       victimCount,
@@ -7784,6 +7998,7 @@ app.get("/api/dashboard/metrics", async (req, res) => {
       violatingPeople,
       violationDates,
       allYearViolationRows,
+      statusSplitRows,
     ] = await Promise.all([
       getAsync(
         `SELECT COUNT(*) AS count
@@ -7859,8 +8074,22 @@ FROM(
       allAsync(
         `SELECT COALESCE(NULLIF(TRIM(v.school_year), ''), ?) AS school_year, COUNT(*) AS total
          FROM violations AS v
+         WHERE ${violationStateClause}
          GROUP BY COALESCE(NULLIF(TRIM(v.school_year), ''), ?)`,
         [schoolYearCtx.activeSchoolYear, schoolYearCtx.activeSchoolYear],
+      ),
+      allAsync(
+        `SELECT COALESCE(NULLIF(TRIM(v.department), ''), NULLIF(TRIM(s_id.department), ''), NULLIF(TRIM(s_num.department), ''), '') AS department,
+                SUM(CASE WHEN ${ activeViolationClause } THEN 1 ELSE 0 END) AS active_count,
+                SUM(CASE WHEN NOT (${ activeViolationClause }) THEN 1 ELSE 0 END) AS resolved_count
+         FROM violations AS v
+         LEFT JOIN students AS s_id ON s_id.student_id = v.student_id
+         LEFT JOIN students AS s_num ON s_id.student_id IS NULL
+           AND NULLIF(TRIM(v.student_number), '') IS NOT NULL
+           AND LOWER(TRIM(s_num.student_number)) = LOWER(TRIM(v.student_number))
+         WHERE ${ statusSplitSyClause }
+         GROUP BY LOWER(TRIM(COALESCE(NULLIF(TRIM(v.department), ''), NULLIF(TRIM(s_id.department), ''), NULLIF(TRIM(s_num.department), ''), '')))`,
+        statusSplitParams,
       ),
     ]);
     const studentsByDepartment = new Map();
@@ -7960,6 +8189,38 @@ FROM(
       }
     });
 
+    const activeViolationCountsByDept = {
+      Elementary: 0,
+      "Junior High": 0,
+      "Senior High": 0,
+      College: 0,
+    };
+    const resolvedViolationCountsByDept = {
+      Elementary: 0,
+      "Junior High": 0,
+      "Senior High": 0,
+      College: 0,
+    };
+    let activeViolationsCount = 0;
+    let resolvedViolationsCount = 0;
+    statusSplitRows.forEach(({ department, active_count, resolved_count }) => {
+      const a = Number(active_count) || 0;
+      const r = Number(resolved_count) || 0;
+      activeViolationsCount += a;
+      resolvedViolationsCount += r;
+      const departmentKey = normalizeDepartmentKey(department);
+      if (!departmentKey) return;
+      const departmentName = departmentKey === "elem"
+        ? "Elementary"
+        : departmentKey === "jh"
+          ? "Junior High"
+          : departmentKey === "sh"
+            ? "Senior High"
+            : "College";
+      activeViolationCountsByDept[departmentName] += a;
+      resolvedViolationCountsByDept[departmentName] += r;
+    });
+
     const years = yearKeys;
     const trendCounts = new Map(yearKeys.map((year) => [year, 0]));
     allYearViolationRows.forEach((row) => {
@@ -7980,6 +8241,10 @@ FROM(
       departmentEnrolledCounts,
       violatingStudentCounts,
       recordedViolationCounts,
+      activeViolationsCount,
+      resolvedViolationsCount,
+      activeViolationCountsByDept,
+      resolvedViolationCountsByDept,
       genderCounts: violatingGenderCounts,
       recordCounts: {
         victims: victimCount?.count || 0,
@@ -8702,7 +8967,7 @@ app.get("/api/profile", async (req, res) => {
   if (role === "sub_admin") {
     try {
       const row = await getAsync(
-        `SELECT id, employee_id, username, full_name, position, contact, address, profile, email, department, verified_by, date_verified, last_login, last_logout, two_factor_enabled, signature_data, designation, prc_license_no, prc_validity_date, office_hours, office_venue FROM sub_admin WHERE id = ? `,
+        `SELECT id, employee_id, username, full_name, position, contact, address, profile, email, department, verified_by, date_verified, last_login, last_logout, two_factor_enabled, signature_data, designation, office_hours, office_venue FROM sub_admin WHERE id = ? `,
         [req.auth.accountId],
       );
 
@@ -8730,8 +8995,6 @@ app.get("/api/profile", async (req, res) => {
         profile: row.profile,
         department: row.department,
         signature_data: row.signature_data || null,
-        prc_license_no: row.prc_license_no || "",
-        prc_validity_date: row.prc_validity_date || "",
         office_hours: row.office_hours || "Mon-Fri 1:00 PM - 4:00 PM",
         office_venue: row.office_venue || "Guidance Office",
         remaining_recovery_keys: recoveryCountRow?.count ?? 0,
@@ -8760,7 +9023,6 @@ const buildSubAdminSignatoryPayload = (subRow) => {
     department: dept || null,
     signatoryName: subRow.full_name || subRow.username || (dept ? `${ dept } Sub - Admin` : "Department Sub-Admin"),
     designation: subRow.designation || subRow.position || "Registered Guidance Counselor (RGC)",
-    prcLicenseNo: subRow.prc_license_no ? String(subRow.prc_license_no).trim() : undefined,
     signatureDataUrl: subRow.signature_data || null,
     venue: venueRaw || (dept ? `${ dept } Guidance Office` : "Guidance Office"),
   };
@@ -8799,7 +9061,7 @@ app.get("/api/super-admin/signatory", async (req, res) => {
     let actorSignatory = null;
     if (req.auth?.accountType === "sub_admin" && req.auth?.accountId) {
       const subRow = await getAsync(
-        `SELECT id, username, full_name, department, position, designation, prc_license_no, office_venue, signature_data
+        `SELECT id, username, full_name, department, position, designation, office_venue, signature_data
          FROM sub_admin
          WHERE id = ?
   LIMIT 1`,
@@ -8822,7 +9084,7 @@ app.get("/api/super-admin/signatory", async (req, res) => {
       if (deptValues.length > 0) {
         const placeholders = deptValues.map(() => "?").join(", ");
         const deptSubRow = await getAsync(
-          `SELECT id, username, full_name, department, position, designation, prc_license_no, office_venue, signature_data
+          `SELECT id, username, full_name, department, position, designation, office_venue, signature_data
            FROM sub_admin
            WHERE department IN(${ placeholders })
            ORDER BY CASE WHEN signature_data IS NOT NULL AND TRIM(signature_data) != '' THEN 0 ELSE 1 END,
@@ -8907,7 +9169,7 @@ const formatFormalNameValue = (value) =>
 
 app.put("/api/profile/credentials", async (req, res) => {
   try {
-    const { fullName, username, designation, prcLicenseNo, prcValidityDate, officeHours, officeVenue, contact, address } = req.body || {};
+    const { fullName, username, designation, officeHours, officeVenue, contact, address } = req.body || {};
     const normalizedContact = normalizeContactNumberInput(contact);
     if (!normalizedContact.valid) {
       return res.status(400).json({
@@ -8971,8 +9233,6 @@ username = COALESCE(?, username),
         `UPDATE sub_admin SET
 full_name = COALESCE(?, full_name),
   designation = COALESCE(?, designation),
-  prc_license_no = COALESCE(?, prc_license_no),
-  prc_validity_date = COALESCE(?, prc_validity_date),
   office_hours = COALESCE(?, office_hours),
   office_venue = COALESCE(?, office_venue),
   contact = COALESCE(?, contact),
@@ -8981,8 +9241,6 @@ full_name = COALESCE(?, full_name),
         [
           nextFullName,
           designation ?? null,
-          prcLicenseNo ?? null,
-          prcValidityDate ?? null,
           officeHours ?? null,
           officeVenue ?? null,
           persistedContact,
@@ -9371,7 +9629,7 @@ app.get("/api/admin/counselor-roster", async (req, res) => {
   try {
     const departments = ["Elementary", "Junior High School", "Senior High School", "College"];
     const counselors = await allAsync(
-      `SELECT id, employee_id, username, full_name, department, email, contact, two_factor_enabled, last_login, designation, prc_license_no
+      `SELECT id, employee_id, username, full_name, department, email, contact, two_factor_enabled, last_login, designation
        FROM sub_admin`,
     );
 
@@ -9400,7 +9658,6 @@ app.get("/api/admin/counselor-roster", async (req, res) => {
           twoFactorEnabled: false,
           openCases,
           designation: "Vacant",
-          prcLicenseNo: "—",
           lastLogin: null,
         };
       }
@@ -9415,7 +9672,6 @@ app.get("/api/admin/counselor-roster", async (req, res) => {
         twoFactorEnabled: counselor.two_factor_enabled === 1,
         openCases,
         designation: counselor.designation || "Registered Guidance Counselor (RGC)",
-        prcLicenseNo: counselor.prc_license_no || "—",
         lastLogin: counselor.last_login,
       };
     });
@@ -12043,6 +12299,11 @@ app.put("/api/complaints/:complaintId", async (req, res) => {
 
 app.get("/api/notifications/incidents", async (req, res) => {
   try {
+    const scope = resolveNotificationDepartmentScope(req);
+    if (scope.error) {
+      return res.status(scope.status || 403).json({ error: scope.error });
+    }
+    const { isSubAdmin, normalizedDepartment, departmentFilterValues } = scope;
     const activeSchoolYear = await getActiveSchoolYearSetting();
     const activeYearCtx = {
       activeSchoolYear,
@@ -12050,16 +12311,11 @@ app.get("/api/notifications/incidents", async (req, res) => {
       isAllYears: false,
       isArchivedView: false,
     };
-    const authenticatedDepartment = req.auth.accountType === "sub_admin" ? req.auth.department : null;
-    const normalizedDepartment = normalizeDepartmentValue(authenticatedDepartment || req.query.department?.toString());
-    const departmentFilterValues = normalizedDepartment
-      ? getLowerDepartmentFilterValues(normalizedDepartment)
-      : [];
 
     const unreadParams = [];
     const unreadSyClause = buildSchoolYearClause("c", activeYearCtx, unreadParams);
     const unreadDeptClause = departmentFilterValues.length
-      ? ` AND ${buildComplaintDepartmentPredicate(departmentFilterValues, unreadParams, "c", "s")}`
+      ? ` AND ${buildIncidentNotificationDepartmentPredicate(departmentFilterValues, unreadParams, "c", "s")}`
       : "";
     const unreadRow = await getAsync(
       `SELECT COUNT(*) AS count
@@ -12070,8 +12326,9 @@ app.get("/api/notifications/incidents", async (req, res) => {
     );
 
 const isSummaryOnly = req.query.summary === "1" || req.query.summary === "true";
+const infractionDeptExpr = "LOWER(TRIM(COALESCE(NULLIF(TRIM(s.department), ''), NULLIF(TRIM(v.department), ''), '')))";
 const infractionDepartmentWhere = departmentFilterValues.length
-  ? `WHERE LOWER(TRIM(COALESCE(NULLIF(TRIM(v.department), ''), s.department, ''))) IN (${departmentFilterValues.map(() => "?").join(", ")})`
+  ? `WHERE ${infractionDeptExpr} IN (${departmentFilterValues.map(() => "?").join(", ")})`
   : "";
 
 if (isSummaryOnly) {
@@ -12086,8 +12343,11 @@ if (isSummaryOnly) {
          FROM violations v
          LEFT JOIN students s ON (
            (v.student_id IS NOT NULL AND s.student_id = v.student_id)
-           OR (v.student_id IS NULL AND v.student_number IS NOT NULL AND s.student_number = v.student_number)
-           OR (NULLIF(TRIM(COALESCE(v.student_number, '')), '') IS NOT NULL AND LOWER(TRIM(COALESCE(s.student_number, ''))) = LOWER(TRIM(v.student_number)))
+           OR (
+             v.student_id IS NULL
+             AND NULLIF(TRIM(COALESCE(v.student_number, '')), '') IS NOT NULL
+             AND LOWER(TRIM(COALESCE(s.student_number, ''))) = LOWER(TRIM(v.student_number))
+           )
          )
          LEFT JOIN student_infraction_acknowledgments a ON a.student_identifier = (
            CASE
@@ -12112,6 +12372,7 @@ if (isSummaryOnly) {
   return res.json({
     summary: true,
     active_school_year: activeSchoolYear,
+    department: normalizedDepartment || "All Departments",
     unread_count: unreadIncidentsCount + unreadDisciplinaryCount,
     unread_incidents_count: unreadIncidentsCount,
     unread_disciplinary_alerts_count: unreadDisciplinaryCount,
@@ -12121,7 +12382,7 @@ if (isSummaryOnly) {
 const incidentsParams = [];
 const incidentsSyClause = buildSchoolYearClause("c", activeYearCtx, incidentsParams);
 const incidentsDeptClause = departmentFilterValues.length
-  ? ` AND ${buildComplaintDepartmentPredicate(departmentFilterValues, incidentsParams, "c", "s")}`
+  ? ` AND ${buildIncidentNotificationDepartmentPredicate(departmentFilterValues, incidentsParams, "c", "s")}`
   : "";
 const incidents = await allAsync(
   `SELECT c.complaint_id, c.student_id, c.complainant_name, c.complainant_gender,
@@ -12174,11 +12435,18 @@ if (incidentComplaintIds.length > 0) {
     allAsync(
       `SELECT v.complaint_id, v.violation_id, v.student_id,
                   COALESCE(NULLIF(s.full_name, ''), v.full_name, '') AS name,
-                  COALESCE(s.department, v.department, '') AS department,
+                  COALESCE(NULLIF(TRIM(s.department), ''), NULLIF(TRIM(v.department), ''), '') AS department,
                   COALESCE(s.section, v.section, '') AS section,
                   COALESCE(s.student_number, v.student_number, '') AS student_number
            FROM violations v
-           LEFT JOIN students s ON s.student_id = v.student_id
+           LEFT JOIN students s ON (
+             (v.student_id IS NOT NULL AND s.student_id = v.student_id)
+             OR (
+               v.student_id IS NULL
+               AND NULLIF(TRIM(COALESCE(v.student_number, '')), '') IS NOT NULL
+               AND LOWER(TRIM(COALESCE(s.student_number, ''))) = LOWER(TRIM(v.student_number))
+             )
+           )
            WHERE v.complaint_id IN (${inPlaceholders})
            ORDER BY v.created_at DESC`,
       incidentComplaintIds,
@@ -12231,10 +12499,21 @@ if (incidentComplaintIds.length > 0) {
 
 const detailedIncidents = incidents.map((item) => {
   const evidenceFiles = evidenceByComplaint.get(item.complaint_id) || [];
-  const respondents = respondentsByComplaint.get(item.complaint_id) || [];
-  const victims = victimsByComplaint.get(item.complaint_id) || [];
-  const witnesses = witnessesByComplaint.get(item.complaint_id) || [];
+  const allComplaintRespondents = respondentsByComplaint.get(item.complaint_id) || [];
+  const allComplaintVictims = victimsByComplaint.get(item.complaint_id) || [];
+  const allComplaintWitnesses = witnessesByComplaint.get(item.complaint_id) || [];
   const investigation = latestInvestigationByComplaint.get(item.complaint_id);
+
+  const scopedRespondents = normalizedDepartment
+    ? allComplaintRespondents.filter((r) => departmentGroup(r.department) === departmentGroup(normalizedDepartment))
+    : allComplaintRespondents;
+  const respondents = isSubAdmin && scopedRespondents.length > 0 ? scopedRespondents : allComplaintRespondents;
+  const victims = isSubAdmin && normalizedDepartment
+    ? allComplaintVictims.filter((v) => !v.department || departmentGroup(v.department) === departmentGroup(normalizedDepartment))
+    : allComplaintVictims;
+  const witnesses = isSubAdmin && normalizedDepartment
+    ? allComplaintWitnesses.filter((w) => !w.department || departmentGroup(w.department) === departmentGroup(normalizedDepartment))
+    : allComplaintWitnesses;
 
   const respondentDept = respondents.find((r) => String(r.department || "").trim())?.department || "";
   const victimDept = victims.find((v) => String(v.department || "").trim())?.department || "";
@@ -12244,7 +12523,7 @@ const detailedIncidents = incidents.map((item) => {
     item.complainant_department ||
     item.student_department ||
     "General";
-  const dept = normalizeDepartmentValue(rawDept) || rawDept;
+  const dept = normalizedDepartment || normalizeDepartmentValue(rawDept) || rawDept;
   const decryptedDetails = decryptVaultText(item.complaint_details);
   const decryptedRemarks = decryptVaultText(item.additional_remarks);
   return {
@@ -12272,7 +12551,7 @@ const rawDisciplinaryRows = await allAsync(
         COALESCE(s.student_id, v.student_id) AS student_id,
         COALESCE(s.student_number, v.student_number) AS student_number,
         COALESCE(s.full_name, v.full_name) AS student_name,
-        COALESCE(s.department, v.department) AS department,
+        COALESCE(NULLIF(TRIM(s.department), ''), NULLIF(TRIM(v.department), ''), '') AS department,
         COALESCE(s.year_level, v.year_level) AS year_level,
         COALESCE(s.section, v.section) AS section,
         COALESCE(s.gender, v.gender) AS gender,
@@ -12318,24 +12597,39 @@ const rawDisciplinaryRows = await allAsync(
 );
 
 const detailedDisciplinaryAlerts = await Promise.all(rawDisciplinaryRows.map(async (row) => {
-  const svParams = [row.student_id, row.student_id, row.student_number, row.student_number, row.student_name, row.student_name];
+  const svParams = [];
+  let identityClause = "";
+  if (row.student_id != null) {
+    identityClause = "v.student_id = ?";
+    svParams.push(row.student_id);
+  } else if (row.student_number && String(row.student_number).trim()) {
+    identityClause = "v.student_id IS NULL AND LOWER(TRIM(COALESCE(v.student_number, ''))) = LOWER(TRIM(?))";
+    svParams.push(String(row.student_number).trim());
+  } else {
+    identityClause =
+      "v.student_id IS NULL AND NULLIF(TRIM(COALESCE(v.student_number, '')), '') IS NULL AND LOWER(TRIM(COALESCE(v.full_name, ''))) = LOWER(TRIM(?))";
+    svParams.push(String(row.student_name || "").trim());
+  }
   const svSyClause = buildSchoolYearClause("v", activeYearCtx, svParams);
+  let svDeptClause = "";
+  if (departmentFilterValues.length > 0) {
+    svDeptClause = ` AND (NULLIF(TRIM(COALESCE(v.department, '')), '') IS NULL OR LOWER(TRIM(v.department)) IN (${departmentFilterValues.map(() => "?").join(", ")}))`;
+    svParams.push(...departmentFilterValues);
+  }
   const studentViolations = await allAsync(
     `SELECT v.violation_id, v.violation_type, v.specific_violation, v.sanction, v.status,
                 v.date_of_incident, v.created_at
          FROM violations v
-         WHERE (
-           (? IS NOT NULL AND v.student_id = ?)
-           OR (? IS NOT NULL AND v.student_number = ?)
-           OR (? IS NOT NULL AND v.full_name = ?)
-         ) AND ${svSyClause} AND (v.status IS NULL OR v.status != 'Dismissed')
+         WHERE (${identityClause})
+           AND ${svSyClause}
+           AND ${buildActiveUnresolvedViolationClause("v")}${svDeptClause}
          ORDER BY datetime(v.date_of_incident) DESC, v.violation_id DESC`,
     svParams
   );
 
   return {
     ...row,
-    department: row.department || "General",
+    department: normalizedDepartment || normalizeDepartmentValue(row.department) || row.department || "General",
     violations: studentViolations,
   };
 }));
@@ -12345,6 +12639,7 @@ const unreadIncidentsCount = unreadRow?.count || 0;
 
 res.json({
   active_school_year: activeSchoolYear,
+  department: normalizedDepartment || "All Departments",
   unread_count: unreadIncidentsCount + unreadDisciplinaryCount,
   unread_incidents_count: unreadIncidentsCount,
   unread_disciplinary_alerts_count: unreadDisciplinaryCount,
@@ -12378,23 +12673,27 @@ app.post("/api/notifications/incidents/:complaintId/review", async (req, res) =>
     }
 
     if (req.auth?.accountType === "sub_admin") {
-      if (departmentGroup(complaint.department) !== departmentGroup(req.auth.department)) {
-        const subDeptValues = getLowerDepartmentFilterValues(req.auth.department);
-        const matchParams = [complaintId];
-        const matchClause = subDeptValues.length
-          ? buildComplaintDepartmentPredicate(subDeptValues, matchParams, "c", "s")
-          : "0=1";
-        const accessible = await getAsync(
-          `SELECT 1 AS allowed
+      const scope = resolveNotificationDepartmentScope(req);
+      if (scope.error) {
+        return res.status(scope.status || 403).json({ error: scope.error });
+      }
+      const matchParams = [complaintId];
+      const matchClause = buildIncidentNotificationDepartmentPredicate(
+        scope.departmentFilterValues,
+        matchParams,
+        "c",
+        "s",
+      );
+      const accessible = await getAsync(
+        `SELECT 1 AS allowed
          FROM complaints c
          LEFT JOIN students s ON s.student_id = c.student_id
          WHERE c.complaint_id = ? AND ${matchClause}
          LIMIT 1`,
-          matchParams,
-        );
-        if (!accessible) {
-          return res.status(403).json({ error: "You can only review incident reports in your assigned department." });
-        }
+        matchParams,
+      );
+      if (!accessible) {
+        return res.status(403).json({ error: "You can only review incident reports in your assigned department." });
       }
     }
 
@@ -12440,6 +12739,11 @@ app.post("/api/notifications/incidents/:complaintId/review", async (req, res) =>
 
 app.post("/api/notifications/incidents/mark-all-read", async (req, res) => {
   try {
+    const scope = resolveNotificationDepartmentScope(req);
+    if (scope.error) {
+      return res.status(scope.status || 403).json({ error: scope.error });
+    }
+    const { normalizedDepartment, departmentFilterValues } = scope;
     const activeSchoolYear = await getActiveSchoolYearSetting();
     const activeYearCtx = {
       activeSchoolYear,
@@ -12447,11 +12751,6 @@ app.post("/api/notifications/incidents/mark-all-read", async (req, res) => {
       isAllYears: false,
       isArchivedView: false,
     };
-    const authenticatedDepartment = req.auth.accountType === "sub_admin" ? req.auth.department : null;
-    const normalizedDepartment = normalizeDepartmentValue(authenticatedDepartment || req.query.department?.toString());
-    const departmentFilterValues = normalizedDepartment
-      ? getLowerDepartmentFilterValues(normalizedDepartment)
-      : [];
 
     const reviewedAt = new Date().toISOString();
     const reviewedBy = req.auth.username || "Staff";
@@ -12460,7 +12759,12 @@ app.post("/api/notifications/incidents/mark-all-read", async (req, res) => {
     const markSyClause = buildSchoolYearClause("complaints", activeYearCtx, markParams);
     let departmentSubqueryClause = "";
     if (departmentFilterValues.length) {
-      const deptClause = buildComplaintDepartmentPredicate(departmentFilterValues, markParams, "c_sub", "s_sub");
+      const deptClause = buildIncidentNotificationDepartmentPredicate(
+        departmentFilterValues,
+        markParams,
+        "c_sub",
+        "s_sub",
+      );
       departmentSubqueryClause = ` AND EXISTS (
         SELECT 1 FROM complaints c_sub
         LEFT JOIN students s_sub ON s_sub.student_id = c_sub.student_id
@@ -12506,7 +12810,7 @@ app.post("/api/notifications/disciplinary-alerts/:studentIdentifier/acknowledge"
         const sRow = await getAsync("SELECT department FROM students WHERE student_id = ?", [studentId]);
         studentDept = sRow?.department;
         const vCount = await getAsync(
-          "SELECT COUNT(*) AS count, department FROM violations WHERE student_id = ? AND (status IS NULL OR status != 'Dismissed')",
+          `SELECT COUNT(*) AS count, department FROM violations WHERE student_id = ? AND ${buildActiveUnresolvedViolationClause("violations")}`,
           [studentId]
         );
         currentCount = vCount?.count || 0;
@@ -12514,10 +12818,13 @@ app.post("/api/notifications/disciplinary-alerts/:studentIdentifier/acknowledge"
       }
     } else if (studentIdentifier.startsWith("num:")) {
       const num = studentIdentifier.slice(4).trim();
-      const sRow = await getAsync("SELECT department FROM students WHERE student_number = ?", [num]);
+      const sRow = await getAsync(
+        "SELECT department FROM students WHERE LOWER(TRIM(COALESCE(student_number, ''))) = LOWER(TRIM(?)) LIMIT 1",
+        [num],
+      );
       studentDept = sRow?.department;
       const vCount = await getAsync(
-        "SELECT COUNT(*) AS count, department FROM violations WHERE student_number = ? AND (status IS NULL OR status != 'Dismissed')",
+        `SELECT COUNT(*) AS count, department FROM violations WHERE LOWER(TRIM(COALESCE(student_number, ''))) = LOWER(TRIM(?)) AND ${buildActiveUnresolvedViolationClause("violations")}`,
         [num]
       );
       currentCount = vCount?.count || 0;
@@ -12525,7 +12832,7 @@ app.post("/api/notifications/disciplinary-alerts/:studentIdentifier/acknowledge"
     } else {
       const name = studentIdentifier.replace(/^name:/, "").trim();
       const vCount = await getAsync(
-        "SELECT COUNT(*) AS count, department FROM violations WHERE full_name = ? AND (status IS NULL OR status != 'Dismissed')",
+        `SELECT COUNT(*) AS count, department FROM violations WHERE LOWER(TRIM(COALESCE(full_name, ''))) = LOWER(TRIM(?)) AND ${buildActiveUnresolvedViolationClause("violations")}`,
         [name]
       );
       currentCount = vCount?.count || 0;
@@ -12533,7 +12840,8 @@ app.post("/api/notifications/disciplinary-alerts/:studentIdentifier/acknowledge"
     }
 
     if (req.auth?.accountType === "sub_admin") {
-      if (departmentGroup(studentDept) !== departmentGroup(req.auth.department)) {
+      const authDept = normalizeDepartmentValue(req.auth.department);
+      if (!authDept || !studentDept || departmentGroup(studentDept) !== departmentGroup(authDept)) {
         return res.status(403).json({ error: "You can only acknowledge disciplinary alerts for students in your assigned department." });
       }
     }
@@ -12584,34 +12892,53 @@ acknowledged_infraction_count = excluded.acknowledged_infraction_count,
 
 app.post("/api/notifications/disciplinary-alerts/mark-all-read", async (req, res) => {
   try {
-    const authenticatedDepartment = req.auth.accountType === "sub_admin" ? req.auth.department : null;
-    const normalizedDepartment = normalizeDepartmentValue(authenticatedDepartment || req.query.department?.toString());
-    const departmentFilterValues = normalizedDepartment
-      ? getLowerDepartmentFilterValues(normalizedDepartment)
-      : [];
+    const scope = resolveNotificationDepartmentScope(req);
+    if (scope.error) {
+      return res.status(scope.status || 403).json({ error: scope.error });
+    }
+    const { normalizedDepartment, departmentFilterValues } = scope;
+    const activeSchoolYear = await getActiveSchoolYearSetting();
+    const activeYearCtx = {
+      activeSchoolYear,
+      selectedSchoolYear: activeSchoolYear,
+      isAllYears: false,
+      isArchivedView: false,
+    };
 
+    const infractionDeptExpr = "LOWER(TRIM(COALESCE(NULLIF(TRIM(s.department), ''), NULLIF(TRIM(v.department), ''), '')))";
     const infractionDepartmentWhere = departmentFilterValues.length
-      ? `WHERE LOWER(TRIM(COALESCE(NULLIF(TRIM(v.department), ''), s.department, ''))) IN(${ departmentFilterValues.map(() => "?").join(", ") })`
+      ? `WHERE ${infractionDeptExpr} IN(${departmentFilterValues.map(() => "?").join(", ")})`
       : "";
+    const discMarkParams = [...departmentFilterValues];
+    const discMarkSyClause = buildSchoolYearClause("v", activeYearCtx, discMarkParams);
 
     const rows = await allAsync(
       `SELECT
-COUNT(v.violation_id) AS infraction_count,
-  CASE 
+        COUNT(v.violation_id) AS infraction_count,
+        CASE
           WHEN COALESCE(s.student_id, v.student_id) IS NOT NULL THEN 'id:' || COALESCE(s.student_id, v.student_id)
-          WHEN COALESCE(s.student_number, v.student_number) IS NOT NULL THEN 'num:' || COALESCE(s.student_number, v.student_number)
-          ELSE 'name:' || COALESCE(s.full_name, v.full_name)
+          WHEN NULLIF(TRIM(COALESCE(s.student_number, v.student_number, '')), '') IS NOT NULL THEN 'num:' || LOWER(TRIM(COALESCE(s.student_number, v.student_number)))
+          ELSE 'name:' || LOWER(TRIM(COALESCE(s.full_name, v.full_name, '')))
         END AS student_identifier
       FROM violations v
-      LEFT JOIN students s ON(
-    (v.student_id IS NOT NULL AND s.student_id = v.student_id)
-OR(v.student_id IS NULL AND v.student_number IS NOT NULL AND s.student_number = v.student_number)
+      LEFT JOIN students s ON (
+        (v.student_id IS NOT NULL AND s.student_id = v.student_id)
+        OR (
+          v.student_id IS NULL
+          AND NULLIF(TRIM(COALESCE(v.student_number, '')), '') IS NOT NULL
+          AND LOWER(TRIM(COALESCE(s.student_number, ''))) = LOWER(TRIM(v.student_number))
+        )
       )
-      ${ infractionDepartmentWhere ? infractionDepartmentWhere + " AND" : "WHERE" } (v.status IS NULL OR v.status != 'Dismissed')
-      GROUP BY
-COALESCE(s.student_id, v.student_id, v.student_number, v.full_name)
+      ${infractionDepartmentWhere ? infractionDepartmentWhere + " AND" : "WHERE"} ${discMarkSyClause} AND ${buildActiveUnresolvedViolationClause("v")}
+      GROUP BY (
+        CASE
+          WHEN COALESCE(s.student_id, v.student_id) IS NOT NULL THEN 'id:' || CAST(COALESCE(s.student_id, v.student_id) AS TEXT)
+          WHEN NULLIF(TRIM(COALESCE(s.student_number, v.student_number, '')), '') IS NOT NULL THEN 'num:' || LOWER(TRIM(COALESCE(s.student_number, v.student_number)))
+          ELSE 'name:' || LOWER(TRIM(COALESCE(s.full_name, v.full_name, '')))
+        END
+      )
       HAVING COUNT(v.violation_id) >= 3`,
-      departmentFilterValues
+      discMarkParams
     );
 
     const reviewedAt = new Date().toISOString();

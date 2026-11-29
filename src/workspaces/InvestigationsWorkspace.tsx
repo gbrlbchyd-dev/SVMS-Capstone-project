@@ -29,6 +29,7 @@ import {
   classifyCaseOffense,
   formatCaseReference,
 } from "../lib/caseSeverity";
+import { formatYearSectionWithStrand } from "../lib/shsStrands";
 import { PopupAlertBanner } from "../components/PopupSystem";
 import {
   REPORT_ROLE_CONFIG,
@@ -767,14 +768,14 @@ export default function InvestigationsWorkspace({ role }: InvestigationsWorkspac
                   <ActiveFilterChips chips={activePendingFilterChips} onClearAll={resetPendingFilters} />
 
                   <div ref={pendingTableScrollRef} className="rpt-table-scroll rpt-table-scroll--paged">
-                    <table className={`rpt-table${dense ? " is-dense" : ""}`}>
+                    <table className={`rpt-table rpt-table--sv${dense ? " is-dense" : ""}`}>
                       <colgroup>
-                        <col style={{ width: "14%" }} />
-                        <col style={{ width: "29%" }} />
-                        <col style={{ width: "18%" }} />
+                        <col style={{ width: "16%" }} />
+                        <col style={{ width: "26.5%" }} />
+                        <col style={{ width: "16%" }} />
                         <col style={{ width: "13%" }} />
                         <col style={{ width: "16%" }} />
-                        <col style={{ width: "10%" }} />
+                        <col style={{ width: "12.5%" }} />
                       </colgroup>
                       <thead>
                         <tr>
@@ -882,13 +883,20 @@ export default function InvestigationsWorkspace({ role }: InvestigationsWorkspac
                                     );
                                   })()}
                                   <div className="svms-mobile-meta">
-                                    <span>{[c.year, c.section, isSuperAdmin ? c.department : ""].filter(Boolean).join(" · ")}</span>
+                                    <span>
+                                      {[
+                                        formatYearSectionWithStrand(c.year, undefined, c.section, c.department),
+                                        isSuperAdmin ? c.department : "",
+                                      ]
+                                        .filter((v) => v && v !== "—")
+                                        .join(" • ")}
+                                    </span>
                                     <span>{ageMeta.label}</span>
                                   </div>
                                 </td>
                                 <td>
                                   <span className="rpt-cell-primary" style={{ fontWeight: 500 }}>
-                                    {[c.year, c.section].filter(Boolean).join(" · ") || "—"}
+                                    {formatYearSectionWithStrand(c.year, undefined, c.section, c.department)}
                                   </span>
                                   {isSuperAdmin && c.department && (
                                     <span className="rpt-cell-sub">{c.department}</span>

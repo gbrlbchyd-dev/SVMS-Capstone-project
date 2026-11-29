@@ -54,11 +54,14 @@ export function formatYearSectionWithStrand(
   department?: string | null,
 ): string {
   const yr = String(yearLevel || "").trim();
-  const sec = String(section || "").trim();
+  const sec = String(section || "")
+    .trim()
+    .replace(/^Sec\.?:?\s+/i, "")
+    .trim();
   const st = isSeniorHighDepartment(department) ? inferStrandFromSection(sec, strand) : "";
   const parts: string[] = [];
   if (yr) parts.push(yr);
   if (st) parts.push(st);
   if (sec && sec.toUpperCase() !== st) parts.push(sec);
-  return parts.join(" · ") || "—";
+  return parts.join(" • ") || "—";
 }

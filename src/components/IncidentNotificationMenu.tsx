@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { classifyCaseOffense, formatCaseReference } from "../lib/caseSeverity";
 import { createVisibilityRefreshGuard } from "../lib/refreshGuard";
 import { useModalClosing } from "../lib/useModalClosing";
@@ -156,6 +156,68 @@ const getDepartmentColor = (dept?: string) => {
   return { bg: "#f1f5f9", text: "#334155", border: "#e2e8f0", label: dept || "General" };
 };
 
+type DeptFilterKey = "elementary" | "junior_high" | "senior_high" | "college";
+
+const normalizeDeptKey = (raw?: string | null): DeptFilterKey | null => {
+  const value = String(raw || "").trim().toLowerCase().replace(/\s+/g, " ");
+  if (!value) return null;
+  if (value.includes("elementary") || value === "elem" || value === "elem dept" || value === "primary") {
+    return "elementary";
+  }
+  if (value.includes("junior high") || value === "jhs" || value === "jh" || value === "jhs dept") {
+    return "junior_high";
+  }
+  if (value.includes("senior high") || value === "shs" || value === "sh" || value === "shs dept") {
+    return "senior_high";
+  }
+  if (value.includes("college") || value === "tertiary" || value === "higher education") {
+    return "college";
+  }
+  return null;
+};
+
+const inferDeptKeyFromPath = (pathname: string): DeptFilterKey | null => {
+  const p = pathname.toLowerCase();
+  if (p.startsWith("/elem") || p.startsWith("/svelem") || p.startsWith("/complain_elem") || p.startsWith("/investigation_elem") || p === "/resolved_elem" || p === "/good_moral_elem" || p.startsWith("/handbook_elem") || p.startsWith("/profile_elem") || p.startsWith("/elementary_profile")) {
+    return "elementary";
+  }
+  if (p.startsWith("/jh") || p.startsWith("/junior_high")) {
+    return "junior_high";
+  }
+  if (p.startsWith("/sh") || p.startsWith("/senior_high")) {
+    return "senior_high";
+  }
+  if (p.startsWith("/c_") || p.startsWith("/ccollege") || p.startsWith("/college_sv") || p.startsWith("/collegedash")) {
+    return "college";
+  }
+  return null;
+};
+
+const readNotificationSessionScope = (pathname: string) => {
+  if (typeof window === "undefined") {
+    return {
+      isSuperAdmin: false,
+      assignedSubAdminDept: null as DeptFilterKey | null,
+      userDepartment: "",
+      username: "",
+    };
+  }
+  const role = (sessionStorage.getItem("role") || "").trim().toLowerCase().replace(/[-\s]+/g, "_");
+  const accountType = (sessionStorage.getItem("accountType") || "").trim().toLowerCase().replace(/[-\s]+/g, "_");
+  const isSuperAdmin =
+    accountType !== "sub_admin" &&
+    ["admin", "superadmin", "super_admin", "administrator"].includes(role);
+  const rawDepartment = (sessionStorage.getItem("department") || "").trim();
+  const assignedSubAdminDept = isSuperAdmin
+    ? null
+    : normalizeDeptKey(rawDepartment) || normalizeDeptKey(role) || inferDeptKeyFromPath(pathname);
+  const userDepartment = assignedSubAdminDept
+    ? DEPT_FILTER_TO_QUERY[assignedSubAdminDept]
+    : rawDepartment;
+  const username = (sessionStorage.getItem("username") || sessionStorage.getItem("email") || "").trim();
+  return { isSuperAdmin, assignedSubAdminDept, userDepartment, username };
+};
+
 const DEPT_FILTER_TO_QUERY: Record<string, string> = {
   elementary: "Elementary",
   junior_high: "Junior High School",
@@ -165,12 +227,7 @@ const DEPT_FILTER_TO_QUERY: Record<string, string> = {
 
 const matchesDeptFilter = (department: string | undefined, selectedDeptFilter: string): boolean => {
   if (selectedDeptFilter === "all") return true;
-  const itemDept = (department || "").toLowerCase();
-  if (selectedDeptFilter === "elementary") return itemDept.includes("elementary");
-  if (selectedDeptFilter === "junior_high") return itemDept.includes("junior high");
-  if (selectedDeptFilter === "senior_high") return itemDept.includes("senior high");
-  if (selectedDeptFilter === "college") return itemDept.includes("college");
-  return true;
+  return normalizeDeptKey(department) === selectedDeptFilter;
 };
 
 const matchesIncidentDept = (item: IncidentReportItem, selectedDeptFilter: string): boolean => {
@@ -193,11 +250,13 @@ function fallbackRedirect(targetRoute: string) {
 
 export default function IncidentNotificationMenu() {
   const navigate = useNavigate();
+  const location = useLocation();
 
   // Popover open/close animated states
   const [isOpen, setIsOpen] = useState(false);
   const isOpenRef = useRef(false);
   const hasLoadedRef = useRef(false);
+  const [hasFullDataLoaded, setHasFullDataLoaded] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
   const closeTimeoutRef = useRef<number | null>(null);
 
@@ -262,10 +321,41 @@ export default function IncidentNotificationMenu() {
 
   const containerRef = useRef<HTMLDivElement>(null);
 
-  // Role & Department resolution
-  const userRole = (sessionStorage.getItem("role") || localStorage.getItem("role") || "").toLowerCase();
-  const isSuperAdmin = ["admin", "superadmin", "super_admin", "administrator"].includes(userRole);
-  const userDepartment = sessionStorage.getItem("department") || localStorage.getItem("department") || "";
+  // Role & Department resolution (synchronized with active sessionStorage & route scope)
+  const [identityVersion, setIdentityVersion] = useState(0);
+  useEffect(() => {
+    const bumpIdentity = () => setIdentityVersion((v) => v + 1);
+    window.addEventListener("svms:identity-updated", bumpIdentity);
+    window.addEventListener("storage", bumpIdentity);
+    return () => {
+      window.removeEventListener("svms:identity-updated", bumpIdentity);
+      window.removeEventListener("storage", bumpIdentity);
+    };
+  }, []);
+
+  const sessionScope = useMemo(() => {
+    void identityVersion;
+    return readNotificationSessionScope(location.pathname);
+  }, [identityVersion, location.pathname]);
+
+  const { isSuperAdmin, assignedSubAdminDept, userDepartment, username } = sessionScope;
+  const scopeSignature = `${isSuperAdmin ? "admin" : "sub_admin"}|${assignedSubAdminDept || "all"}|${username}`;
+  const prevScopeSignatureRef = useRef(scopeSignature);
+  useEffect(() => {
+    if (prevScopeSignatureRef.current !== scopeSignature) {
+      prevScopeSignatureRef.current = scopeSignature;
+      hasLoadedRef.current = false;
+      setHasFullDataLoaded(false);
+      setIncidents([]);
+      setDisciplinaryAlerts([]);
+      setUnreadCount(0);
+      setUnreadIncidentsCount(0);
+      setUnreadDisciplinaryCount(0);
+      setSelectedIncident(null);
+      setSelectedDisciplinary(null);
+      setSelectedDeptFilter("all");
+    }
+  }, [scopeSignature]);
 
   // Popover animation controllers
   const openNotification = () => {
@@ -313,15 +403,29 @@ export default function IncidentNotificationMenu() {
 
   // Fetch notifications (summary counts only when bell menu is closed to minimize polling cost)
   const fetchNotifications = useCallback(async (silent?: boolean, summaryOnly?: boolean) => {
+    if (!isSuperAdmin && !assignedSubAdminDept) {
+      setIncidents([]);
+      setDisciplinaryAlerts([]);
+      setUnreadCount(0);
+      setUnreadIncidentsCount(0);
+      setUnreadDisciplinaryCount(0);
+      setHasFullDataLoaded(false);
+      return;
+    }
     const resolvedSilent = silent ?? hasLoadedRef.current;
     if (!resolvedSilent) setIsLoading(true);
     try {
       const useSummary = summaryOnly ?? !isOpenRef.current;
-      const endpoint = useSummary
-        ? "/api/notifications/incidents?summary=1"
-        : "/api/notifications/incidents";
+      const params = new URLSearchParams();
+      if (useSummary) params.set("summary", "1");
+      if (!isSuperAdmin && assignedSubAdminDept) {
+        params.set("department", DEPT_FILTER_TO_QUERY[assignedSubAdminDept]);
+      }
+      const queryStr = params.toString();
+      const endpoint = queryStr ? `/api/notifications/incidents?${queryStr}` : "/api/notifications/incidents";
       const res = await fetch(endpoint, {
         headers: { Accept: "application/json" },
+        cache: "no-store",
       });
       if (res.ok) {
         const data = await res.json();
@@ -332,6 +436,7 @@ export default function IncidentNotificationMenu() {
         );
         if (!data.summary) {
           hasLoadedRef.current = true;
+          setHasFullDataLoaded(true);
           setIncidents(Array.isArray(data.incidents) ? data.incidents : []);
           setDisciplinaryAlerts(Array.isArray(data.disciplinary_alerts) ? data.disciplinary_alerts : []);
         }
@@ -341,7 +446,7 @@ export default function IncidentNotificationMenu() {
     } finally {
       if (!resolvedSilent) setIsLoading(false);
     }
-  }, []);
+  }, [isSuperAdmin, assignedSubAdminDept]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -546,10 +651,20 @@ export default function IncidentNotificationMenu() {
   // Mark all currently scoped category items as read/acknowledged
   const handleMarkAllAsRead = async () => {
     if (isMarkingAll) return;
+    if (!isSuperAdmin && !assignedSubAdminDept) return;
     setIsMarkingAll(true);
-    const deptQueryValue =
-      isSuperAdmin && selectedDeptFilter !== "all" ? DEPT_FILTER_TO_QUERY[selectedDeptFilter] : "";
+    const deptQueryValue = isSuperAdmin
+      ? (selectedDeptFilter !== "all" ? DEPT_FILTER_TO_QUERY[selectedDeptFilter] : "")
+      : (assignedSubAdminDept ? DEPT_FILTER_TO_QUERY[assignedSubAdminDept] : "");
     const deptQuerySuffix = deptQueryValue ? `?department=${encodeURIComponent(deptQueryValue)}` : "";
+    const matchesCurrentScope = (dept?: string) =>
+      isSuperAdmin
+        ? (selectedDeptFilter === "all" || matchesDeptFilter(dept, selectedDeptFilter))
+        : (Boolean(assignedSubAdminDept) && normalizeDeptKey(dept) === assignedSubAdminDept);
+    const matchesCurrentIncidentScope = (item: IncidentReportItem) =>
+      isSuperAdmin
+        ? (selectedDeptFilter === "all" || matchesIncidentDept(item, selectedDeptFilter))
+        : (Boolean(assignedSubAdminDept) && normalizeDeptKey(item.department) === assignedSubAdminDept);
     try {
       if (categoryTab === "infractions") {
         const res = await fetch(`/api/notifications/disciplinary-alerts/mark-all-read${deptQuerySuffix}`, {
@@ -558,7 +673,7 @@ export default function IncidentNotificationMenu() {
         if (res.ok) {
           setDisciplinaryAlerts((prev) =>
             prev.map((item) =>
-              !isSuperAdmin || matchesDeptFilter(item.department, selectedDeptFilter)
+              matchesCurrentScope(item.department)
                 ? {
                   ...item,
                   is_acknowledged: 1,
@@ -568,7 +683,7 @@ export default function IncidentNotificationMenu() {
                 : item
             )
           );
-          if (!deptQueryValue) {
+          if (!isSuperAdmin || !deptQueryValue) {
             setUnreadDisciplinaryCount(0);
             setUnreadCount(unreadIncidentsCount);
           } else {
@@ -582,7 +697,7 @@ export default function IncidentNotificationMenu() {
         if (res.ok) {
           setIncidents((prev) =>
             prev.map((item) =>
-              !isSuperAdmin || matchesIncidentDept(item, selectedDeptFilter)
+              matchesCurrentIncidentScope(item)
                 ? {
                   ...item,
                   is_reviewed: 1,
@@ -591,7 +706,7 @@ export default function IncidentNotificationMenu() {
                 : item
             )
           );
-          if (!deptQueryValue) {
+          if (!isSuperAdmin || !deptQueryValue) {
             setUnreadIncidentsCount(0);
             setUnreadCount(unreadDisciplinaryCount);
           } else {
@@ -605,14 +720,14 @@ export default function IncidentNotificationMenu() {
         ]);
         setIncidents((prev) =>
           prev.map((item) =>
-            !isSuperAdmin || matchesIncidentDept(item, selectedDeptFilter)
+            matchesCurrentIncidentScope(item)
               ? { ...item, is_reviewed: 1, reviewed_at: new Date().toISOString() }
               : item
           )
         );
         setDisciplinaryAlerts((prev) =>
           prev.map((item) =>
-            !isSuperAdmin || matchesDeptFilter(item.department, selectedDeptFilter)
+            matchesCurrentScope(item.department)
               ? {
                 ...item,
                 is_acknowledged: 1,
@@ -622,7 +737,7 @@ export default function IncidentNotificationMenu() {
               : item
           )
         );
-        if (!deptQueryValue) {
+        if (!isSuperAdmin || !deptQueryValue) {
           setUnreadIncidentsCount(0);
           setUnreadDisciplinaryCount(0);
           setUnreadCount(0);
@@ -640,14 +755,22 @@ export default function IncidentNotificationMenu() {
 
   // Department-scoped slices for accurate counts & lists
   const scopedIncidents = useMemo(() => {
-    if (!isSuperAdmin || selectedDeptFilter === "all") return incidents;
+    if (!isSuperAdmin) {
+      if (!assignedSubAdminDept) return [];
+      return incidents.filter((item) => normalizeDeptKey(item.department) === assignedSubAdminDept);
+    }
+    if (selectedDeptFilter === "all") return incidents;
     return incidents.filter((item) => matchesIncidentDept(item, selectedDeptFilter));
-  }, [incidents, selectedDeptFilter, isSuperAdmin]);
+  }, [incidents, selectedDeptFilter, isSuperAdmin, assignedSubAdminDept]);
 
   const scopedDisciplinaryAlerts = useMemo(() => {
-    if (!isSuperAdmin || selectedDeptFilter === "all") return disciplinaryAlerts;
+    if (!isSuperAdmin) {
+      if (!assignedSubAdminDept) return [];
+      return disciplinaryAlerts.filter((item) => normalizeDeptKey(item.department) === assignedSubAdminDept);
+    }
+    if (selectedDeptFilter === "all") return disciplinaryAlerts;
     return disciplinaryAlerts.filter((item) => matchesDeptFilter(item.department, selectedDeptFilter));
-  }, [disciplinaryAlerts, selectedDeptFilter, isSuperAdmin]);
+  }, [disciplinaryAlerts, selectedDeptFilter, isSuperAdmin, assignedSubAdminDept]);
 
   const scopedUnreadDisciplinary = useMemo(
     () => scopedDisciplinaryAlerts.filter((a) => !a.is_acknowledged).length,
@@ -660,6 +783,9 @@ export default function IncidentNotificationMenu() {
   );
 
   const scopedUnreadTotal = scopedUnreadDisciplinary + scopedUnreadIncidents;
+  const displayUnreadCount = hasFullDataLoaded ? scopedUnreadTotal : unreadCount;
+  const displayUnreadIncidents = hasFullDataLoaded ? scopedUnreadIncidents : unreadIncidentsCount;
+  const displayUnreadDisciplinary = hasFullDataLoaded ? scopedUnreadDisciplinary : unreadDisciplinaryCount;
 
   // Filtered by status tab
   const filteredIncidents = useMemo(() => {
@@ -724,20 +850,22 @@ export default function IncidentNotificationMenu() {
   // Route resolvers
   const getComplaintsRoute = (dept?: string) => {
     if (isSuperAdmin) return "/complain";
-    const d = (dept || userDepartment).toLowerCase();
-    if (d.includes("elementary")) return "/complain_elem";
-    if (d.includes("junior high")) return "/jh_complain";
-    if (d.includes("senior high")) return "/sh_complain";
-    if (d.includes("college")) return "/c_complain";
+    const resolvedKey = assignedSubAdminDept || normalizeDeptKey(userDepartment || dept);
+    if (resolvedKey === "elementary") return "/complain_elem";
+    if (resolvedKey === "junior_high") return "/jh_complain";
+    if (resolvedKey === "senior_high") return "/sh_complain";
+    if (resolvedKey === "college") return "/c_complain";
     return "/complain";
   };
 
   const getViolationsRoute = (dept?: string) => {
-    const d = (dept || userDepartment).toLowerCase();
-    if (d.includes("elementary")) return "/svelem";
-    if (d.includes("junior high")) return "/jh_sv";
-    if (d.includes("senior high")) return "/sh_sv";
-    if (d.includes("college")) return "/c_sv";
+    const resolvedKey = isSuperAdmin
+      ? normalizeDeptKey(dept)
+      : (assignedSubAdminDept || normalizeDeptKey(userDepartment || dept));
+    if (resolvedKey === "elementary") return "/svelem";
+    if (resolvedKey === "junior_high") return "/jh_sv";
+    if (resolvedKey === "senior_high") return "/sh_sv";
+    if (resolvedKey === "college") return "/c_sv";
     return "/sv";
   };
 
@@ -780,17 +908,17 @@ export default function IncidentNotificationMenu() {
         type="button"
         className={`incident-notify__btn ${isOpen ? "is-active" : ""}`}
         onClick={toggleNotification}
-        aria-label={`Notifications & Alerts${unreadCount > 0 ? ` (${unreadCount} unread)` : ""}`}
+        aria-label={`Notifications & Alerts${displayUnreadCount > 0 ? ` (${displayUnreadCount} unread)` : ""}`}
         aria-expanded={isOpen}
-        title={`Notifications & Alerts${unreadCount > 0
-          ? ` (${unreadCount} unread: ${unreadDisciplinaryCount} disciplinary, ${unreadIncidentsCount} incidents)`
+        title={`Notifications & Alerts${displayUnreadCount > 0
+          ? ` (${displayUnreadCount} unread: ${displayUnreadDisciplinary} disciplinary, ${displayUnreadIncidents} incidents)`
           : ""
           }`}
       >
         <Bell size={18} strokeWidth={2.15} className="incident-notify__bell-icon" />
-        {unreadCount > 0 && (
+        {displayUnreadCount > 0 && (
           <span className="incident-notify__badge" aria-hidden="true">
-            {unreadCount > 99 ? "99+" : unreadCount}
+            {displayUnreadCount > 99 ? "99+" : displayUnreadCount}
           </span>
         )}
       </button>
@@ -807,13 +935,13 @@ export default function IncidentNotificationMenu() {
             <div className="incident-notify__header-top">
               <div className="incident-notify__brand-title-row">
                 <span className="incident-notify__header-title">Notifications</span>
-                <span className={`incident-notify__count-summary${unreadCount > 0 ? " is-unread" : ""}`}>
-                  {unreadCount > 0 ? `${unreadCount} unread` : "All caught up"}
+                <span className={`incident-notify__count-summary${displayUnreadCount > 0 ? " is-unread" : ""}`}>
+                  {displayUnreadCount > 0 ? `${displayUnreadCount} unread` : "All caught up"}
                 </span>
               </div>
 
               <div className="incident-notify__header-actions">
-                {unreadCount > 0 && (
+                {displayUnreadCount > 0 && (
                   <button
                     type="button"
                     className="incident-notify__mark-btn"

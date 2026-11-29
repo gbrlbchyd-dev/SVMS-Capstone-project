@@ -35,7 +35,7 @@ import {
   formatCaseReference,
 } from "../lib/caseSeverity";
 import { getStudentIdFieldLabel } from "../lib/studentNumber";
-import { inferStrandFromSection, isSeniorHighDepartment } from "../lib/shsStrands";
+import { formatYearSectionWithStrand, inferStrandFromSection, isSeniorHighDepartment } from "../lib/shsStrands";
 import { resizeStudentPhotoThumbnail } from "../lib/studentPhotoResize";
 import { PDF_FONT_FAMILY, type SignatoryDetails } from "../lib/pdfBranding";
 import { loadAcademicPeriod } from "../lib/academicPeriod";
@@ -615,7 +615,6 @@ export default function ViolationProfile() {
           setCurrentSignatory({
             signatoryName: data.full_name || data.username || "Authorized Administrator",
             designation: data.designation || data.position || data.role || "Disciplinary Administrator",
-            prcLicenseNo: data.prc_license_no || undefined,
             signatureDataUrl: data.signature_data || null,
             venue: data.office_venue || "Guidance & Counseling Department",
           });
@@ -920,7 +919,7 @@ export default function ViolationProfile() {
   const isGoodMoralEligible = Boolean(student) && pendingCount === 0;
 
   const getGoodMoralModuleRoute = () => {
-    if (currentRole === "elementary") return "/elem_good_moral";
+    if (currentRole === "elementary") return "/good_moral_elem";
     if (currentRole === "junior_high") return "/jh_good_moral";
     if (currentRole === "senior_high") return "/sh_good_moral";
     if (currentRole === "college") return "/c_good_moral";
@@ -2462,15 +2461,12 @@ export default function ViolationProfile() {
                     <span>{student.department || "Unassigned Dept."}</span>
                     <span className="vp-identity-sep" aria-hidden="true">·</span>
                     <span>
-                      {[
-                        student.year_level || "—",
-                        isSeniorHighDepartment(student.department)
-                          ? inferStrandFromSection(student.section, student.strand)
-                          : "",
-                        student.section ? `Sec. ${student.section}` : "",
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
+                      {formatYearSectionWithStrand(
+                        student.year_level,
+                        student.strand,
+                        student.section,
+                        student.department,
+                      )}
                     </span>
                     {student.gender && (
                       <>
@@ -2511,13 +2507,12 @@ export default function ViolationProfile() {
                   {isSeniorHighDepartment(student.department) ? "Grade, Strand & Section" : "Year & Section"}
                 </span>
                 <span className="vp-info-value">
-                  {[
-                    student.year_level || "—",
-                    isSeniorHighDepartment(student.department) ? inferStrandFromSection(student.section, student.strand) : "",
-                    student.section ? `Sec. ${student.section}` : "",
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
+                  {formatYearSectionWithStrand(
+                    student.year_level,
+                    student.strand,
+                    student.section,
+                    student.department,
+                  )}
                 </span>
               </div>
               <div className="vp-info-cell">
@@ -2862,7 +2857,12 @@ export default function ViolationProfile() {
                             </td>
 
                             <td className="vp-muted">
-                              {student.year_level} {student.section ? `· ${student.section}` : ""}
+                              {formatYearSectionWithStrand(
+                                student.year_level,
+                                student.strand,
+                                student.section,
+                                student.department,
+                              )}
                             </td>
 
                             <td className="vp-muted">{v.complaint.dateInc}</td>

@@ -216,7 +216,7 @@ export default function HandbookWorkspace({
     };
   }, []);
 
-  const readerPages = payload?.pages || [];
+  const readerPages = useMemo(() => payload?.pages || [], [payload?.pages]);
 
   const searchablePages: HandbookSearchPage[] = useMemo(
     () =>

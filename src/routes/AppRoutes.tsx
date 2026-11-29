@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import {
   JuniorHighDashboardRoute,
   JuniorHighRoute,
+  SubAdminDepartmentGuard,
   SuperAdminOnly,
 } from "./RouteGuards";
 
@@ -80,8 +81,22 @@ export default function AppRoutes() {
       {/* DASHBOARD */}
       <Route path="/dash" element={<SuperAdminOnly><Dashboard /></SuperAdminOnly>} />
       <Route path="/logout" element={<Logout />} />
-      <Route path="/elemdash" element={<ElemDashboard />} />
-      <Route path="/jhdash" element={<JuniorHighDashboardRoute />} />
+      <Route
+        path="/elemdash"
+        element={
+          <SubAdminDepartmentGuard expectedDepartment="Elementary">
+            <ElemDashboard />
+          </SubAdminDepartmentGuard>
+        }
+      />
+      <Route
+        path="/jhdash"
+        element={
+          <SubAdminDepartmentGuard expectedDepartment="Junior High School">
+            <JuniorHighDashboardRoute />
+          </SubAdminDepartmentGuard>
+        }
+      />
       <Route path="/jh_sv" element={<JuniorHighRoute activeHref="/jh_sv"><JhStudentViolation /></JuniorHighRoute>} />
       <Route path="/jh_complain" element={<JuniorHighRoute activeHref="/jh_complain"><JhComplain /></JuniorHighRoute>} />
       <Route path="/jh_investigation" element={<JuniorHighRoute activeHref="/jh_investigation"><JhInvestigation /></JuniorHighRoute>} />
@@ -93,8 +108,22 @@ export default function AppRoutes() {
       <Route path="/jh_profile" element={<JuniorHighRoute activeHref="/jh_profile"><JhProfile /></JuniorHighRoute>} />
       <Route path="/jh_log" element={<JuniorHighRoute activeHref="/jh_log"><JhLog /></JuniorHighRoute>} />
       <Route path="/jh_acadsettings" element={<JuniorHighRoute activeHref="/jh_acadsettings"><JhAcademicSettings /></JuniorHighRoute>} />
-      <Route path="/shdash" element={<ShDashboard />} />
-      <Route path="/collegedash" element={<CollegeDashboard />} />
+      <Route
+        path="/shdash"
+        element={
+          <SubAdminDepartmentGuard expectedDepartment="Senior High School">
+            <ShDashboard />
+          </SubAdminDepartmentGuard>
+        }
+      />
+      <Route
+        path="/collegedash"
+        element={
+          <SubAdminDepartmentGuard expectedDepartment="College">
+            <CollegeDashboard />
+          </SubAdminDepartmentGuard>
+        }
+      />
 
       {/* COLLEGE SIDEBAR ROUTES */}
       <Route path="/c_sv" element={<CollegeReportsLayout><CollegeStudentViolation /></CollegeReportsLayout>} />

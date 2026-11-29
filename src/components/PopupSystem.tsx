@@ -14,7 +14,7 @@ let bodyScrollLockCount = 0;
 let savedBodyOverflow = "";
 
 function acquireBodyScrollLock(): () => void {
-  if (typeof document === "undefined") return () => {};
+  if (typeof document === "undefined") return () => { };
   if (bodyScrollLockCount === 0) {
     savedBodyOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";

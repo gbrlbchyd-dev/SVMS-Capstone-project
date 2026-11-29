@@ -366,6 +366,29 @@ export interface OfficialDocumentOptions {
 export interface FinalizeOfficialPdfOptions {
   classification?: string;
   secondarySignatory?: SignatoryDetails | null;
+  superAdminOnlySignatory?: boolean;
+}
+
+function buildDeduplicatedFooterClassification(footerTitle: string, classification: string): string {
+  const cleanTitle = String(footerTitle || "").trim();
+  const cleanClass = String(classification || "").trim();
+  if (!cleanClass) return "";
+  const norm = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  const normTitle = norm(cleanTitle);
+  const normClass = norm(cleanClass);
+  if (!normClass || normTitle.includes(normClass) || normClass === normTitle) {
+    return "";
+  }
+  const classWords = normClass.split(" ").filter((w) => w.length >= 4 && w !== "official");
+  if (classWords.length > 0 && classWords.every((w) => normTitle.includes(w))) {
+    return "";
+  }
+  return cleanClass;
 }
 
 export interface EvidenceImageOverlay {
@@ -429,6 +452,7 @@ export async function createOfficialPdfDocument(
 
   const drawnPages = new Set<number>();
   const evidenceOverlays = new Map<number, EvidenceImageOverlay[]>();
+  let isFinalized = false;
 
   const registerEvidenceOverlay = (overlay: EvidenceImageOverlay): void => {
     const existing = evidenceOverlays.get(overlay.pageNumber) || [];
@@ -697,11 +721,15 @@ export async function createOfficialPdfDocument(
   });
 
   const finalize = (classificationOrOpts?: string | FinalizeOfficialPdfOptions): void => {
+    if (isFinalized) return;
+    isFinalized = true;
+
     const resolvedOpts: FinalizeOfficialPdfOptions =
       typeof classificationOrOpts === "string"
         ? { classification: classificationOrOpts }
         : classificationOrOpts || {};
     const classification = resolvedOpts.classification || "Confidential Institutional Record";
+    const uniqueClassification = buildDeduplicatedFooterClassification(options.footerTitle, classification);
     const totalPages = pdf.getNumberOfPages();
     const sigDate = new Date().toLocaleDateString("en-US", {
       year: "numeric",
@@ -728,10 +756,12 @@ export async function createOfficialPdfDocument(
         }
       }
 
-      // Render Department Sub-Admin signatory (bottom-left when present) & Super Admin signatory (bottom-right) on the final page
+      // Render signatories on the final page (bottom-right Super Admin, plus bottom-left secondary unless disabled)
       if (page === totalPages) {
         const sigBaseY = pageHeight - 31.5;
-        const resolvedSecondary = resolvedOpts.secondarySignatory ?? defaultSecondarySignatory;
+        const resolvedSecondary = resolvedOpts.superAdminOnlySignatory
+          ? null
+          : (resolvedOpts.secondarySignatory ?? defaultSecondarySignatory);
 
         if (
           resolvedSecondary &&
@@ -767,12 +797,25 @@ export async function createOfficialPdfDocument(
       pdf.line(margin, footerRuleY, pageWidth - margin, footerRuleY);
 
       pdf.setFont(PDF_FONT_FAMILY, "normal");
-      pdf.setFontSize(7.6);
+      pdf.setFontSize(7.4);
       pdf.setTextColor(...OFFICIAL_PDF_COLORS.muted);
-      pdf.text(`${options.footerTitle}  •  ${classification}`, margin, footerRuleY + 5);
-      pdf.text(`Generated ${generatedStamp}`, pageWidth / 2, footerRuleY + 5, { align: "center" });
+      pdf.text(options.footerTitle, margin, footerRuleY + 4.3, {
+        maxWidth: contentWidth - 40,
+      });
+
       pdf.setFont(PDF_FONT_FAMILY, "bold");
-      pdf.text(`Page ${page} of ${totalPages}`, pageWidth - margin, footerRuleY + 5, {
+      pdf.text(`Page ${page} of ${totalPages}`, pageWidth - margin, footerRuleY + 4.3, {
+        align: "right",
+      });
+
+      pdf.setFont(PDF_FONT_FAMILY, "normal");
+      pdf.setFontSize(6.8);
+      if (uniqueClassification) {
+        pdf.text(uniqueClassification, margin, footerRuleY + 8.3, {
+          maxWidth: contentWidth - 52,
+        });
+      }
+      pdf.text(`Generated ${generatedStamp}`, pageWidth - margin, footerRuleY + 8.3, {
         align: "right",
       });
     }

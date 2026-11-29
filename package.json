@@ -2,7 +2,7 @@
   "name": "svms-capstone-project",
   "productName": "SVMS Desktop",
   "description": "Standalone Student Violation Monitoring System (SVMS) Desktop Application",
-  "author": "SVMS Capstone Development Team",
+  "author": "DLSP-CCST SNAPDRAGON",
   "private": true,
   "version": "1.0.0",
   "type": "module",
@@ -13,13 +13,14 @@
     "dev": "concurrently \"npm run server\" \"vite\"",
     "build": "tsc -b && vite build && node scripts/sync-desktop-app.mjs",
     "desktop:sync": "node scripts/sync-desktop-app.mjs",
-    "db:seed-clean": "node scripts/prepare-empty-seed-db.mjs",
+    "db:seed-clean": "node scripts/prepare-empty-seed-db.mjs build/seed-sqlite.db",
     "lint": "eslint .",
     "preview": "vite preview",
     "test:diagnostics": "node scripts/test-desktop-diagnostics.mjs",
     "test:rules": "node scripts/test-business-rules.mjs",
     "test:dpapi": "node scripts/test-dpapi-electron.mjs",
     "test:capabilities": "node scripts/test-system-capabilities.mjs",
+    "test:deployment": "node scripts/test-deployment-playground.mjs",
     "electron:start": "electron .",
     "electron:preview-setup": "node scripts/preview-initial-setup.mjs",
     "electron:dev": "npm run build && electron .",
@@ -75,7 +76,7 @@
   "build": {
     "appId": "edu.svms.capstone.desktop",
     "productName": "SVMS Desktop",
-    "copyright": "Copyright © 2026 SVMS Capstone Project",
+    "copyright": "Copyright © 2026 DLSP-CCST SNAPDRAGON",
     "asar": false,
     "npmRebuild": false,
     "directories": {
@@ -95,10 +96,6 @@
       {
         "from": "build/seed-sqlite.db",
         "to": "db/sqlite.db"
-      },
-      {
-        "from": "db/evidences",
-        "to": "db/evidences"
       },
       {
         "from": "db/handbooks",

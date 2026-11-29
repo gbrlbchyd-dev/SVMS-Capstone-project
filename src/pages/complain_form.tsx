@@ -16,7 +16,7 @@ import { SHS_STRAND_OPTIONS, isSeniorHighDepartment } from "../lib/shsStrands";
 import { UnifiedDatePicker, UnifiedTimePicker } from "../components/UnifiedDateTimePicker";
 import { useHandbookOffenseOptions } from "../lib/handbookOffensesClient";
 import NatureOfComplaintSelector from "../components/NatureOfComplaintSelector";
-import { Smartphone, ShieldCheck, X, QrCode, Wifi } from "lucide-react";
+import { Smartphone, ShieldCheck, X, QrCode, Wifi, UploadCloud, Save, Send } from "lucide-react";
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 interface Step1Data {
@@ -230,6 +230,10 @@ const css = `
   }
 
   .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
     padding: 10px 24px;
     border-radius: 8px;
     font-family: var(--font-sans, 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif);
@@ -669,7 +673,9 @@ function Step2({
                 background: dragActive ? "#ecfdf5" : undefined,
               }}
             >
-              <div className="dropzone-icon">☁️</div>
+              <div className="dropzone-icon" style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", color: "#12472d" }}>
+                <UploadCloud size={28} strokeWidth={1.75} aria-hidden="true" />
+              </div>
               <p>
                 Drag &amp; drop files here or <a>click to upload</a>
               </p>
@@ -1006,7 +1012,7 @@ export default function ComplaintForm() {
 
         <div className="footer">
           {step === 2 ? (
-            <button className="btn btn-secondary" onClick={() => setStep(1)} disabled={isSubmitting}>
+            <button type="button" className="btn btn-secondary" onClick={() => setStep(1)} disabled={isSubmitting}>
               Previous
             </button>
           ) : (
@@ -1018,16 +1024,18 @@ export default function ComplaintForm() {
           </span>
 
           {step === 1 ? (
-            <button className="btn btn-primary" onClick={() => setStep(2)}>
+            <button type="button" className="btn btn-primary" onClick={() => setStep(2)}>
               Next
             </button>
           ) : (
             <div className="action-btns">
-              <button className="btn btn-outline" onClick={handleSaveDraft} disabled={isSubmitting}>
-                💾 Save draft
+              <button type="button" className="btn btn-outline" onClick={handleSaveDraft} disabled={isSubmitting}>
+                <Save size={15} aria-hidden="true" />
+                <span>Save Draft</span>
               </button>
-              <button className="btn btn-primary" onClick={handleFinalRecord} disabled={isSubmitting}>
-                {isSubmitting ? "Submitting…" : "📤 Finally record"}
+              <button type="button" className="btn btn-primary" onClick={handleFinalRecord} disabled={isSubmitting}>
+                <Send size={15} aria-hidden="true" />
+                <span>{isSubmitting ? "Submitting…" : "Submit Complaint"}</span>
               </button>
             </div>
           )}

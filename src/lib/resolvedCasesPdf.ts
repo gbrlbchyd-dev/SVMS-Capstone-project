@@ -19,6 +19,7 @@ import {
   type ResolvedCaseParty,
   type ResolvedViolationSummary,
 } from "./resolvedCaseMappers";
+import { formatYearSectionWithStrand } from "./shsStrands";
 
 export {
   isResolvedCaseStatus,
@@ -430,7 +431,7 @@ export async function exportResolvedViolationsSoftCopyPdf(
           safeText(r.studentNumber, "—"),
           safeText(r.name),
           safeText(r.department),
-          `${safeText(r.yearLevel, "—")} / ${safeText(r.section, "—")}`,
+          formatYearSectionWithStrand(r.yearLevel, undefined, r.section, r.department),
           theme.code,
           safeText(r.violation),
           formatDisplayDate(r.date),

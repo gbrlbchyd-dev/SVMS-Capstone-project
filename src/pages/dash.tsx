@@ -12,6 +12,8 @@ import {
   isSeniorHighDepartment,
 } from "../lib/shsStrands";
 import { createVisibilityRefreshGuard } from "../lib/refreshGuard";
+import { loadAcademicPeriod } from "../lib/academicPeriod";
+import { buildAcademicYearMonthlySeries } from "../lib/academicMonthRange";
 import {
   AcademicArchiveBanner,
   AcademicYearSelectorControl,
@@ -49,6 +51,7 @@ const DepartmentsIcon = getSidebarIcon("Departments");
 
 type YearKey = string;
 type DeptKey = "All Departments" | "Elementary" | "Junior High" | "Senior High" | "College";
+type CaseStatusScope = "all" | "active" | "resolved";
 
 interface MetricsByYear {
   elem: number; jh: number; sh: number; col: number;
@@ -62,6 +65,10 @@ interface DashboardMetrics {
   departmentEnrolledCounts?: Record<Exclude<DeptKey, "All Departments">, number>;
   violatingStudentCounts: Record<Exclude<DeptKey, "All Departments">, number>;
   recordedViolationCounts: Record<Exclude<DeptKey, "All Departments">, number>;
+  activeViolationsCount?: number;
+  resolvedViolationsCount?: number;
+  activeViolationCountsByDept?: Record<Exclude<DeptKey, "All Departments">, number>;
+  resolvedViolationCountsByDept?: Record<Exclude<DeptKey, "All Departments">, number>;
   totalStudents: number;
   genderCounts: { Male: number; Female: number; Unspecified?: number };
   recordCounts: { victims: number; witnesses: number; complaints: number; violations: number; violators: number };
@@ -570,6 +577,33 @@ body{ background: var(--bg); color:var(--text); font-family:'Inter',sans-serif; 
 .dash-legend-card__note{ font-size:12px; color:#64748b; font-weight:500; }
 .chart-box.tall{ height:auto; min-height:326px; }
 .chart-box.tall > .chart-inner{ flex:0 0 198px; min-height:198px; height:198px; }
+.chart-box.monthly-span-card{ margin-bottom:18px; min-height:360px; }
+.chart-box.monthly-span-card > .chart-inner{ flex:0 0 232px; min-height:232px; height:232px; }
+.svms-monthly-head-right{ display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:8px; }
+.svms-month-range-stats{ display:inline-flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.svms-month-stat-pill{
+  display:inline-flex; align-items:center; gap:5px;
+  padding:4px 9px; border-radius:999px;
+  font-size:11.5px; font-weight:600; color:#334155;
+  background:#f8fafc; border:1px solid #e2e8f0;
+  font-variant-numeric:tabular-nums;
+}
+.svms-month-stat-pill strong{ color:#0f172a; font-weight:700; }
+.svms-month-stat-pill--peak{ background:#ecfdf5; border-color:#a7f3d0; color:#065f46; }
+.svms-month-stat-pill--peak strong{ color:#12472d; }
+.svms-chart-mode-toggle{
+  display:inline-flex; align-items:center; padding:2px;
+  border-radius:8px; border:1px solid #cbd5e1; background:#f8fafc;
+}
+.svms-chart-mode-btn{
+  border:none; background:transparent; color:#475569;
+  font-family:inherit; font-size:11.5px; font-weight:600;
+  padding:4px 10px; border-radius:6px; cursor:pointer;
+  transition:background-color .15s, color .15s;
+}
+.svms-chart-mode-btn.is-active{
+  background:#12472d; color:#ffffff;
+}
 .chart-custom-legend{ display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:8px 18px; padding-top:10px; margin-top:6px; border-top:1px solid #f1f5f9; flex-shrink:0; }
 .chart-custom-legend__item{ display:inline-flex; align-items:center; gap:7px; font-size:12px; font-weight:600; color:#475569; line-height:1.25; background:none; border:none; padding:2px 6px; border-radius:6px; font-family:inherit; cursor:default; transition:background .15s, color .15s; }
 .chart-custom-legend__item--interactive{ cursor:pointer; }
@@ -660,6 +694,292 @@ function OffenseLegendPills() {
           </span>
         </span>
       ))}
+    </div>
+  );
+}
+
+function AcademicYearMonthlyChart({
+  rows,
+  schoolYear,
+  isAllYears,
+  startMonth,
+  endMonth,
+  departmentScope,
+  onOpenLocalDrillDown,
+}: {
+  rows: DashboardViolationRow[];
+  schoolYear: string;
+  isAllYears?: boolean;
+  startMonth: string;
+  endMonth: string;
+  departmentScope?: Exclude<DeptKey, "All Departments">;
+  onOpenLocalDrillDown: (target: DrillDownTarget, matchingRows: DashboardViolationRow[]) => void;
+}) {
+  const [chartMode, setChartMode] = useState<"bars" | "trend">("bars");
+  const scopedRows = useMemo(
+    () =>
+      departmentScope
+        ? rows.filter((r) => normalizeDashDepartment(r.department) === departmentScope)
+        : rows,
+    [rows, departmentScope],
+  );
+
+  const series = useMemo(
+    () =>
+      buildAcademicYearMonthlySeries({
+        schoolYear,
+        isAllYears,
+        startMonth,
+        endMonth,
+        rows: scopedRows,
+        isActiveRow: isUnresolvedDashViolation,
+      }),
+    [schoolYear, isAllYears, startMonth, endMonth, scopedRows],
+  );
+
+  const scopeTitle = departmentScope ? `${departmentScope} — ` : "";
+  const activeSpanRows = useMemo(() => scopedRows.filter(isUnresolvedDashViolation), [scopedRows]);
+  const resolvedSpanRows = useMemo(() => scopedRows.filter((r) => !isUnresolvedDashViolation(r)), [scopedRows]);
+
+  const handleOpenMonth = (point?: { fullLabel?: string; rows?: DashboardViolationRow[]; active?: number; resolved?: number }) => {
+    if (!point?.fullLabel) return;
+    const monthRows = point.rows || [];
+    onOpenLocalDrillDown(
+      {
+        scope: "month",
+        department: departmentScope,
+        value: point.fullLabel,
+        title: `${scopeTitle}Violations in ${point.fullLabel}`,
+        subtitle: `${monthRows.length} recorded case(s) (${point.active ?? 0} Active • ${point.resolved ?? 0} Resolved) during ${point.fullLabel}`,
+      },
+      monthRows,
+    );
+  };
+
+  return (
+    <div className="chart-box tall monthly-span-card" data-testid="monthly-academic-span-chart">
+      <div className="svms-chart-head">
+        <div>
+          <span className="svms-chart-title">
+            {scopeTitle}Monthly Violations Across Academic Year Span
+          </span>
+          <span className="svms-chart-sub">
+            SY {series.schoolYearLabel} · {series.startMonth} – {series.endMonth} ({series.points.length}-month configured span) · Click any month to inspect
+          </span>
+        </div>
+
+        <div className="svms-monthly-head-right">
+          <div className="svms-month-range-stats" aria-label="Monthly violation range summary">
+            <span className="svms-month-stat-pill">
+              Range: <strong>{series.minCount}–{series.maxCount}</strong> / mo
+            </span>
+            {series.peakPoint && (
+              <span className="svms-month-stat-pill svms-month-stat-pill--peak">
+                Peak: <strong>{series.peakPoint.shortLabel} ({series.peakPoint.total})</strong>
+              </span>
+            )}
+            <span className="svms-month-stat-pill">
+              Avg: <strong>{series.avgPerMonth}</strong> / mo
+            </span>
+          </div>
+
+          <div className="svms-chart-mode-toggle" role="group" aria-label="Monthly chart display mode">
+            <button
+              type="button"
+              className={`svms-chart-mode-btn${chartMode === "bars" ? " is-active" : ""}`}
+              onClick={() => setChartMode("bars")}
+            >
+              Bars
+            </button>
+            <button
+              type="button"
+              className={`svms-chart-mode-btn${chartMode === "trend" ? " is-active" : ""}`}
+              onClick={() => setChartMode("trend")}
+            >
+              Trend
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="chart-inner">
+        <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 640, height: 232 }}>
+          {chartMode === "bars" ? (
+            <BarChart
+              accessibilityLayer={false}
+              data={series.points}
+              margin={{ top: 22, right: 16, left: -20, bottom: 2 }}
+            >
+              <CartesianGrid stroke="#edf2f7" vertical={false} />
+              <XAxis
+                dataKey="shortLabel"
+                interval={0}
+                tick={{ fontSize: 11, fill: "#475569", fontWeight: 600 }}
+                axisLine={{ stroke: "#e2e8f0" }}
+                tickLine={false}
+              />
+              <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
+              <Tooltip
+                cursor={{ fill: "rgba(18,71,45,0.06)" }}
+                contentStyle={CHART_TOOLTIP_STYLE}
+                labelFormatter={(_label, payload) =>
+                  String((payload?.[0]?.payload as { fullLabel?: string } | undefined)?.fullLabel || _label || "")
+                }
+              />
+              <Bar
+                dataKey="active"
+                name="Active Cases"
+                stackId="monthly"
+                fill="#12472d"
+                maxBarSize={36}
+                isAnimationActive
+                animationDuration={480}
+                style={{ cursor: "pointer" }}
+                onClick={(entry: unknown) => {
+                  const raw = entry as { payload?: { fullLabel?: string; rows?: DashboardViolationRow[]; active?: number; resolved?: number } } | null | undefined;
+                  handleOpenMonth(raw?.payload || (raw as { fullLabel?: string; rows?: DashboardViolationRow[]; active?: number; resolved?: number }));
+                }}
+              >
+                <LabelList
+                  dataKey="total"
+                  position="top"
+                  content={(props: unknown) => {
+                    const p = props as { x?: number; y?: number; width?: number; index?: number };
+                    const idx = typeof p.index === "number" ? p.index : -1;
+                    const pt = idx >= 0 ? series.points[idx] : undefined;
+                    if (!pt || pt.total <= 0 || pt.resolved > 0) return null;
+                    return (
+                      <text
+                        x={Number(p.x || 0) + Number(p.width || 0) / 2}
+                        y={Math.max(10, Number(p.y || 0) - 6)}
+                        textAnchor="middle"
+                        fill="#334155"
+                        fontSize={11}
+                        fontWeight={700}
+                        style={{ fontVariantNumeric: "tabular-nums" }}
+                      >
+                        {pt.total}
+                      </text>
+                    );
+                  }}
+                />
+              </Bar>
+              <Bar
+                dataKey="resolved"
+                name="Resolved Cases"
+                stackId="monthly"
+                fill="#0d9488"
+                radius={[4, 4, 0, 0]}
+                maxBarSize={36}
+                isAnimationActive
+                animationDuration={520}
+                style={{ cursor: "pointer" }}
+                onClick={(entry: unknown) => {
+                  const raw = entry as { payload?: { fullLabel?: string; rows?: DashboardViolationRow[]; active?: number; resolved?: number } } | null | undefined;
+                  handleOpenMonth(raw?.payload || (raw as { fullLabel?: string; rows?: DashboardViolationRow[]; active?: number; resolved?: number }));
+                }}
+              >
+                <LabelList
+                  dataKey="total"
+                  position="top"
+                  offset={6}
+                  formatter={(val: unknown) => (Number(val) > 0 ? String(val) : "")}
+                  style={{ fontSize: 11, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }}
+                />
+              </Bar>
+            </BarChart>
+          ) : (
+            <LineChart
+              accessibilityLayer={false}
+              data={series.points}
+              margin={{ top: 22, right: 20, left: -20, bottom: 2 }}
+            >
+              <CartesianGrid stroke="#edf2f7" vertical={false} />
+              <XAxis
+                dataKey="shortLabel"
+                interval={0}
+                tick={{ fontSize: 11, fill: "#475569", fontWeight: 600 }}
+                axisLine={{ stroke: "#e2e8f0" }}
+                tickLine={false}
+              />
+              <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
+              <Tooltip
+                contentStyle={CHART_TOOLTIP_STYLE}
+                labelFormatter={(_label, payload) =>
+                  String((payload?.[0]?.payload as { fullLabel?: string } | undefined)?.fullLabel || _label || "")
+                }
+              />
+              <Line
+                type="monotone"
+                dataKey="total"
+                name="Total Violations"
+                stroke="#12472d"
+                strokeWidth={2.5}
+                isAnimationActive
+                animationDuration={520}
+                dot={{ r: 4, fill: "#ffffff", stroke: "#12472d", strokeWidth: 2, cursor: "pointer" }}
+                activeDot={{
+                  r: 6.5,
+                  fill: "#12472d",
+                  stroke: "#ffffff",
+                  strokeWidth: 2,
+                  cursor: "pointer",
+                  onClick: (_e: unknown, payload: unknown) => {
+                    const pt = (payload as { payload?: { fullLabel?: string; rows?: DashboardViolationRow[]; active?: number; resolved?: number } } | null | undefined)?.payload;
+                    handleOpenMonth(pt);
+                  },
+                }}
+              >
+                <LabelList
+                  dataKey="total"
+                  position="top"
+                  offset={8}
+                  formatter={(val: unknown) => (Number(val) > 0 ? String(val) : "")}
+                  style={{ fontSize: 11, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }}
+                />
+              </Line>
+            </LineChart>
+          )}
+        </ResponsiveContainer>
+      </div>
+
+      <ChartLegend
+        ariaLabel="Monthly violation status breakdown legend"
+        items={[
+          {
+            key: "active",
+            label: `Active (${series.activeInSpan.toLocaleString()})`,
+            color: "#12472d",
+            onClick: () =>
+              onOpenLocalDrillDown(
+                {
+                  scope: "status",
+                  department: departmentScope,
+                  value: "Active",
+                  title: `${scopeTitle}Active Violations (SY ${series.schoolYearLabel})`,
+                  subtitle: `${activeSpanRows.length} unresolved case(s) in ${series.startMonth} – ${series.endMonth}`,
+                },
+                activeSpanRows,
+              ),
+          },
+          {
+            key: "resolved",
+            label: `Resolved (${series.resolvedInSpan.toLocaleString()})`,
+            color: "#0d9488",
+            onClick: () =>
+              onOpenLocalDrillDown(
+                {
+                  scope: "status",
+                  department: departmentScope,
+                  value: "Resolved",
+                  title: `${scopeTitle}Resolved Violations (SY ${series.schoolYearLabel})`,
+                  subtitle: `${resolvedSpanRows.length} resolved case(s) in ${series.startMonth} – ${series.endMonth}`,
+                },
+                resolvedSpanRows,
+              ),
+          },
+        ]}
+      />
     </div>
   );
 }
@@ -839,6 +1159,10 @@ function DepartmentView({
   dept,
   gradeCounts,
   violationRows,
+  schoolYear,
+  isAllYears,
+  academicStartMonth,
+  academicEndMonth,
   enrolledCount = 0,
   onBackToAll,
   onDrillDown,
@@ -848,6 +1172,10 @@ function DepartmentView({
   gradeCounts: GradeCountMap | null;
   loadingGradeCounts: boolean;
   violationRows: DashboardViolationRow[] | null;
+  schoolYear: string;
+  isAllYears?: boolean;
+  academicStartMonth: string;
+  academicEndMonth: string;
   enrolledCount?: number;
   selectedSchoolYear?: string;
   onBackToAll: () => void;
@@ -1293,6 +1621,17 @@ function DepartmentView({
         </div>
       </div>
 
+      {/* Monthly Violations Across Academic Year Span */}
+      <AcademicYearMonthlyChart
+        rows={allDeptViolationRows}
+        schoolYear={schoolYear}
+        isAllYears={isAllYears}
+        startMonth={academicStartMonth}
+        endMonth={academicEndMonth}
+        departmentScope={dept}
+        onOpenLocalDrillDown={onOpenLocalDrillDown}
+      />
+
       {/* Frequently Occurring Offenses Ranking Table */}
       <FrequentOffensesPanel
         title={`Frequently Occurring Offenses — ${dept}`}
@@ -1327,9 +1666,15 @@ function DepartmentView({
 function OverallView({
   dashboardMetrics,
   totalViolations,
+  activeCount,
   resolvedCount,
+  caseStatusScope,
   violationTrend,
   violationRows,
+  schoolYear,
+  isAllYears,
+  academicStartMonth,
+  academicEndMonth,
   setSelectedDept,
   onDrillDown,
   onOpenLocalDrillDown,
@@ -1337,9 +1682,15 @@ function OverallView({
   rawData?: MetricsByYear;
   dashboardMetrics: DashboardMetrics;
   totalViolations: number;
+  activeCount: number;
   resolvedCount: number;
+  caseStatusScope: CaseStatusScope;
   violationTrend: Array<{ year: YearKey; total: number }>;
   violationRows: DashboardViolationRow[] | null;
+  schoolYear: string;
+  isAllYears?: boolean;
+  academicStartMonth: string;
+  academicEndMonth: string;
   setSelectedDept: (d: DeptKey) => void;
   onDrillDown: (target: DrillDownTarget) => void;
   onOpenLocalDrillDown: (target: DrillDownTarget, rows: DashboardViolationRow[]) => void;
@@ -1444,20 +1795,36 @@ function OverallView({
           className="stat-card highlighted"
           onClick={() => onDrillDown({
             scope: "total_violations",
-            title: "All Recorded Violations",
-            subtitle: "Complete institutional record across all academic levels and departments",
+            title:
+              caseStatusScope === "active"
+                ? "Active Violation Cases"
+                : caseStatusScope === "resolved"
+                  ? "Resolved Violation Cases"
+                  : "All Recorded Violations",
+            subtitle:
+              caseStatusScope === "active"
+                ? "Unresolved student violation cases across all academic levels and departments"
+                : caseStatusScope === "resolved"
+                  ? "Resolved and completed violation cases across all academic levels and departments"
+                  : "Complete institutional record across all academic levels and departments",
           })}
-          title="Inspect all recorded violations"
+          title="Inspect recorded violations in current case scope"
         >
           <div>
             <div className="stat-card__head">
-              <p className="stat-card__eyebrow">Total Violations</p>
+              <p className="stat-card__eyebrow">
+                {caseStatusScope === "active"
+                  ? "Active Violations"
+                  : caseStatusScope === "resolved"
+                    ? "Resolved Violations"
+                    : "Total Violations"}
+              </p>
               <span className="stat-card__icon" aria-hidden="true"><ShieldAlert size={16} strokeWidth={1.75} /></span>
             </div>
             <h3 className="stat-card__value">{totalViolations.toLocaleString()}</h3>
           </div>
           <div className="stat-card__meta">
-            <span>{totalViolations} Active · {resolvedCount} Resolved</span>
+            <span>{activeCount} Active · {resolvedCount} Resolved</span>
           </div>
         </button>
       </div>
@@ -1659,6 +2026,16 @@ function OverallView({
           </div>
         </div>
       </div>
+
+      {/* Monthly Violations Range Across Super Admin Configured Academic Year Span */}
+      <AcademicYearMonthlyChart
+        rows={allViolationRows}
+        schoolYear={schoolYear}
+        isAllYears={isAllYears}
+        startMonth={academicStartMonth}
+        endMonth={academicEndMonth}
+        onOpenLocalDrillDown={onOpenLocalDrillDown}
+      />
 
       {/* Institutional Frequently Occurring Offenses Ranking */}
       <FrequentOffensesPanel
@@ -1939,13 +2316,16 @@ export default function Dashboard() {
     ? `&school_year=${encodeURIComponent(yearCtx.selectedSchoolYear)}`
     : "";
   const [selectedDept, setSelectedDept] = useState<DeptKey>("All Departments");
+  const [caseStatusScope, setCaseStatusScope] = useState<CaseStatusScope>("all");
   const [dashboardMetrics, setDashboardMetrics] = useState<DashboardMetrics>(DEFAULT_METRICS);
-  const [totalViolations, setTotalViolations] = useState(0);
-  const [resolvedViolationsCount, setResolvedViolationsCount] = useState(0);
   const [violationTrend, setViolationTrend] = useState(
     DASHBOARD_YEARS.map((y) => ({ year: y, total: 0 })),
   );
-  const [violationRows, setViolationRows] = useState<DashboardViolationRow[] | null>(null);
+  const [rawViolationRows, setRawViolationRows] = useState<DashboardViolationRow[] | null>(null);
+  const [configuredSpan, setConfiguredSpan] = useState<{ startMonth: string; endMonth: string }>({
+    startMonth: "August",
+    endMonth: "June",
+  });
   const [gradeCounts, setGradeCounts] = useState<GradeCountMap>({});
   const [loadingGradeCounts, setLoadingGradeCounts] = useState(false);
   const [gradeCountsError, setGradeCountsError] = useState<string | null>(null);
@@ -1989,15 +2369,52 @@ export default function Dashboard() {
   const rawData = dashboardMetrics.byYear[year] ?? { elem: 0, jh: 0, sh: 0, col: 0, male: 0, female: 0, total: 0 };
   const isFiltered = selectedDept !== "All Departments";
 
+  const activeViolationRows = useMemo(
+    () => (rawViolationRows || []).filter(isUnresolvedDashViolation),
+    [rawViolationRows],
+  );
+  const resolvedViolationRows = useMemo(
+    () => (rawViolationRows || []).filter((r) => !isUnresolvedDashViolation(r)),
+    [rawViolationRows],
+  );
+  const violationRows = useMemo(() => {
+    if (rawViolationRows === null) return null;
+    if (caseStatusScope === "active") return activeViolationRows;
+    if (caseStatusScope === "resolved") return resolvedViolationRows;
+    return rawViolationRows;
+  }, [rawViolationRows, activeViolationRows, resolvedViolationRows, caseStatusScope]);
+
+  const activeViolationsCount = rawViolationRows !== null
+    ? activeViolationRows.length
+    : Number(dashboardMetrics.activeViolationsCount ?? 0);
+  const resolvedViolationsCount = rawViolationRows !== null
+    ? resolvedViolationRows.length
+    : Number(dashboardMetrics.resolvedViolationsCount ?? 0);
+  const totalViolations = violationRows !== null
+    ? violationRows.length
+    : Number(dashboardMetrics.recordCounts.violations ?? 0);
+
   const handleOpenLocalDrillDown = (target: DrillDownTarget, rows: DashboardViolationRow[]) => {
-    setDrillDownTarget(target);
+    const effectiveScope = target.statusScope || caseStatusScope;
+    const effectiveIncludeResolved = target.includeResolved ?? effectiveScope !== "active";
+    setDrillDownTarget({
+      ...target,
+      statusScope: effectiveScope,
+      includeResolved: effectiveIncludeResolved,
+    });
     setDrillDownLoading(false);
     setDrillDownError(null);
     setDrillDownRecords(mapViolationRowsToDrillDown(rows));
   };
 
   const handleOpenDrillDown = async (target: DrillDownTarget) => {
-    setDrillDownTarget(target);
+    const effectiveScope = target.statusScope || caseStatusScope;
+    const effectiveIncludeResolved = target.includeResolved ?? effectiveScope !== "active";
+    setDrillDownTarget({
+      ...target,
+      statusScope: effectiveScope,
+      includeResolved: effectiveIncludeResolved,
+    });
     setDrillDownLoading(true);
     setDrillDownError(null);
     try {
@@ -2007,10 +2424,12 @@ export default function Dashboard() {
         });
         if (!res.ok) throw new Error(`Failed to refresh offense records (${res.status})`);
         const rawFreshRows: DashboardViolationRow[] = await res.json();
-        const freshRows = yearCtx.isArchivedView
-          ? rawFreshRows
-          : rawFreshRows.filter(isUnresolvedDashViolation);
-        setViolationRows(freshRows);
+        setRawViolationRows(rawFreshRows);
+        const freshRows = caseStatusScope === "active"
+          ? rawFreshRows.filter(isUnresolvedDashViolation)
+          : caseStatusScope === "resolved"
+            ? rawFreshRows.filter((r) => !isUnresolvedDashViolation(r))
+            : rawFreshRows;
         const scopedRows = target.department && target.department !== "All Departments"
           ? freshRows.filter((r) => normalizeDashDepartment(r.department) === target.department)
           : freshRows;
@@ -2028,6 +2447,7 @@ export default function Dashboard() {
       if (target.value) params.set("value", target.value);
       if (target.department) params.set("department", target.department);
       if (yearCtx.selectedSchoolYear) params.set("school_year", yearCtx.selectedSchoolYear);
+      params.set("status_scope", caseStatusScope);
       const res = await fetch(`/api/dashboard/drilldown?${params.toString()}`, { cache: "no-store" });
       if (!res.ok) throw new Error(`Failed to load drill-down records (${res.status})`);
       const data = await res.json();
@@ -2042,10 +2462,10 @@ export default function Dashboard() {
   useEffect(() => {
     const fetchMetrics = async () => {
       try {
-        const query = yearCtx.selectedSchoolYear
-          ? `?school_year=${encodeURIComponent(yearCtx.selectedSchoolYear)}`
-          : "";
-        const res = await fetch(`/api/dashboard/metrics${query}`, { cache: "no-store" });
+        const params = new URLSearchParams();
+        if (yearCtx.selectedSchoolYear) params.set("school_year", yearCtx.selectedSchoolYear);
+        params.set("status_scope", caseStatusScope);
+        const res = await fetch(`/api/dashboard/metrics?${params.toString()}`, { cache: "no-store" });
         if (!res.ok) throw new Error("Unable to load dashboard metrics.");
         const m: Partial<DashboardMetrics> = await res.json();
         const metrics: DashboardMetrics = {
@@ -2089,7 +2509,7 @@ export default function Dashboard() {
       window.removeEventListener("svms:students-imported", fetchMetrics);
       document.removeEventListener("visibilitychange", refreshOnFocus);
     };
-  }, [yearCtx.selectedSchoolYear]);
+  }, [yearCtx.selectedSchoolYear, caseStatusScope]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -2108,12 +2528,7 @@ export default function Dashboard() {
           throw new Error("The violations response was not a list.");
         }
         const rawList = data as DashboardViolationRow[];
-        const violationRows = yearCtx.isArchivedView
-          ? rawList
-          : rawList.filter(isUnresolvedDashViolation);
-        setResolvedViolationsCount(rawList.filter((r) => !isUnresolvedDashViolation(r)).length);
-        setViolationRows(violationRows);
-        setTotalViolations(violationRows.length);
+        setRawViolationRows(rawList);
         setViolationCountError(null);
       } catch (error) {
         if (error instanceof Error && error.name === "AbortError") return;
@@ -2144,6 +2559,42 @@ export default function Dashboard() {
   }, [schoolYearQuery, yearCtx.isArchivedView]);
 
   useEffect(() => {
+    let cancelled = false;
+    const syncAcademicSpan = async () => {
+      try {
+        const periodInfo = await loadAcademicPeriod();
+        if (cancelled) return;
+        const summaryMatch = yearCtx.yearsSummary.find(
+          (item) =>
+            item.schoolYear === (yearCtx.isAllYears ? yearCtx.activeSchoolYear : yearCtx.selectedSchoolYear || yearCtx.activeSchoolYear),
+        );
+        const startMonth = periodInfo.startMonth || summaryMatch?.startMonth || "August";
+        const endMonth = periodInfo.endMonth || summaryMatch?.endMonth || "June";
+        setConfiguredSpan({ startMonth, endMonth });
+      } catch {
+        const summaryMatch = yearCtx.yearsSummary.find(
+          (item) =>
+            item.schoolYear === (yearCtx.isAllYears ? yearCtx.activeSchoolYear : yearCtx.selectedSchoolYear || yearCtx.activeSchoolYear),
+        );
+        if (!cancelled && summaryMatch) {
+          setConfiguredSpan({
+            startMonth: summaryMatch.startMonth || "August",
+            endMonth: summaryMatch.endMonth || "June",
+          });
+        }
+      }
+    };
+    void syncAcademicSpan();
+    window.addEventListener("svms-school-year-change", syncAcademicSpan);
+    window.addEventListener("svms_incident_updated", syncAcademicSpan);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("svms-school-year-change", syncAcademicSpan);
+      window.removeEventListener("svms_incident_updated", syncAcademicSpan);
+    };
+  }, [yearCtx.activeSchoolYear, yearCtx.isAllYears, yearCtx.selectedSchoolYear, yearCtx.yearsSummary]);
+
+  useEffect(() => {
     if (selectedDept === "All Departments") return;
 
     const controller = new AbortController();
@@ -2152,7 +2603,7 @@ export default function Dashboard() {
       setGradeCountsError(null);
       try {
         const response = await fetch(
-          `/api/dashboard/grade-counts?department=${encodeURIComponent(selectedDept)}${schoolYearQuery}`,
+          `/api/dashboard/grade-counts?department=${encodeURIComponent(selectedDept)}${schoolYearQuery}&status_scope=${encodeURIComponent(caseStatusScope)}`,
           { signal: controller.signal }
         );
         if (!response.ok) {
@@ -2178,7 +2629,7 @@ export default function Dashboard() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [selectedDept, schoolYearQuery]);
+  }, [selectedDept, schoolYearQuery, caseStatusScope]);
 
   const visibleGradeCounts = selectedDept === "All Departments" ? {} : gradeCounts;
   const visibleGradeCountsError = selectedDept === "All Departments" ? null : gradeCountsError;
@@ -2261,7 +2712,7 @@ export default function Dashboard() {
             ? "Senior High School"
             : selectedDept;
         const severityResponse = await fetch(
-          `/api/dashboard/violation-severity-counts?department=${encodeURIComponent(severityDepartment)}${schoolYearQuery}`,
+          `/api/dashboard/violation-severity-counts?department=${encodeURIComponent(severityDepartment)}${schoolYearQuery}&status_scope=${encodeURIComponent(caseStatusScope)}`,
           { cache: "no-store" },
         );
         if (!severityResponse.ok) {
@@ -2421,16 +2872,37 @@ export default function Dashboard() {
         { label: "Dashboard Scope", value: selectedDept },
         { label: "Academic Year", value: year },
         { label: "Exported By", value: getExportActorDisplayName("Super Admin") },
-        { label: "Active Cases Listed", value: String(scopedRows.length) },
+        {
+          label:
+            caseStatusScope === "active"
+              ? "Active Cases Listed"
+              : caseStatusScope === "resolved"
+                ? "Resolved Cases Listed"
+                : "Total Cases Listed",
+          value: String(scopedRows.length),
+        },
       ],
       kpis: [
         { label: "Active Scope", value: selectedDept },
-        { label: "Active Violations", value: String(scopedRows.length) },
+        {
+          label:
+            caseStatusScope === "active"
+              ? "Active Violations"
+              : caseStatusScope === "resolved"
+                ? "Resolved Violations"
+                : "Total Violations",
+          value: String(scopedRows.length),
+        },
         { label: "Resolved Archived", value: String(resolvedViolationsCount) },
         { label: "Total Enrolled", value: String(dashboardMetrics.totalStudents) },
       ],
       includeCaseLegend: true,
-      sectionTitle: `Itemized Active Violation Ledger (${selectedDept})`,
+      sectionTitle:
+        caseStatusScope === "active"
+          ? `Itemized Active Violation Ledger (${selectedDept})`
+          : caseStatusScope === "resolved"
+            ? `Itemized Resolved Violation Ledger (${selectedDept})`
+            : `Itemized Violation Ledger — All Cases (${selectedDept})`,
       headers: [
         "#",
         getStudentIdFieldLabel(selectedDept === "All Departments" ? undefined : selectedDept, { short: true }),
@@ -2520,6 +2992,32 @@ export default function Dashboard() {
                         onValueChange={(nextVal) => setSelectedDept(nextVal as DeptKey)}
                       />
                     </div>
+
+                    <div
+                      className="svms-chart-mode-toggle"
+                      style={{ height: 36, padding: 3, background: "#ffffff" }}
+                      role="group"
+                      aria-label="Filter dashboard analytics by case status"
+                    >
+                      {(
+                        [
+                          { id: "all" as const, label: "All Cases" },
+                          { id: "active" as const, label: "Active" },
+                          { id: "resolved" as const, label: "Resolved" },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          className={`svms-chart-mode-btn${caseStatusScope === opt.id ? " is-active" : ""}`}
+                          style={{ height: 28 }}
+                          onClick={() => setCaseStatusScope(opt.id)}
+                          aria-pressed={caseStatusScope === opt.id}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
 
                   <div className="svms-common-region svms-common-region--export" role="group" aria-label="Official report exports">
@@ -2569,6 +3067,10 @@ export default function Dashboard() {
                     gradeCounts={visibleGradeCounts}
                     loadingGradeCounts={visibleLoadingGradeCounts}
                     violationRows={violationRows}
+                    schoolYear={yearCtx.selectedSchoolYear || yearCtx.activeSchoolYear}
+                    isAllYears={yearCtx.isAllYears}
+                    academicStartMonth={configuredSpan.startMonth}
+                    academicEndMonth={configuredSpan.endMonth}
                     enrolledCount={
                       dashboardMetrics.departmentEnrolledCounts?.[
                         selectedDept as Exclude<DeptKey, "All Departments">
@@ -2584,9 +3086,15 @@ export default function Dashboard() {
                     rawData={rawData}
                     dashboardMetrics={dashboardMetrics}
                     totalViolations={totalViolations}
+                    activeCount={activeViolationsCount}
                     resolvedCount={resolvedViolationsCount}
+                    caseStatusScope={caseStatusScope}
                     violationTrend={dashboardMetrics.trend.length ? dashboardMetrics.trend : violationTrend}
                     violationRows={violationRows}
+                    schoolYear={yearCtx.selectedSchoolYear || yearCtx.activeSchoolYear}
+                    isAllYears={yearCtx.isAllYears}
+                    academicStartMonth={configuredSpan.startMonth}
+                    academicEndMonth={configuredSpan.endMonth}
                     setSelectedDept={setSelectedDept}
                     onDrillDown={handleOpenDrillDown}
                     onOpenLocalDrillDown={handleOpenLocalDrillDown}

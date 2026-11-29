@@ -133,11 +133,11 @@ export function buildOfficialTabularLayout(
     options.metadata && options.metadata.length > 0
       ? options.metadata
       : [
-          { label: "Department / Scope", value: options.department || "All Departments" },
-          { label: "Exported By", value: getExportActorDisplayName("Administrator") },
-          { label: "Total Records", value: String(options.rows.length) },
-          { label: "Date Generated", value: sigDate },
-        ];
+        { label: "Department / Scope", value: options.department || "All Departments" },
+        { label: "Exported By", value: getExportActorDisplayName("Administrator") },
+        { label: "Total Records", value: String(options.rows.length) },
+        { label: "Date Generated", value: sigDate },
+      ];
 
   for (let i = 0; i < metadata.length; i += 2) {
     const left = metadata[i];
@@ -205,8 +205,8 @@ export function buildOfficialTabularLayout(
   };
   const secondarySig: SignatoryDetails | null =
     signatoryContext?.secondarySignatory &&
-    (signatoryContext.secondarySignatory.accountType === "sub_admin" ||
-      signatoryContext.secondarySignatory.signatoryName.trim().toLowerCase() !==
+      (signatoryContext.secondarySignatory.accountType === "sub_admin" ||
+        signatoryContext.secondarySignatory.signatoryName.trim().toLowerCase() !==
         superAdminSig.signatoryName.trim().toLowerCase())
       ? signatoryContext.secondarySignatory
       : null;
@@ -238,8 +238,14 @@ export function buildOfficialTabularLayout(
 
   aoa.push(padRow([], colCount));
   const classification = options.classification || "Confidential Institutional Record";
+  const footerTitleNorm = options.footerTitle.toLowerCase();
+  const classNorm = classification.toLowerCase();
+  const footerText =
+    footerTitleNorm.includes(classNorm) || classNorm.includes(footerTitleNorm)
+      ? options.footerTitle
+      : `${options.footerTitle}  •  ${classification}`;
   const footerRow = new Array<string>(colCount).fill("");
-  footerRow[0] = `${options.footerTitle}  •  ${classification}`;
+  footerRow[0] = footerText;
   footerRow[halfCol] = `Generated ${generatedStamp}`;
   aoa.push(footerRow);
 

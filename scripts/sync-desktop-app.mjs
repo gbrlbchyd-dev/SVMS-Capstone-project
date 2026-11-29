@@ -4,6 +4,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { isPlaintextSqliteFile, openSvmsDatabase } from "../server/lib/encryptedSqlite.js";
+import { generateCleanSeedDb } from "./prepare-empty-seed-db.mjs";
 
 const require = createRequire(import.meta.url);
 
@@ -19,13 +20,6 @@ function copyRecursive(src, dest, cleanFirst = false) {
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   fs.cpSync(src, dest, { recursive: true, force: true });
   return true;
-}
-
-function getSeedDatabaseSignature(seedDbPath) {
-  if (!fs.existsSync(seedDbPath)) return "";
-  const stat = fs.statSync(seedDbPath);
-  const hash = crypto.createHash("sha256").update(fs.readFileSync(seedDbPath)).digest("hex").slice(0, 16);
-  return JSON.stringify({ size: stat.size, hash });
 }
 
 function copyMissingNodeModules(sourceNodeModulesDir, targetNodeModulesDir) {
@@ -82,11 +76,11 @@ async function createSanitizedSeedDb(srcDbPath, destSeedPath) {
     const db = openSvmsDatabase(destSeedPath, (openErr) => {
       if (openErr) return reject(openErr);
       db.serialize(() => {
-        db.run("UPDATE admin SET last_totp_step = 0", () => {});
-        db.run("UPDATE sub_admin SET last_totp_step = 0", () => {});
-        db.run("DELETE FROM auth_sessions", () => {});
-        db.run("DELETE FROM auth_challenges", () => {});
-        db.run("DELETE FROM login_rate_limits", () => {});
+        db.run("UPDATE admin SET last_totp_step = 0", () => { });
+        db.run("UPDATE sub_admin SET last_totp_step = 0", () => { });
+        db.run("DELETE FROM auth_sessions", () => { });
+        db.run("DELETE FROM auth_challenges", () => { });
+        db.run("DELETE FROM login_rate_limits", () => { });
         db.run("PRAGMA wal_checkpoint(TRUNCATE)", () => {
           db.close((closeErr) => (closeErr ? reject(closeErr) : resolve()));
         });
@@ -111,7 +105,7 @@ async function checkpointSourceDatabase(srcDbPath) {
         });
       });
     });
-  } catch (_) {}
+  } catch (_) { }
 }
 
 function copyRuntimePackages(sourceNodeModulesDir, targetNodeModulesDir, packageNames) {
@@ -134,10 +128,14 @@ async function main() {
   const electronDirSrc = path.join(repoRoot, "electron");
   const buildDirSrc = path.join(repoRoot, "build");
   const dbFileSrc = path.join(repoRoot, "db", "sqlite.db");
-  await checkpointSourceDatabase(dbFileSrc);
-  const stagedSeedPath =
-    (await createSanitizedSeedDb(dbFileSrc, path.join(buildDirSrc, "seed-sqlite.db"))) || dbFileSrc;
-  const dbEvidencesSrc = path.join(repoRoot, "db", "evidences");
+  const seedTarget = path.join(buildDirSrc, "seed-sqlite.db");
+  let stagedSeedPath;
+  if (process.env.SVMS_SEED_MODE === "populated") {
+    await checkpointSourceDatabase(dbFileSrc);
+    stagedSeedPath = (await createSanitizedSeedDb(dbFileSrc, seedTarget)) || dbFileSrc;
+  } else {
+    stagedSeedPath = await generateCleanSeedDb(seedTarget);
+  }
   const dbHandbooksSrc = path.join(repoRoot, "db", "handbooks");
 
   const releaseUnpackedDir = path.join(repoRoot, "release", "win-unpacked");
@@ -191,38 +189,22 @@ async function main() {
     ]);
 
     syncDbFile(stagedSeedPath, path.join(resourcesDbDir, "sqlite.db"));
-    copyRecursive(dbEvidencesSrc, path.join(resourcesDbDir, "evidences"), false);
-    copyRecursive(dbHandbooksSrc, path.join(resourcesDbDir, "handbooks"), false);
+    // Remove any previously bundled sample evidences in packaged program resources;
+    // keep only the official handbook set for clean-seed builds.
+    const targetEvidencesDir = path.join(resourcesDbDir, "evidences");
+    if (fs.existsSync(targetEvidencesDir)) {
+      fs.rmSync(targetEvidencesDir, { recursive: true, force: true });
+    }
+    copyRecursive(dbHandbooksSrc, path.join(resourcesDbDir, "handbooks"), true);
 
     syncedTargets.push(target.name);
     console.log(`[desktop:sync] Synced desktop bundle & resources -> ${target.dir}`);
   }
 
+  // Preserve the user's existing writable %APPDATA%\SVMS Desktop\db\sqlite.db across syncs;
+  // only clear the bundle stamp so Electron refreshes updated UI assets on next launch.
   const userDataRoot = process.env.APPDATA ? path.join(process.env.APPDATA, "SVMS Desktop") : "";
   if (userDataRoot && fs.existsSync(userDataRoot)) {
-    const userDataDbDir = path.join(userDataRoot, "db");
-    if (fs.existsSync(userDataDbDir) && fs.existsSync(stagedSeedPath)) {
-      const activeDbDest = path.join(userDataDbDir, "sqlite.db");
-      try {
-        syncDbFile(stagedSeedPath, activeDbDest);
-        copyRecursive(dbEvidencesSrc, path.join(userDataDbDir, "evidences"), false);
-        copyRecursive(dbHandbooksSrc, path.join(userDataDbDir, "handbooks"), false);
-        const seedSig = getSeedDatabaseSignature(stagedSeedPath);
-        if (seedSig) {
-          fs.writeFileSync(path.join(userDataDbDir, ".seed-db-stamp.json"), seedSig, "utf8");
-        }
-        console.log(`[desktop:sync] Synced AppData writable database -> ${activeDbDest}`);
-      } catch (err) {
-        if (err && (err.code === "EPERM" || err.code === "EBUSY")) {
-          console.warn(
-            `[desktop:sync] Skipped overwriting AppData DB while SVMS Desktop is running (${err.code}). Close and reopen SVMS Desktop to apply updates.`,
-          );
-        } else {
-          throw err;
-        }
-      }
-    }
-
     const bundleStampPath = path.join(userDataRoot, "svms-bundle-stamp.json");
     if (fs.existsSync(bundleStampPath)) {
       fs.rmSync(bundleStampPath, { force: true });

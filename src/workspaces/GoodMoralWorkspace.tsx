@@ -42,13 +42,21 @@ import { CASE_OFFENSE_THEMES, classifyCaseOffense, formatCaseReference } from ".
 import { cachedFetchJson } from "../lib/fetchCache";
 import type {
   GoodMoralClearanceState,
+  GoodMoralNarrative,
   GoodMoralPendingCaseItem,
+  GoodMoralResolvedCaseItem,
   GoodMoralStudentRecord,
 } from "../lib/goodMoralPdf";
+import type { SignatoryDetails } from "../lib/pdfBranding";
 import { logActivity } from "../lib/logActivity";
 import { REPORT_ROLE_CONFIG, type ReportRole, useReportSubmoduleSwitch, useGlidingThumb } from "../lib/reportNavigation";
 import { getStudentIdFieldLabel } from "../lib/studentNumber";
-import { SHS_STRAND_CODES, inferStrandFromSection, isSeniorHighDepartment } from "../lib/shsStrands";
+import {
+  SHS_STRAND_CODES,
+  formatYearSectionWithStrand,
+  inferStrandFromSection,
+  isSeniorHighDepartment,
+} from "../lib/shsStrands";
 import { useModalClosing } from "../lib/useModalClosing";
 
 const isResolvedCaseStatus = (status?: string | null): boolean => {
@@ -160,6 +168,8 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
     controlNo?: string;
     purpose?: string;
     remarks?: string;
+    narrative?: GoodMoralNarrative;
+    signatory?: SignatoryDetails;
   }>({ open: false, pdfDoc: null, filename: "", title: "" });
 
   const [toast, setToast] = useState<{
@@ -192,9 +202,10 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
       const deptQuery = !isSuperAdmin && config.fixedDepartment
         ? `?department=${encodeURIComponent(config.fixedDepartment)}`
         : "";
+      const violQuery = deptQuery ? `${deptQuery}&include_complaints=true` : "?include_complaints=true";
       const [rawStudents, rawViolations, rawComplaints, acad] = await Promise.all([
         cachedFetchJson<Array<Record<string, unknown>>>(`/api/students${deptQuery}`, { ttlMs: 10_000 }),
-        cachedFetchJson<Array<Record<string, unknown>>>(`/api/violations${deptQuery}`, { ttlMs: 10_000 }).catch(() => []),
+        cachedFetchJson<Array<Record<string, unknown>>>(`/api/violations${violQuery}`, { ttlMs: 10_000 }).catch(() => []),
         cachedFetchJson<Array<Record<string, unknown>>>(`/api/complaints`, { ttlMs: 10_000 }).catch(() => []),
         loadAcademicPeriod(config.fixedDepartment).catch(() => null),
       ]);
@@ -203,14 +214,18 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
         setSchoolYear(acad.schoolYear.trim());
       }
 
-      // Index resolved, active counts & itemized pending cases from violations and complaints
+      // Index resolved, active counts & itemized pending / resolved cases from violations and complaints
       const violationStatsById = new Map<number, { active: number; resolved: number }>();
       const violationStatsByNo = new Map<string, { active: number; resolved: number }>();
       const pendingById = new Map<number, GoodMoralPendingCaseItem[]>();
       const pendingByNo = new Map<string, GoodMoralPendingCaseItem[]>();
+      const pendingByName = new Map<string, GoodMoralPendingCaseItem[]>();
+      const resolvedById = new Map<number, GoodMoralResolvedCaseItem[]>();
+      const resolvedByNo = new Map<string, GoodMoralResolvedCaseItem[]>();
       const linkedPendingComplaintKeys = new Set<string>();
+      const linkedResolvedComplaintKeys = new Set<string>();
 
-      const pushPendingItem = (sid: number, sno: string, item: GoodMoralPendingCaseItem) => {
+      const pushPendingItem = (sid: number, sno: string, item: GoodMoralPendingCaseItem, fullName?: string) => {
         if (sid > 0) {
           const list = pendingById.get(sid) || [];
           if (!list.some((x) => x.id === item.id)) list.push(item);
@@ -220,6 +235,25 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
           const list = pendingByNo.get(sno) || [];
           if (!list.some((x) => x.id === item.id)) list.push(item);
           pendingByNo.set(sno, list);
+        }
+        const nameKey = String(fullName || "").trim().replace(/\s+/g, " ").toLowerCase();
+        if (nameKey) {
+          const list = pendingByName.get(nameKey) || [];
+          if (!list.some((x) => x.id === item.id)) list.push(item);
+          pendingByName.set(nameKey, list);
+        }
+      };
+
+      const pushResolvedItem = (sid: number, sno: string, item: GoodMoralResolvedCaseItem) => {
+        if (sid > 0) {
+          const list = resolvedById.get(sid) || [];
+          if (!list.some((x) => x.id === item.id)) list.push(item);
+          resolvedById.set(sid, list);
+        }
+        if (sno) {
+          const list = resolvedByNo.get(sno) || [];
+          if (!list.some((x) => x.id === item.id)) list.push(item);
+          resolvedByNo.set(sno, list);
         }
       };
 
@@ -266,7 +300,8 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
           if (!resolved) curC.active += 1;
           complaintViolStats.set(cid, curC);
         }
-        if (!resolved && (sid > 0 || sno)) {
+        const vName = String(v.full_name || v.student_name || "").trim();
+        if (!resolved && (sid > 0 || sno || vName)) {
           const offenseTitle = String(v.violation_type || "Recorded Violation").trim();
           const specificDetails = String(v.specific_violation || "").trim();
           const theme = classifyCaseOffense(offenseTitle, specificDetails, String(v.case_reference_no || ""));
@@ -289,6 +324,28 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
             tierCode: theme.code,
             dateLabel: formatPendingCaseDate(String(v.date_of_incident || v.created_at || "")),
             status: rawStatus || "Pending",
+          }, vName);
+        } else if (resolved && (sid > 0 || sno)) {
+          const offenseTitle = String(v.violation_type || "Documented Incident").trim();
+          const rawDate = String(v.date_of_incident || v.created_at || "").trim();
+          const formattedResDate = rawDate
+            ? (() => {
+              const d = new Date(rawDate);
+              return Number.isNaN(d.getTime())
+                ? rawDate
+                : d.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
+            })()
+            : "";
+          const interventionLabel = String(v.sanction || v.resolution_notes || "").trim();
+          if (cid > 0) {
+            if (sid > 0) linkedResolvedComplaintKeys.add(`id:${sid}:c:${cid}`);
+            if (sno) linkedResolvedComplaintKeys.add(`no:${sno}:c:${cid}`);
+          }
+          pushResolvedItem(sid, sno, {
+            id: `rv-${vid}`,
+            offenseTitle,
+            dateLabel: formattedResDate,
+            interventionLabel: interventionLabel || undefined,
           });
         }
       });
@@ -316,6 +373,28 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
           if (resolved) {
             if (rId) resolvedCmpById.set(rId, (resolvedCmpById.get(rId) || 0) + 1);
             if (rNo) resolvedCmpByNo.set(rNo, (resolvedCmpByNo.get(rNo) || 0) + 1);
+            const alreadyTrackedResolved =
+              (rId > 0 && linkedResolvedComplaintKeys.has(`id:${rId}:c:${cid}`)) ||
+              (rNo && linkedResolvedComplaintKeys.has(`no:${rNo}:c:${cid}`));
+            if (!alreadyTrackedResolved && (rId > 0 || rNo)) {
+              const offenseTitle = String(c.violation_type || c.category || "Documented Incident").trim();
+              const rawDate = String(c.date_of_incident || c.created_at || "").trim();
+              const formattedResDate = rawDate
+                ? (() => {
+                  const d = new Date(rawDate);
+                  return Number.isNaN(d.getTime())
+                    ? rawDate
+                    : d.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
+                })()
+                : "";
+              const interventionLabel = String(inv.recommended_action || inv.resolution_notes || "").trim();
+              pushResolvedItem(rId, rNo, {
+                id: `rc-${cid}`,
+                offenseTitle,
+                dateLabel: formattedResDate,
+                interventionLabel: interventionLabel || undefined,
+              });
+            }
           } else {
             if (rId) activeInvById.set(rId, (activeInvById.get(rId) || 0) + 1);
             if (rNo) activeInvByNo.set(rNo, (activeInvByNo.get(rNo) || 0) + 1);
@@ -370,10 +449,26 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
 
         const mergedPending: GoodMoralPendingCaseItem[] = [];
         const seenPendingIds = new Set<string>();
-        [...(pendingById.get(studentId) || []), ...(numKey ? pendingByNo.get(numKey) || [] : [])].forEach((item) => {
+        const studentNameKey = String(s.full_name || "").trim().replace(/\s+/g, " ").toLowerCase();
+        const directPending = [
+          ...(pendingById.get(studentId) || []),
+          ...(numKey ? pendingByNo.get(numKey) || [] : []),
+        ];
+        const candidatePending = directPending.length > 0
+          ? directPending
+          : (studentNameKey ? pendingByName.get(studentNameKey) || [] : []);
+        candidatePending.forEach((item) => {
           if (seenPendingIds.has(item.id)) return;
           seenPendingIds.add(item.id);
           mergedPending.push(item);
+        });
+
+        const mergedResolved: GoodMoralResolvedCaseItem[] = [];
+        const seenResolvedIds = new Set<string>();
+        [...(resolvedById.get(studentId) || []), ...(numKey ? resolvedByNo.get(numKey) || [] : [])].forEach((item) => {
+          if (seenResolvedIds.has(item.id)) return;
+          seenResolvedIds.add(item.id);
+          mergedResolved.push(item);
         });
 
         let clearanceState: GoodMoralClearanceState = "cleared_clean";
@@ -422,6 +517,7 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
           clearanceState,
           clearanceReason,
           pendingCases: mergedPending,
+          resolvedCases: mergedResolved,
           created_at: String(s.created_at || ""),
         };
       });
@@ -674,8 +770,23 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
     }
     setIssuingId(student.student_id);
     try {
-      const { createGoodMoralCertificatePdfDoc } = await import("../lib/goodMoralPdf");
-      const { pdf, filename, controlNo } = await createGoodMoralCertificatePdfDoc({
+      const [
+        { createGoodMoralCertificatePdfDoc, buildGoodMoralNarrativeRuns },
+        { fetchSuperAdminSignatory },
+      ] = await Promise.all([
+        import("../lib/goodMoralPdf"),
+        import("../lib/pdfBranding"),
+      ]);
+      const [{ pdf, filename, controlNo }, signatory] = await Promise.all([
+        createGoodMoralCertificatePdfDoc({
+          student,
+          purpose: purposeValue,
+          schoolYear,
+          remarks: remarksValue,
+        }),
+        fetchSuperAdminSignatory(student.department),
+      ]);
+      const narrative = buildGoodMoralNarrativeRuns({
         student,
         purpose: purposeValue,
         schoolYear,
@@ -691,6 +802,8 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
         controlNo,
         purpose: purposeValue,
         remarks: remarksValue,
+        narrative,
+        signatory,
       });
     } catch (err) {
       setToast({
@@ -1209,14 +1322,14 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
 
                 {/* Responsive Clearance Table */}
                 <div ref={tableScrollRef} className="rpt-table-scroll rpt-table-scroll--paged">
-                  <table className={`rpt-table rpt-table--wide${dense ? " is-dense" : ""}`}>
+                  <table className={`rpt-table rpt-table--wide rpt-table--sv${dense ? " is-dense" : ""}`}>
                     <colgroup>
-                      <col style={{ width: "44px" }} />
-                      <col style={{ width: isSuperAdmin ? "31%" : "36%" }} />
-                      {isSuperAdmin && <col style={{ width: "12%" }} />}
-                      <col style={{ width: isSuperAdmin ? "16.5%" : "20%" }} />
-                      <col style={{ width: isSuperAdmin ? "20.5%" : "23%" }} />
-                      <col style={{ width: "17%" }} />
+                      <col style={{ width: "4%" }} />
+                      <col style={{ width: isSuperAdmin ? "25.5%" : "31.5%" }} />
+                      {isSuperAdmin && <col style={{ width: "13%" }} />}
+                      <col style={{ width: isSuperAdmin ? "16.5%" : "19.5%" }} />
+                      <col style={{ width: isSuperAdmin ? "21.5%" : "24%" }} />
+                      <col style={{ width: isSuperAdmin ? "19.5%" : "21%" }} />
                     </colgroup>
                     <thead>
                       <tr>
@@ -1282,13 +1395,12 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                           const pendingCases = student.pendingCases || [];
                           const firstPending = pendingCases[0];
                           const isSelected = selectedIds.has(student.student_id);
-                          const levelSection = [
+                          const levelSection = formatYearSectionWithStrand(
                             student.year_level,
-                            isSeniorHighDepartment(student.department) ? inferStrandFromSection(student.section, student.strand) : "",
-                            student.section ? `Sec. ${student.section}` : "",
-                          ]
-                            .filter(Boolean)
-                            .join(" · ");
+                            student.strand,
+                            student.section,
+                            student.department,
+                          );
                           return (
                             <tr
                               key={student.student_id}
@@ -1414,7 +1526,11 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                                       type="button"
                                       className="rpt-btn rpt-btn-secondary rpt-btn-sm"
                                       style={{ padding: "4px 8px" }}
-                                      onClick={() => navigate(`/profile/${student.student_id}`)}
+                                      onClick={() =>
+                                        navigate(`/profile/${student.student_id}`, {
+                                          state: { returnTo: config.routes.goodMoral },
+                                        })
+                                      }
                                       title="Open student profile to review active cases"
                                     >
                                       <ExternalLink size={12} />
@@ -1552,7 +1668,11 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
               <button
                 type="button"
                 className="svms-popup-btn svms-popup-btn--secondary"
-                onClick={() => navigate(`/profile/${previewStudent.student_id}`)}
+                onClick={() =>
+                  navigate(`/profile/${previewStudent.student_id}`, {
+                    state: { returnTo: config.routes.goodMoral },
+                  })
+                }
               >
                 <ExternalLink size={14} />
                 <span>Open Student Profile</span>
@@ -1629,7 +1749,7 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                 >
                   {previewStudent.clearanceState === "blocked"
                     ? isSuperAdmin
-                      ? "Super Admin Override — Pending Case(s) Will Be Disclosed"
+                      ? "Guidance Office Authorization — Pending Case(s) Will Be Disclosed"
                       : "Issuance Blocked — Pending Clearance"
                     : previewStudent.clearanceState === "cleared_resolved"
                       ? "Eligible — Prior Records Resolved"
@@ -1646,98 +1766,98 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
 
             {((previewStudent.pendingCases && previewStudent.pendingCases.length > 0) ||
               previewStudent.clearanceState === "blocked") && (
-              <div
-                style={{
-                  border: "1px solid #fecaca",
-                  borderRadius: 12,
-                  background: "#fffafa",
-                  overflow: "hidden",
-                }}
-              >
                 <div
                   style={{
-                    padding: "9px 14px",
-                    background: "#fef2f2",
-                    borderBottom: "1px solid #fecaca",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    flexWrap: "wrap",
+                    border: "1px solid #fecaca",
+                    borderRadius: 12,
+                    background: "#fffafa",
+                    overflow: "hidden",
                   }}
                 >
-                  <div style={{ display: "inline-flex", alignItems: "center", gap: 7, fontSize: 12, fontWeight: 700, color: "#991b1b" }}>
-                    <AlertTriangle size={14} aria-hidden="true" />
-                    <span>
-                      Pending Disciplinary Cases on Record ({previewStudent.pendingCases?.length || 1})
+                  <div
+                    style={{
+                      padding: "9px 14px",
+                      background: "#fef2f2",
+                      borderBottom: "1px solid #fecaca",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <div style={{ display: "inline-flex", alignItems: "center", gap: 7, fontSize: 12, fontWeight: 700, color: "#991b1b" }}>
+                      <AlertTriangle size={14} aria-hidden="true" />
+                      <span>
+                        Pending Disciplinary Cases on Record ({previewStudent.pendingCases?.length || 1})
+                      </span>
+                    </div>
+                    <span style={{ fontSize: 11.5, color: "#7f1d1d" }}>
+                      {isSuperAdmin
+                        ? "Included cleanly on the issued Good Moral PDF"
+                        : "Must be resolved before Sub-Admin issuance"}
                     </span>
                   </div>
-                  <span style={{ fontSize: 11.5, color: "#7f1d1d" }}>
-                    {isSuperAdmin
-                      ? "Included cleanly on the issued Good Moral PDF"
-                      : "Must be resolved before Sub-Admin issuance"}
-                  </span>
-                </div>
-                <div style={{ display: "grid", gap: 8, padding: "10px 14px", maxHeight: 200, overflowY: "auto" }}>
-                  {(previewStudent.pendingCases && previewStudent.pendingCases.length > 0
-                    ? previewStudent.pendingCases
-                    : [
-                      {
-                        id: "fallback",
-                        source: "violation" as const,
-                        caseRef: "ON RECORD",
-                        offenseTitle: previewStudent.clearanceReason,
-                        tierCode: "LO" as const,
-                        dateLabel: "Active",
-                        status: "Pending",
-                      },
-                    ]
-                  ).map((item) => {
-                    const theme = CASE_OFFENSE_THEMES[item.tierCode] || CASE_OFFENSE_THEMES.LO;
-                    return (
-                      <div
-                        key={item.id}
-                        style={{
-                          display: "flex",
-                          alignItems: "flex-start",
-                          justifyContent: "space-between",
-                          gap: 10,
-                          padding: "8px 10px",
-                          borderRadius: 8,
-                          background: "#ffffff",
-                          border: "1px solid #fee2e2",
-                        }}
-                      >
-                        <div style={{ minWidth: 0, display: "grid", gap: 3 }}>
-                          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                            <span
-                              className={`rpt-case-pill rpt-case-pill--${theme.code.toLowerCase()}`}
-                              style={{ fontSize: 11, padding: "1px 7px" }}
-                            >
-                              <span className="rpt-case-dot" />
-                              {item.caseRef}
-                            </span>
-                            <strong style={{ fontSize: 13, color: "#0f172a" }}>{item.offenseTitle}</strong>
+                  <div style={{ display: "grid", gap: 8, padding: "10px 14px", maxHeight: 200, overflowY: "auto" }}>
+                    {(previewStudent.pendingCases && previewStudent.pendingCases.length > 0
+                      ? previewStudent.pendingCases
+                      : [
+                        {
+                          id: "fallback",
+                          source: "violation" as const,
+                          caseRef: "ON RECORD",
+                          offenseTitle: previewStudent.clearanceReason,
+                          tierCode: "LO" as const,
+                          dateLabel: "Active",
+                          status: "Pending",
+                        },
+                      ]
+                    ).map((item) => {
+                      const theme = CASE_OFFENSE_THEMES[item.tierCode] || CASE_OFFENSE_THEMES.LO;
+                      return (
+                        <div
+                          key={item.id}
+                          style={{
+                            display: "flex",
+                            alignItems: "flex-start",
+                            justifyContent: "space-between",
+                            gap: 10,
+                            padding: "8px 10px",
+                            borderRadius: 8,
+                            background: "#ffffff",
+                            border: "1px solid #fee2e2",
+                          }}
+                        >
+                          <div style={{ minWidth: 0, display: "grid", gap: 3 }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                              <span
+                                className={`rpt-case-pill rpt-case-pill--${theme.code.toLowerCase()}`}
+                                style={{ fontSize: 11, padding: "1px 7px" }}
+                              >
+                                <span className="rpt-case-dot" />
+                                {item.caseRef}
+                              </span>
+                              <strong style={{ fontSize: 13, color: "#0f172a" }}>{item.offenseTitle}</strong>
+                            </div>
+                            {item.specificDetails &&
+                              item.specificDetails.toLowerCase() !== item.offenseTitle.toLowerCase() && (
+                                <div style={{ fontSize: 12, color: "#475569" }}>{item.specificDetails}</div>
+                              )}
                           </div>
-                          {item.specificDetails &&
-                            item.specificDetails.toLowerCase() !== item.offenseTitle.toLowerCase() && (
-                              <div style={{ fontSize: 12, color: "#475569" }}>{item.specificDetails}</div>
-                            )}
+                          <div style={{ textAlign: "right", flexShrink: 0, display: "grid", gap: 2 }}>
+                            <span style={{ fontSize: 11.5, fontWeight: 700, color: "#b45309" }}>
+                              {item.status}
+                            </span>
+                            <span className="rpt-cell-mono" style={{ fontSize: 11, color: "#64748b" }}>
+                              {item.dateLabel}
+                            </span>
+                          </div>
                         </div>
-                        <div style={{ textAlign: "right", flexShrink: 0, display: "grid", gap: 2 }}>
-                          <span style={{ fontSize: 11.5, fontWeight: 700, color: "#b45309" }}>
-                            {item.status}
-                          </span>
-                          <span className="rpt-cell-mono" style={{ fontSize: 11, color: "#64748b" }}>
-                            {item.dateLabel}
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
 
             <div
               style={{
@@ -1935,107 +2055,82 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
 
                 {/* Formal Body */}
                 <div style={{ fontSize: 12.5, lineHeight: 1.65, color: "#0f172a", textAlign: "justify", fontFamily: "Arial, sans-serif" }}>
-                  <p style={{ margin: "0 0 10px", fontStyle: "italic" }}>To Whom It May Concern:</p>
-                  <p style={{ margin: "0 0 10px", textIndent: "2em" }}>
-                    This is to certify that <strong>{pdfPreviewState.student.full_name}</strong>, officially enrolled under{" "}
-                    <strong>{pdfPreviewState.student.department}</strong>
-                    {pdfPreviewState.student.year_level || pdfPreviewState.student.section || pdfPreviewState.student.strand
-                      ? ` (${[
-                        pdfPreviewState.student.year_level,
-                        isSeniorHighDepartment(pdfPreviewState.student.department)
-                          ? inferStrandFromSection(pdfPreviewState.student.section, pdfPreviewState.student.strand)
-                          : "",
-                        pdfPreviewState.student.section,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")})`
-                      : ""}{" "}
-                    for Academic Year <strong>{schoolYear}</strong>, has been reviewed in the official campus Student Violation Monitoring &amp; Guidance Records.
-                  </p>
-                  {pdfPreviewState.student.clearanceState === "blocked" || (pdfPreviewState.student.pendingCases?.length || 0) > 0 ? (
+                  <p style={{ margin: "0 0 10px", fontWeight: 700 }}>TO WHOM IT MAY CONCERN:</p>
+                  {pdfPreviewState.narrative ? (
                     <>
                       <p style={{ margin: "0 0 10px", textIndent: "2em" }}>
-                        Records maintained by the Guidance Office indicate that the student currently has{" "}
-                        <strong>
-                          {(pdfPreviewState.student.pendingCases?.length || 1)} pending disciplinary matter
-                          {(pdfPreviewState.student.pendingCases?.length || 1) === 1 ? "" : "s"}
-                        </strong>{" "}
-                        on file as of this date of issuance, released under{" "}
-                        <strong>Super Admin authorization</strong> with the itemized active case(s) below:
+                        {pdfPreviewState.narrative.paragraph1.map((run, idx) =>
+                          run.bold ? <strong key={idx}>{run.text}</strong> : <span key={idx}>{run.text}</span>
+                        )}
                       </p>
-                      <div style={{ border: "1px solid #fecaca", borderRadius: 4, margin: "8px 0 12px", overflow: "hidden", fontSize: 10.5 }}>
-                        <div style={{ background: "#fef2f2", color: "#991b1b", fontWeight: 700, padding: "5px 8px", borderBottom: "1px solid #fecaca", fontSize: 10 }}>
-                          PENDING DISCIPLINARY CASE(S) ON RECORD ({pdfPreviewState.student.pendingCases?.length || 1})
-                        </div>
-                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 10 }}>
-                          <thead>
-                            <tr style={{ background: "#f8fafc", color: "#475569", textAlign: "left" }}>
-                              <th style={{ padding: "4px 6px", borderBottom: "1px solid #e2e8f0" }}>Case Ref</th>
-                              <th style={{ padding: "4px 6px", borderBottom: "1px solid #e2e8f0" }}>Offense / Violation</th>
-                              <th style={{ padding: "4px 6px", borderBottom: "1px solid #e2e8f0" }}>Date</th>
-                              <th style={{ padding: "4px 6px", borderBottom: "1px solid #e2e8f0" }}>Status</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {(pdfPreviewState.student.pendingCases && pdfPreviewState.student.pendingCases.length > 0
-                              ? pdfPreviewState.student.pendingCases
-                              : [
-                                {
-                                  id: "p-summary",
-                                  source: "violation" as const,
-                                  caseRef: "ON RECORD",
-                                  offenseTitle: pdfPreviewState.student.clearanceReason,
-                                  tierCode: "LO" as const,
-                                  dateLabel: "Active",
-                                  status: "Pending",
-                                },
-                              ]
-                            ).map((item) => (
-                              <tr key={item.id}>
-                                <td style={{ padding: "4px 6px", borderBottom: "1px solid #f1f5f9", fontWeight: 700, color: "#991b1b" }}>{item.caseRef}</td>
-                                <td style={{ padding: "4px 6px", borderBottom: "1px solid #f1f5f9" }}>{item.offenseTitle}</td>
-                                <td style={{ padding: "4px 6px", borderBottom: "1px solid #f1f5f9" }}>{item.dateLabel}</td>
-                                <td style={{ padding: "4px 6px", borderBottom: "1px solid #f1f5f9", fontWeight: 600, color: "#b45309" }}>{item.status}</td>
+                      <p style={{ margin: "0 0 10px", textIndent: "2em" }}>
+                        {pdfPreviewState.narrative.paragraph2.map((run, idx) =>
+                          run.bold ? <strong key={idx}>{run.text}</strong> : <span key={idx}>{run.text}</span>
+                        )}
+                      </p>
+                      {pdfPreviewState.narrative.isPendingIssuance && (
+                        <div style={{ border: "1px solid #fecaca", borderRadius: 4, margin: "8px 0 12px", overflow: "hidden", fontSize: 10.5 }}>
+                          <div style={{ background: "#fef2f2", color: "#991b1b", fontWeight: 700, padding: "5px 8px", borderBottom: "1px solid #fecaca", fontSize: 10 }}>
+                            PENDING DISCIPLINARY CASE(S) ON RECORD ({pdfPreviewState.narrative.pendingCases.length})
+                          </div>
+                          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 10 }}>
+                            <thead>
+                              <tr style={{ background: "#f8fafc", color: "#475569", textAlign: "left" }}>
+                                <th style={{ padding: "4px 6px", borderBottom: "1px solid #e2e8f0" }}>Case Ref</th>
+                                <th style={{ padding: "4px 6px", borderBottom: "1px solid #e2e8f0" }}>Offense / Violation</th>
+                                <th style={{ padding: "4px 6px", borderBottom: "1px solid #e2e8f0" }}>Date</th>
+                                <th style={{ padding: "4px 6px", borderBottom: "1px solid #e2e8f0" }}>Status</th>
                               </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
+                            </thead>
+                            <tbody>
+                              {pdfPreviewState.narrative.pendingCases.map((item) => (
+                                <tr key={item.id}>
+                                  <td style={{ padding: "4px 6px", borderBottom: "1px solid #f1f5f9", fontWeight: 700, color: "#991b1b" }}>{item.caseRef}</td>
+                                  <td style={{ padding: "4px 6px", borderBottom: "1px solid #f1f5f9" }}>{item.offenseTitle}</td>
+                                  <td style={{ padding: "4px 6px", borderBottom: "1px solid #f1f5f9" }}>{item.dateLabel}</td>
+                                  <td style={{ padding: "4px 6px", borderBottom: "1px solid #f1f5f9", fontWeight: 600, color: "#b45309" }}>{item.status}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                      <p style={{ margin: "0 0 10px", textIndent: "2em" }}>
+                        {pdfPreviewState.narrative.paragraph3.map((run, idx) =>
+                          run.bold ? <strong key={idx}>{run.text}</strong> : <span key={idx}>{run.text}</span>
+                        )}
+                      </p>
+                      {pdfPreviewState.remarks?.trim() && (
+                        <p style={{ margin: "0 0 10px", fontStyle: "italic", color: "#334155", fontSize: 11.5 }}>
+                          Remarks: {pdfPreviewState.remarks.trim()}.
+                        </p>
+                      )}
                     </>
-                  ) : (
-                    <p style={{ margin: "0 0 10px", textIndent: "2em" }}>
-                      Based on official guidance and disciplinary clearances, said student possesses good moral character and currently has{" "}
-                      <strong>no pending, unresolved, or disqualifying disciplinary offense</strong> on record as of this date of issuance.
-                    </p>
-                  )}
-                  <p style={{ margin: "0 0 10px", textIndent: "2em" }}>
-                    This certification is issued upon request for{" "}
-                    <strong>{pdfPreviewState.purpose || "Official Institutional Purposes"}</strong>.
-                    {pdfPreviewState.remarks?.trim() ? ` Remarks: ${pdfPreviewState.remarks.trim()}.` : ""}
-                  </p>
-                  <p style={{ margin: "12px 0 0", fontSize: 11.5 }}>
-                    Issued this{" "}
-                    <strong>
-                      {new Date().toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}
-                    </strong>{" "}
-                    at Marcelino Fule Memorial College, Alaminos, Laguna.
-                  </p>
+                  ) : null}
                 </div>
 
-                {/* Dry Seal & Signatories */}
-                <div style={{ display: "grid", gridTemplateColumns: "86px 1fr 1fr", gap: 14, alignItems: "end", marginTop: 22, paddingTop: 12, borderTop: "1px solid #cbd5e1", fontFamily: "Arial, sans-serif" }}>
+                {/* Dry Seal & Super Admin Signatory Only */}
+                <div style={{ display: "grid", gridTemplateColumns: "92px 1fr", gap: 20, alignItems: "end", marginTop: 22, paddingTop: 12, borderTop: "1px solid #cbd5e1", fontFamily: "Arial, sans-serif" }}>
                   <div style={{ width: 68, height: 68, borderRadius: "50%", border: "1.5px dashed #14532d", display: "grid", placeItems: "center", textAlign: "center", fontSize: 7.5, fontWeight: 800, color: "#14532d", lineHeight: 1.2, padding: 4 }}>
                     OFFICIAL SCHOOL DRY SEAL
                   </div>
-                  <div style={{ textAlign: "center" }}>
-                    <div style={{ fontSize: 8.5, fontWeight: 700, color: "#64748b", textTransform: "uppercase", marginBottom: 18 }}>Prepared / Attested by</div>
-                    <div style={{ borderTop: "1px solid #0f172a", paddingTop: 4, fontSize: 10.5, fontWeight: 700 }}>Guidance Counselor</div>
-                    <div style={{ fontSize: 9, color: "#475569" }}>Guidance Office</div>
-                  </div>
-                  <div style={{ textAlign: "center" }}>
-                    <div style={{ fontSize: 8.5, fontWeight: 700, color: "#64748b", textTransform: "uppercase", marginBottom: 18 }}>Noted &amp; Approved by</div>
-                    <div style={{ borderTop: "1px solid #0f172a", paddingTop: 4, fontSize: 10.5, fontWeight: 700 }}>College Dean / Principal</div>
-                    <div style={{ fontSize: 9, color: "#475569" }}>Marcelino Fule Memorial College</div>
+                  <div style={{ maxWidth: 260, justifySelf: "end", width: "100%", textAlign: "center" }}>
+                    <div style={{ fontSize: 8.5, fontWeight: 700, color: "#64748b", textTransform: "uppercase", marginBottom: pdfPreviewState.signatory?.signatureDataUrl ? 4 : 18 }}>
+                      Noted &amp; Approved by
+                    </div>
+                    {pdfPreviewState.signatory?.signatureDataUrl && (
+                      <img
+                        src={pdfPreviewState.signatory.signatureDataUrl}
+                        alt="Super Admin Signature"
+                        style={{ maxHeight: 36, maxWidth: 140, objectFit: "contain", display: "block", margin: "0 auto 2px" }}
+                      />
+                    )}
+                    <div style={{ borderTop: "1px solid #0f172a", paddingTop: 4, fontSize: 10.5, fontWeight: 700, textTransform: "uppercase" }}>
+                      {pdfPreviewState.signatory?.signatoryName || "Super Admin"}
+                    </div>
+                    <div style={{ fontSize: 9, color: "#475569" }}>
+                      {pdfPreviewState.signatory?.designation || "Super Administrator"}
+                    </div>
                   </div>
                 </div>
               </div>

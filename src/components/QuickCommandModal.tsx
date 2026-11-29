@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { ArrowRight, Compass, Keyboard, Search, UserRound, X } from "lucide-react";
 import { UnifiedModal } from "./PopupSystem";
 import { REPORT_ROLE_CONFIG, type ReportRole } from "../lib/reportNavigation";
@@ -110,6 +110,7 @@ function getScopedPages(roleKey: ReportRole): QuickPageItem[] {
 
 export default function QuickCommandModal() {
   const navigate = useNavigate();
+  const location = useLocation();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [students, setStudents] = useState<QuickStudent[]>([]);
@@ -180,9 +181,9 @@ export default function QuickCommandModal() {
       .slice(0, 8);
   }, [students, trimmed]);
 
-  const jumpTo = (path: string) => {
+  const jumpTo = (path: string, state?: Record<string, unknown>) => {
     closePalette();
-    navigate(path);
+    navigate(path, state ? { state } : undefined);
   };
 
   return (
@@ -241,7 +242,9 @@ export default function QuickCommandModal() {
             onKeyDown={(e) => {
               if (e.key === "Enter") {
                 if (matchingStudents.length > 0 && trimmed.length > 0) {
-                  jumpTo(`/profile/${matchingStudents[0].student_id}`);
+                  jumpTo(`/profile/${matchingStudents[0].student_id}`, {
+                    returnTo: location.pathname,
+                  });
                 } else if (matchingPages.length > 0) {
                   jumpTo(matchingPages[0].path);
                 }
@@ -271,7 +274,11 @@ export default function QuickCommandModal() {
                   key={s.student_id}
                   type="button"
                   className="svms-quick-row"
-                  onClick={() => jumpTo(`/profile/${s.student_id}`)}
+                  onClick={() =>
+                    jumpTo(`/profile/${s.student_id}`, {
+                      returnTo: location.pathname,
+                    })
+                  }
                 >
                   <span className="svms-quick-row-left">
                     <UserRound size={15} color="#12472d" aria-hidden="true" />

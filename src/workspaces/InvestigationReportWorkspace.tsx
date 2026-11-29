@@ -25,6 +25,7 @@ import StagePipelineRail from "../components/StagePipelineRail";
 import UnifiedSelect from "../components/UnifiedSelect";
 import { UnifiedDatePicker, UnifiedTimePicker } from "../components/UnifiedDateTimePicker";
 import { classifyCaseOffense, formatCaseReference } from "../lib/caseSeverity";
+import { formatYearSectionWithStrand } from "../lib/shsStrands";
 import { logActivity } from "../lib/logActivity";
 import { handleFormalNameInput } from "../lib/nameFormat";
 import { useModalClosing } from "../lib/useModalClosing";
@@ -1297,35 +1298,43 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
       const actor = sessionStorage.getItem("username") || localStorage.getItem("username") || "Super Admin";
       const parties: ResolvedCaseDossier["parties"] = [];
       if (summary?.complainant.fullName) {
+        const compLevel = formatYearSectionWithStrand(
+          summary.complainant.yearLevel,
+          undefined,
+          summary.complainant.section,
+          summary.complainant.department,
+        );
         parties.push({
           roleLabel: "Complainant",
           name: summary.complainant.fullName,
           studentNumber: summary.complainant.studentNumber,
           department: summary.complainant.department,
-          yearSection: [summary.complainant.yearLevel, summary.complainant.section].filter(Boolean).join(" / "),
+          yearSection: compLevel === "—" ? "" : compLevel,
           contact: summary.complainant.contactNumber || summary.complainant.email,
         });
       }
-      (summary?.victims || []).forEach((v) =>
+      (summary?.victims || []).forEach((v) => {
+        const vicLevel = formatYearSectionWithStrand(v.yearLevel, undefined, v.section, v.department);
         parties.push({
           roleLabel: "Victim",
           name: v.name,
           studentNumber: v.studentNumber,
           department: v.department,
-          yearSection: [v.yearLevel, v.section].filter(Boolean).join(" / "),
+          yearSection: vicLevel === "—" ? "" : vicLevel,
           contact: v.contactNumber,
-        }),
-      );
-      formData.respondents.forEach((r) =>
+        });
+      });
+      formData.respondents.forEach((r) => {
+        const respLevel = formatYearSectionWithStrand(r.yearLevel, undefined, r.section, r.department);
         parties.push({
           roleLabel: "Respondent",
           name: r.fullName,
           studentNumber: r.studentNumber,
           department: r.department,
-          yearSection: [r.yearLevel, r.section].filter(Boolean).join(" / "),
+          yearSection: respLevel === "—" ? "" : respLevel,
           contact: r.contactNumber || r.contactNo,
-        }),
-      );
+        });
+      });
       (summary?.witnesses || []).forEach((w) =>
         parties.push({
           roleLabel: w.role ? `Witness (${w.role})` : "Witness",
@@ -1786,7 +1795,7 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
                                   <SummaryGridItem label="Respondent Name" value={r.fullName} />
                                   <SummaryGridItem
                                     label="Level & Section"
-                                    value={[r.yearLevel, r.section].filter(Boolean).join(" / ")}
+                                    value={formatYearSectionWithStrand(r.yearLevel, undefined, r.section, r.department)}
                                   />
                                   <SummaryGridItem label="Department" value={r.department} />
                                 </div>

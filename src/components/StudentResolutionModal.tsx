@@ -21,9 +21,11 @@ import {
 } from "./RichResolutionEditor";
 import { logActivity } from "../lib/logActivity";
 import { UnifiedDatePicker } from "./UnifiedDateTimePicker";
+import TablePagination from "./TablePagination";
 import UnifiedSelect from "./UnifiedSelect";
 import { PopupAlertBanner } from "./PopupSystem";
 import { useModalClosing } from "../lib/useModalClosing";
+import { formatYearSectionWithStrand } from "../lib/shsStrands";
 
 export interface ResolutionModalTarget {
   student_id?: number | null;
@@ -71,10 +73,9 @@ function buildDefaultResolutionNarrative(
   const offenseListHtml = student.offenses
     .map(
       (o, idx) =>
-        `(${idx + 1}) <strong>${escapeNarrativeHtml(o.violation_type)}</strong>${
-          o.date_of_incident
-            ? ` on <strong>${escapeNarrativeHtml(formatShortDate(o.date_of_incident))}</strong>`
-            : ""
+        `(${idx + 1}) <strong>${escapeNarrativeHtml(o.violation_type)}</strong>${o.date_of_incident
+          ? ` on <strong>${escapeNarrativeHtml(formatShortDate(o.date_of_incident))}</strong>`
+          : ""
         }`,
     )
     .join("; ");
@@ -92,8 +93,7 @@ function buildDefaultResolutionNarrative(
       student.student_number || "N/A",
     )}</strong>), enrolled in <strong>${escapeNarrativeHtml(
       student.department || "College",
-    )}</strong> (${sectionText}), has accumulated <strong>${
-      student.offense_count
+    )}</strong> (${sectionText}), has accumulated <strong>${student.offense_count
     } recorded student code violations</strong>: ${offenseListHtml};</p>`,
     `<p ${paraStyle}>${tab}<strong>WHEREAS,</strong> the recurrence of <strong>three (3) or more offenses</strong> constitutes an elevated disciplinary pattern warranting formal <strong>Super Admin</strong> adjudication under the <strong>Student Code of Conduct</strong>;</p>`,
     `<p ${paraStyle}>${tab}<strong>NOW, THEREFORE, BE IT RESOLVED</strong> that <strong>${escapeNarrativeHtml(
@@ -239,6 +239,8 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
   const localDepartment = deptOverride ?? syncedPropDept;
   const [archiveQuery, setArchiveQuery] = useState("");
   const [debouncedArchiveQuery, setDebouncedArchiveQuery] = useState("");
+  const [archivePage, setArchivePage] = useState(1);
+  const [archivePageSize, setArchivePageSize] = useState(10);
   const [selectedKey, setSelectedKey] = useState<string>("");
 
   const [resolutionTitle, setResolutionTitle] = useState(
@@ -287,7 +289,7 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
       if (!offendersRes.ok) {
         throw new Error(
           offendersData.error ||
-            `Failed to load 3+ offense students (HTTP ${offendersRes.status}).`,
+          `Failed to load 3+ offense students (HTTP ${offendersRes.status}).`,
         );
       }
 
@@ -315,6 +317,7 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
     const timer = window.setTimeout(() => {
       setDeptOverride(null);
       setActiveTab("issue");
+      setArchivePage(1);
       setErrorMsg("");
       setSuccessMsg("");
 
@@ -396,6 +399,13 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
         String(r.disciplinary_action ?? "").toLowerCase().includes(q),
     );
   }, [resolutionsArchive, debouncedArchiveQuery]);
+
+  const archiveTotalPages = Math.max(1, Math.ceil(filteredArchive.length / archivePageSize));
+  const safeArchivePage = Math.min(archivePage, archiveTotalPages);
+  const paginatedArchive = useMemo(() => {
+    const start = (safeArchivePage - 1) * archivePageSize;
+    return filteredArchive.slice(start, start + archivePageSize);
+  }, [filteredArchive, safeArchivePage, archivePageSize]);
 
   const handleSelectStudent = (student: RepeatOffenderStudent) => {
     setSelectedKey(student.key);
@@ -623,6 +633,7 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
                     onChange={(e) => {
                       const nextDept = e.target.value;
                       setDeptOverride(nextDept);
+                      setArchivePage(1);
                       void loadResolutionWorkspace(nextDept);
                     }}
                   >
@@ -706,10 +717,12 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
                           <span>{selectedStudent.department}</span>
                           <span>&bull;</span>
                           <span>
-                            {selectedStudent.year_level || "N/A"}
-                            {selectedStudent.section && selectedStudent.section !== "N/A"
-                              ? ` · Sec. ${selectedStudent.section}`
-                              : ""}
+                            {formatYearSectionWithStrand(
+                              selectedStudent.year_level,
+                              selectedStudent.strand,
+                              selectedStudent.section === "N/A" ? "" : selectedStudent.section,
+                              selectedStudent.department,
+                            )}
                           </span>
                         </p>
                       </div>
@@ -782,15 +795,15 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
                           {selectedStudent.offenses.map((offense, idx) => {
                             const refLabel = offense.complaint_id
                               ? formatCaseReference(
-                                  offense.complaint_id,
-                                  offense.violation_type,
-                                  offense.specific_violation,
-                                )
+                                offense.complaint_id,
+                                offense.violation_type,
+                                offense.specific_violation,
+                              )
                               : `VIO-${offense.violation_id}`;
                             const hasDistinctDetail =
                               Boolean(offense.specific_violation) &&
                               offense.specific_violation!.trim().toLowerCase() !==
-                                offense.violation_type.trim().toLowerCase();
+                              offense.violation_type.trim().toLowerCase();
                             const isClosed = offense.status.toLowerCase() === "resolved";
                             return (
                               <div key={offense.violation_id} className="res-offense-row">
@@ -864,9 +877,8 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
                           <button
                             type="button"
                             key={preset}
-                            className={`res-preset-chip${
-                              disciplinaryAction === preset ? " is-active" : ""
-                            }`}
+                            className={`res-preset-chip${disciplinaryAction === preset ? " is-active" : ""
+                              }`}
                             onClick={() => handleApplyActionPreset(preset)}
                           >
                             {preset}
@@ -965,87 +977,107 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
                   aria-label="Search issued resolutions archive"
                   placeholder="Search resolution number, student, ID, or sanction..."
                   value={archiveQuery}
-                  onChange={(e) => setArchiveQuery(e.target.value)}
+                  onChange={(e) => {
+                    setArchiveQuery(e.target.value);
+                    setArchivePage(1);
+                  }}
                 />
               </div>
             </div>
 
-            <div className="res-archive-table-wrap">
-              {filteredArchive.length === 0 ? (
-                <div className="res-empty-state res-empty-lg">
-                  No disciplinary resolutions match the current archive view.
-                </div>
-              ) : (
-                <table className="res-archive-table">
-                  <colgroup>
-                    <col style={{ width: "16%" }} />
-                    <col style={{ width: "24%" }} />
-                    <col style={{ width: "29%" }} />
-                    <col style={{ width: "13%" }} />
-                    <col style={{ width: "18%" }} />
-                  </colgroup>
-                  <thead>
-                    <tr>
-                      <th>Resolution #</th>
-                      <th>Student</th>
-                      <th>Disciplinary Action</th>
-                      <th>Effective Date</th>
-                      <th style={{ textAlign: "right" }}>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredArchive.map((item) => (
-                      <tr key={item.resolution_id}>
-                        <td>
-                          <span className="res-issued-pill res-mono">{item.resolution_number}</span>
-                        </td>
-                        <td>
-                          <div className="res-archive-student">{item.student_name}</div>
-                          <div className="res-archive-sub">
-                            <span className="res-mono">{item.student_number || "N/A"}</span>
-                            <span>&bull;</span>
-                            <span>{item.department || "College"}</span>
-                          </div>
-                        </td>
-                        <td>
-                          <div className="res-archive-action-cell">{item.disciplinary_action}</div>
-                          <span className="res-offense-count-pill">
-                            {item.offense_count} Offenses
-                          </span>
-                        </td>
-                        <td className="res-mono" style={{ fontSize: 12, color: "#334155" }}>
-                          {formatShortDate(item.effective_date)}
-                        </td>
-                        <td style={{ textAlign: "right" }}>
-                          <div className="res-archive-row-actions">
-                            {item.student_id && (
+            <div className="res-archive-card">
+              <div className="res-archive-table-wrap">
+                {filteredArchive.length === 0 ? (
+                  <div className="res-empty-state res-empty-lg">
+                    No disciplinary resolutions match the current archive view.
+                  </div>
+                ) : (
+                  <table className="res-archive-table">
+                    <colgroup>
+                      <col style={{ width: "16%" }} />
+                      <col style={{ width: "24%" }} />
+                      <col style={{ width: "29%" }} />
+                      <col style={{ width: "13%" }} />
+                      <col style={{ width: "18%" }} />
+                    </colgroup>
+                    <thead>
+                      <tr>
+                        <th>Resolution #</th>
+                        <th>Student</th>
+                        <th>Disciplinary Action</th>
+                        <th>Effective Date</th>
+                        <th style={{ textAlign: "right" }}>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {paginatedArchive.map((item) => (
+                        <tr key={item.resolution_id}>
+                          <td>
+                            <span className="res-issued-pill res-mono">{item.resolution_number}</span>
+                          </td>
+                          <td>
+                            <div className="res-archive-student">{item.student_name}</div>
+                            <div className="res-archive-sub">
+                              <span className="res-mono">{item.student_number || "N/A"}</span>
+                              <span>&bull;</span>
+                              <span>{item.department || "College"}</span>
+                            </div>
+                          </td>
+                          <td>
+                            <div className="res-archive-action-cell">{item.disciplinary_action}</div>
+                            <span className="res-offense-count-pill">
+                              {item.offense_count} Offenses
+                            </span>
+                          </td>
+                          <td className="res-mono" style={{ fontSize: 12, color: "#334155" }}>
+                            {formatShortDate(item.effective_date)}
+                          </td>
+                          <td style={{ textAlign: "right" }}>
+                            <div className="res-archive-row-actions">
+                              {item.student_id && (
+                                <button
+                                  type="button"
+                                  className="res-btn-secondary res-btn-icon"
+                                  title="Open student profile"
+                                  aria-label={`Open profile for ${item.student_name}`}
+                                  onClick={() => handleOpenStudentRecord(item.student_id)}
+                                >
+                                  <UserRound size={14} aria-hidden="true" />
+                                </button>
+                              )}
                               <button
                                 type="button"
-                                className="res-btn-secondary res-btn-icon"
-                                title="Open student profile"
-                                aria-label={`Open profile for ${item.student_name}`}
-                                onClick={() => handleOpenStudentRecord(item.student_id)}
+                                className="res-btn-primary res-btn-sm"
+                                disabled={downloadingId === item.resolution_id}
+                                onClick={() => void handleDownloadArchivedPdf(item)}
                               >
-                                <UserRound size={14} aria-hidden="true" />
+                                <Download size={13} aria-hidden="true" />
+                                <span>
+                                  {downloadingId === item.resolution_id ? "Generating..." : "PDF"}
+                                </span>
                               </button>
-                            )}
-                            <button
-                              type="button"
-                              className="res-btn-primary res-btn-sm"
-                              disabled={downloadingId === item.resolution_id}
-                              onClick={() => void handleDownloadArchivedPdf(item)}
-                            >
-                              <Download size={13} aria-hidden="true" />
-                              <span>
-                                {downloadingId === item.resolution_id ? "Generating..." : "PDF"}
-                              </span>
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+
+              {filteredArchive.length > 0 && (
+                <TablePagination
+                  currentPage={safeArchivePage}
+                  totalItems={filteredArchive.length}
+                  pageSize={archivePageSize}
+                  pageSizeOptions={[10, 25, 50]}
+                  itemLabel="resolutions"
+                  onPageChange={setArchivePage}
+                  onPageSizeChange={(nextSize) => {
+                    setArchivePageSize(nextSize);
+                    setArchivePage(1);
+                  }}
+                />
               )}
             </div>
           </div>

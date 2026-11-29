@@ -30,6 +30,34 @@ function getSubAdminLandingRoute() {
   return "/";
 }
 
+function normalizeGuardDeptKey(raw?: string | null): string {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s.includes("elem")) return "elementary";
+  if (s.includes("junior")) return "junior high";
+  if (s.includes("senior")) return "senior high";
+  if (s.includes("college")) return "college";
+  return "";
+}
+
+export function SubAdminDepartmentGuard({
+  expectedDepartment,
+  children,
+}: {
+  expectedDepartment: "Elementary" | "Junior High School" | "Senior High School" | "College";
+  children: ReactNode;
+}) {
+  const role = (sessionStorage.getItem("role") || "").trim().toLowerCase().replace(/[-\s]+/g, "_");
+  const isSubAdmin = role === "sub_admin" || role === "subadmin";
+  if (isSubAdmin) {
+    const assigned = normalizeGuardDeptKey(sessionStorage.getItem("department"));
+    const expected = normalizeGuardDeptKey(expectedDepartment);
+    if (assigned && expected && assigned !== expected) {
+      return <Navigate to={getSubAdminLandingRoute()} replace />;
+    }
+  }
+  return <>{children}</>;
+}
+
 export function SuperAdminOnly({ children }: { children: ReactNode }) {
   const role = (sessionStorage.getItem("role") || "").trim().toLowerCase().replace(/[-\s]+/g, "_");
   const isSubAdmin = role === "sub_admin" || role === "subadmin";
