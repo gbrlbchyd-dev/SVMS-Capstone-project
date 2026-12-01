@@ -22,6 +22,7 @@ import CaseReferencePill from "../components/CaseReferencePill";
 import ExportMenuButton from "../components/ExportMenuButton";
 import { FloatingPopupToast, PopupAlertBanner, UnifiedModal } from "../components/PopupSystem";
 import ReportShellHeader from "../components/ReportShellHeader";
+import RowActionMenu from "../components/RowActionMenu";
 import TablePagination from "../components/TablePagination";
 import UnifiedSelect from "../components/UnifiedSelect";
 import {
@@ -112,8 +113,14 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
   const [appealDraftNotes, setAppealDraftNotes] = useState<string>("");
   const [savingAppeal, setSavingAppeal] = useState(false);
   const [appealFeedback, setAppealFeedback] = useState<{ kind: "success" | "error"; text: string } | null>(null);
+  const [pendingAppealFocus, setPendingAppealFocus] = useState(false);
+  const appealSectionRef = useRef<HTMLDivElement>(null);
 
-  const openDossierPreview = (dossier: ResolvedCaseDossier, groupList?: ResolvedCaseDossier[]) => {
+  const openDossierPreview = (
+    dossier: ResolvedCaseDossier,
+    groupList?: ResolvedCaseDossier[],
+    focusAppeal = false,
+  ) => {
     setPreviewDossier(dossier);
     setPreviewGroupDossiers(groupList && groupList.length > 1 ? groupList : []);
     setAppealDraftStatus(
@@ -124,7 +131,17 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
     setAppealDraftBody(dossier.appealBody || "School Head");
     setAppealDraftNotes(dossier.appealNotes || "");
     setAppealFeedback(null);
+    setPendingAppealFocus(focusAppeal);
   };
+
+  useEffect(() => {
+    if (!previewDossier || !pendingAppealFocus) return;
+    const timer = window.setTimeout(() => {
+      appealSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      setPendingAppealFocus(false);
+    }, 90);
+    return () => window.clearTimeout(timer);
+  }, [previewDossier, pendingAppealFocus]);
 
   const handleSaveCaseAppeal = async () => {
     if (!previewDossier || previewDossier.complaintId <= 0 || savingAppeal) return;
@@ -201,7 +218,7 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
     setSearch("");
     setPageState({ role, page: 1 });
   });
-  const [pageSize, setPageSize] = useState(25);
+  const [pageSize, setPageSize] = useState(10);
   const tableScrollRef = useRef<HTMLDivElement>(null);
   const { railCollapsed, toggleRail, dense, toggleDense } = useTableLayoutPrefs("resolved-cases");
 
@@ -958,13 +975,13 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                 <div ref={tableScrollRef} className="rpt-table-scroll rpt-table-scroll--paged">
                   <table className={`rpt-table rpt-table--wide rpt-table--sv${dense ? " is-dense" : ""}`}>
                     <colgroup>
-                      <col style={{ width: isSuperAdmin ? "13.5%" : "15%" }} />
-                      <col style={{ width: isSuperAdmin ? "20.5%" : "23.5%" }} />
-                      <col style={{ width: isSuperAdmin ? "11.5%" : "14%" }} />
-                      {isSuperAdmin && <col style={{ width: "10%" }} />}
-                      <col style={{ width: isSuperAdmin ? "12.5%" : "15%" }} />
-                      <col style={{ width: isSuperAdmin ? "14%" : "15%" }} />
-                      <col style={{ width: isSuperAdmin ? "18%" : "17.5%" }} />
+                      <col style={{ width: isSuperAdmin ? "14%" : "15.5%" }} />
+                      <col style={{ width: isSuperAdmin ? "22.5%" : "25.5%" }} />
+                      <col style={{ width: isSuperAdmin ? "12%" : "14.5%" }} />
+                      {isSuperAdmin && <col style={{ width: "10.5%" }} />}
+                      <col style={{ width: isSuperAdmin ? "14%" : "16.5%" }} />
+                      <col style={{ width: isSuperAdmin ? "13.5%" : "14%" }} />
+                      <col style={{ width: isSuperAdmin ? "13.5%" : "14%" }} />
                     </colgroup>
                     <thead>
                       <tr>
@@ -991,7 +1008,7 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                             setPage(1);
                           }}
                         />
-                        <th style={{ textAlign: "right", padding: "11px 12px 11px 6px" }}>Soft Copy</th>
+                        <th style={{ textAlign: "right", padding: "11px 12px 11px 6px" }}>Action</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1039,6 +1056,10 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                         paginatedGroups.map((grp) => {
                           const dossier = grp.leadDossier;
                           const caseCount = grp.dossiers.length;
+                          const profileId = resolveStudentProfileId(dossier);
+                          const hasAppeal = Boolean(dossier.appealStatus && dossier.appealStatus !== "None");
+                          const outcomeLabel = dossier.recommendedAction || dossier.status || "Resolved";
+                          const isFormalSanction = /(suspend|suspension|expel|expulsion|dismiss|probation|community service|counsel|conference|transfer|drop|restitution|serious|grave)/i.test(outcomeLabel);
                           const theme = classifyCaseOffense(
                             dossier.category,
                             dossier.complaintDetails,
@@ -1093,18 +1114,29 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                               </td>
                               {isSuperAdmin && (
                                 <td style={{ padding: "11px 6px" }}>
-                                  <DepartmentPill department={dossier.department} />
+                                  {departmentFilter !== "all" ? (
+                                    <span className="svms-baseline-muted">{dossier.department}</span>
+                                  ) : (
+                                    <DepartmentPill department={dossier.department} />
+                                  )}
                                 </td>
                               )}
                               <td style={{ padding: "9px 8px" }}>
                                 <div style={{ display: "flex", flexDirection: "column", gap: 4, alignItems: "flex-start" }}>
-                                  <span
-                                    className="rpt-badge rpt-badge--resolved rpt-badge--clamp"
-                                    title={dossier.recommendedAction || dossier.status}
-                                  >
-                                    {dossier.recommendedAction || dossier.status}
-                                  </span>
-                                  {dossier.appealStatus && dossier.appealStatus !== "None" && (
+                                  {isFormalSanction || hasAppeal ? (
+                                    <span
+                                      className="rpt-badge rpt-badge--resolved rpt-badge--clamp"
+                                      title={outcomeLabel}
+                                    >
+                                      {outcomeLabel}
+                                    </span>
+                                  ) : (
+                                    <span className="svms-baseline-text" title={outcomeLabel}>
+                                      <CheckCircle2 size={13} color="#047857" aria-hidden="true" />
+                                      <span>{outcomeLabel}</span>
+                                    </span>
+                                  )}
+                                  {hasAppeal && (
                                     <span
                                       className="rpt-badge"
                                       style={{
@@ -1131,53 +1163,49 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                               <td className="rpt-cell-mono" style={{ padding: "11px 8px" }}>
                                 {formatDateShort(dossier.dateResolved || dossier.dateFiled)}
                               </td>
-                              <td style={{ textAlign: "right", whiteSpace: "nowrap", padding: "11px 12px 11px 6px" }}>
-                                <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                                  {(() => {
-                                    const profileId = resolveStudentProfileId(dossier);
-                                    return profileId ? (
-                                      <button
-                                        type="button"
-                                        className="rpt-btn rpt-btn-ghost rpt-btn-sm rpt-sv-icon-btn"
-                                        title="View student disciplinary profile"
-                                        aria-label={`View student profile for ${dossier.respondentSummary}`}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          openStudentProfile(profileId);
-                                        }}
-                                      >
-                                        <UserRound size={13} color="#047857" />
-                                      </button>
-                                    ) : null;
-                                  })()}
-                                  <button
-                                    type="button"
-                                    className="rpt-btn rpt-btn-ghost rpt-btn-sm"
-                                    style={{ padding: "4px 7px" }}
-                                    title={caseCount > 1 ? `Inspect all ${caseCount} resolved cases` : "Inspect full resolved dossier"}
-                                    aria-label={`View soft copy dossier for ${dossier.caseRef}`}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      openDossierPreview(dossier, grp.dossiers);
-                                    }}
-                                  >
-                                    <Eye size={13} color="#047857" />
-                                    <span>View</span>
-                                  </button>
+                              <td
+                                style={{ textAlign: "right", whiteSpace: "nowrap", padding: "11px 12px 11px 6px" }}
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <div className="svms-row-actions">
                                   <button
                                     type="button"
                                     className="rpt-btn rpt-btn-secondary rpt-btn-sm"
-                                    style={{ padding: "4px 8px" }}
-                                    disabled={exportingId !== null}
-                                    aria-label={`Download PDF soft copy for ${dossier.caseRef}`}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      void handleDownloadCaseSoftCopy(dossier);
-                                    }}
+                                    title={caseCount > 1 ? `Inspect all ${caseCount} resolved cases` : "Inspect full resolved dossier"}
+                                    aria-label={`View soft copy dossier for ${dossier.caseRef}`}
+                                    onClick={() => openDossierPreview(dossier, grp.dossiers)}
                                   >
-                                    <Download size={13} color="#047857" />
-                                    <span>{exportingId === dossier.complaintId ? "..." : "PDF"}</span>
+                                    <Eye size={13} color="#047857" aria-hidden="true" />
+                                    <span>View</span>
                                   </button>
+                                  <RowActionMenu
+                                    ariaLabel={`More actions for ${dossier.caseRef}`}
+                                    items={[
+                                      {
+                                        key: "pdf",
+                                        label: exportingId === dossier.complaintId ? "Generating PDF..." : "Download PDF Soft Copy",
+                                        icon: <Download size={14} aria-hidden="true" />,
+                                        disabled: exportingId !== null,
+                                        onSelect: () => void handleDownloadCaseSoftCopy(dossier),
+                                      },
+                                      {
+                                        key: "profile",
+                                        label: "Open Student Profile",
+                                        icon: <UserRound size={14} aria-hidden="true" />,
+                                        hidden: !profileId,
+                                        onSelect: () => {
+                                          if (profileId) openStudentProfile(profileId);
+                                        },
+                                      },
+                                      {
+                                        key: "appeal",
+                                        label: "Manage Appeal",
+                                        icon: <ShieldAlert size={14} aria-hidden="true" />,
+                                        hidden: !(dossier.complaintId > 0),
+                                        onSelect: () => openDossierPreview(dossier, grp.dossiers, true),
+                                      },
+                                    ]}
+                                  />
                                 </div>
                               </td>
                             </tr>
@@ -1185,6 +1213,10 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                         })
                       ) : (
                         paginatedCases.map((dossier) => {
+                          const profileId = resolveStudentProfileId(dossier);
+                          const hasAppeal = Boolean(dossier.appealStatus && dossier.appealStatus !== "None");
+                          const outcomeLabel = dossier.recommendedAction || dossier.status || "Resolved";
+                          const isFormalSanction = /(suspend|suspension|expel|expulsion|dismiss|probation|community service|counsel|conference|transfer|drop|restitution|serious|grave)/i.test(outcomeLabel);
                           const theme = classifyCaseOffense(
                             dossier.category,
                             dossier.complaintDetails,
@@ -1229,18 +1261,29 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                               </td>
                               {isSuperAdmin && (
                                 <td style={{ padding: "11px 6px" }}>
-                                  <DepartmentPill department={dossier.department} />
+                                  {departmentFilter !== "all" ? (
+                                    <span className="svms-baseline-muted">{dossier.department}</span>
+                                  ) : (
+                                    <DepartmentPill department={dossier.department} />
+                                  )}
                                 </td>
                               )}
                               <td style={{ padding: "9px 8px" }}>
                                 <div style={{ display: "flex", flexDirection: "column", gap: 4, alignItems: "flex-start" }}>
-                                  <span
-                                    className="rpt-badge rpt-badge--resolved rpt-badge--clamp"
-                                    title={dossier.recommendedAction || dossier.status}
-                                  >
-                                    {dossier.recommendedAction || dossier.status}
-                                  </span>
-                                  {dossier.appealStatus && dossier.appealStatus !== "None" && (
+                                  {isFormalSanction || hasAppeal ? (
+                                    <span
+                                      className="rpt-badge rpt-badge--resolved rpt-badge--clamp"
+                                      title={outcomeLabel}
+                                    >
+                                      {outcomeLabel}
+                                    </span>
+                                  ) : (
+                                    <span className="svms-baseline-text" title={outcomeLabel}>
+                                      <CheckCircle2 size={13} color="#047857" aria-hidden="true" />
+                                      <span>{outcomeLabel}</span>
+                                    </span>
+                                  )}
+                                  {hasAppeal && (
                                     <span
                                       className="rpt-badge"
                                       style={{
@@ -1267,53 +1310,49 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                               <td className="rpt-cell-mono" style={{ padding: "11px 8px" }}>
                                 {formatDateShort(dossier.dateResolved || dossier.dateFiled)}
                               </td>
-                              <td style={{ textAlign: "right", whiteSpace: "nowrap", padding: "11px 12px 11px 6px" }}>
-                                <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                                  {(() => {
-                                    const profileId = resolveStudentProfileId(dossier);
-                                    return profileId ? (
-                                      <button
-                                        type="button"
-                                        className="rpt-btn rpt-btn-ghost rpt-btn-sm rpt-sv-icon-btn"
-                                        title="View student disciplinary profile"
-                                        aria-label={`View student profile for ${dossier.respondentSummary}`}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          openStudentProfile(profileId);
-                                        }}
-                                      >
-                                        <UserRound size={13} color="#047857" />
-                                      </button>
-                                    ) : null;
-                                  })()}
-                                  <button
-                                    type="button"
-                                    className="rpt-btn rpt-btn-ghost rpt-btn-sm"
-                                    style={{ padding: "4px 7px" }}
-                                    title="Inspect full resolved dossier"
-                                    aria-label={`View soft copy dossier for ${dossier.caseRef}`}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      openDossierPreview(dossier);
-                                    }}
-                                  >
-                                    <Eye size={13} color="#047857" />
-                                    <span>View</span>
-                                  </button>
+                              <td
+                                style={{ textAlign: "right", whiteSpace: "nowrap", padding: "11px 12px 11px 6px" }}
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <div className="svms-row-actions">
                                   <button
                                     type="button"
                                     className="rpt-btn rpt-btn-secondary rpt-btn-sm"
-                                    style={{ padding: "4px 8px" }}
-                                    disabled={exportingId !== null}
-                                    aria-label={`Download PDF soft copy for ${dossier.caseRef}`}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      void handleDownloadCaseSoftCopy(dossier);
-                                    }}
+                                    title="Inspect full resolved dossier"
+                                    aria-label={`View soft copy dossier for ${dossier.caseRef}`}
+                                    onClick={() => openDossierPreview(dossier)}
                                   >
-                                    <Download size={13} color="#047857" />
-                                    <span>{exportingId === dossier.complaintId ? "..." : "PDF"}</span>
+                                    <Eye size={13} color="#047857" aria-hidden="true" />
+                                    <span>View</span>
                                   </button>
+                                  <RowActionMenu
+                                    ariaLabel={`More actions for ${dossier.caseRef}`}
+                                    items={[
+                                      {
+                                        key: "pdf",
+                                        label: exportingId === dossier.complaintId ? "Generating PDF..." : "Download PDF Soft Copy",
+                                        icon: <Download size={14} aria-hidden="true" />,
+                                        disabled: exportingId !== null,
+                                        onSelect: () => void handleDownloadCaseSoftCopy(dossier),
+                                      },
+                                      {
+                                        key: "profile",
+                                        label: "Open Student Profile",
+                                        icon: <UserRound size={14} aria-hidden="true" />,
+                                        hidden: !profileId,
+                                        onSelect: () => {
+                                          if (profileId) openStudentProfile(profileId);
+                                        },
+                                      },
+                                      {
+                                        key: "appeal",
+                                        label: "Manage Appeal",
+                                        icon: <ShieldAlert size={14} aria-hidden="true" />,
+                                        hidden: !(dossier.complaintId > 0),
+                                        onSelect: () => openDossierPreview(dossier, undefined, true),
+                                      },
+                                    ]}
+                                  />
                                 </div>
                               </td>
                             </tr>
@@ -1691,7 +1730,7 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                 </div>
 
                 {previewDossier.complaintId > 0 && (
-                  <div className="svms-popup-section">
+                  <div ref={appealSectionRef} className="svms-popup-section">
                     <div className="svms-popup-section-head">
                       <h3 className="svms-popup-section-title">
                         Appeals &amp; Escalation Review ({previewDossier.appealStatus || "None"})

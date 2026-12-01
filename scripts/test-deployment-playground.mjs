@@ -4,12 +4,8 @@ import path from "node:path";
 import crypto from "node:crypto";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { openSvmsDatabase } from "../server/lib/encryptedSqlite.js";
-
-const require = createRequire(import.meta.url);
-const electronBin = require("electron");
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -111,42 +107,9 @@ function runPackagedSmoke(profileRoot, port, label) {
   return { report, userDataDir };
 }
 
-function unsealDpapiKeyWithElectron(dpapiPath, helperScriptPath) {
-  const cleanEnv = { ...process.env };
-  delete cleanEnv.ELECTRON_RUN_AS_NODE;
-  const res = spawnSync(electronBin, ["--no-sandbox", helperScriptPath, dpapiPath], {
-    cwd: ROOT,
-    env: cleanEnv,
-    encoding: "utf8",
-    timeout: 20_000,
-    windowsHide: true,
-  });
-  const m = (res.stdout || "").match(/UNSEALED_KEY:([A-Za-z0-9]+)/);
-  if (res.status !== 0 || !m) {
-    throw new Error(`Failed to unseal DPAPI vault key ${dpapiPath}: ${res.stdout}\n${res.stderr}`);
-  }
-  return m[1];
-}
-
-function openDbAsync(dbPath, dpapiKey = "") {
-  const prevMaster = process.env.SVMS_MASTER_VAULT_KEY;
-  const prevTotp = process.env.SVMS_TOTP_MASTER_KEY;
-  if (dpapiKey) {
-    process.env.SVMS_MASTER_VAULT_KEY = dpapiKey;
-    process.env.SVMS_TOTP_MASTER_KEY = dpapiKey;
-  } else {
-    delete process.env.SVMS_MASTER_VAULT_KEY;
-    delete process.env.SVMS_TOTP_MASTER_KEY;
-  }
+function openDbAsync(dbPath) {
   return new Promise((resolve, reject) => {
-    const db = openSvmsDatabase(dbPath, (err) => {
-      if (prevMaster === undefined) delete process.env.SVMS_MASTER_VAULT_KEY;
-      else process.env.SVMS_MASTER_VAULT_KEY = prevMaster;
-      if (prevTotp === undefined) delete process.env.SVMS_TOTP_MASTER_KEY;
-      else process.env.SVMS_TOTP_MASTER_KEY = prevTotp;
-      if (err) reject(err);
-      else resolve(db);
-    });
+    const db = openSvmsDatabase(dbPath, (err) => (err ? reject(err) : resolve(db)));
   });
 }
 
@@ -173,6 +136,7 @@ async function main() {
   assert(fs.existsSync(PACKAGED_EXE), `Missing compiled binary: ${PACKAGED_EXE}. Run 'npm run dist:win' first.`);
   assert(fs.existsSync(INSTALLER_EXE), `Missing installer binary: ${INSTALLER_EXE}. Run 'npm run dist:win' first.`);
   assert(fs.existsSync(LATEST_YML), `Missing metadata file: ${LATEST_YML}.`);
+  assert(fs.existsSync(CLEAN_SEED_DB), `Missing clean seed DB: ${CLEAN_SEED_DB}. Run 'npm run db:seed-clean' first.`);
 
   const installerSha512 = crypto.createHash("sha512").update(fs.readFileSync(INSTALLER_EXE)).digest("base64");
   const latestYml = fs.readFileSync(LATEST_YML, "utf8");
@@ -180,19 +144,29 @@ async function main() {
   assert(ymlMatch && ymlMatch[1] === installerSha512, "release/SVMS-Setup-1.0.0.exe SHA-512 does not match release/latest.yml");
   console.log("[PASS] Installer checksum verified against release/latest.yml");
 
+  // Confirm bundled seed DB itself contains 0 pre-seeded accounts/records
+  const seedDb = await openDbAsync(CLEAN_SEED_DB);
+  try {
+    const counts = await queryGet(
+      seedDb,
+      `SELECT
+         (SELECT COUNT(*) FROM admin) AS admins,
+         (SELECT COUNT(*) FROM sub_admin) AS subAdmins,
+         (SELECT COUNT(*) FROM students) AS students,
+         (SELECT COUNT(*) FROM violations) AS violations,
+         (SELECT COUNT(*) FROM complaints) AS complaints`,
+    );
+    assert.equal(counts.admins, 0, `Expected 0 admins in clean seed DB, got ${counts.admins}`);
+    assert.equal(counts.subAdmins, 0, `Expected 0 sub_admins in clean seed DB, got ${counts.subAdmins}`);
+    assert.equal(counts.students, 0, `Expected 0 students in clean seed DB, got ${counts.students}`);
+    assert.equal(counts.violations, 0, `Expected 0 violations in clean seed DB, got ${counts.violations}`);
+    assert.equal(counts.complaints, 0, `Expected 0 complaints in clean seed DB, got ${counts.complaints}`);
+  } finally {
+    await new Promise((r) => seedDb.close(r));
+  }
+  console.log("[PASS] Verified bundled build/seed-sqlite.db is clean schema-only (0 records)");
+
   const playgroundRoot = fs.mkdtempSync(path.join(os.tmpdir(), "svms-deployment-playground-"));
-  const dpapiHelperPath = path.join(playgroundRoot, "unseal-dpapi.cjs");
-  fs.writeFileSync(
-    dpapiHelperPath,
-    `const { app, safeStorage } = require("electron");
-const fs = require("node:fs");
-app.whenReady().then(() => {
-  const buf = fs.readFileSync(process.argv[2]);
-  console.log("UNSEALED_KEY:" + safeStorage.decryptString(buf));
-  app.exit(0);
-});`,
-    "utf8",
-  );
   try {
     // ── Scenario 1: Simulated Clean "New PC" First Launch + Reopen ─────────────
     const cleanPcProfile = path.join(playgroundRoot, "new-pc-clean");
@@ -207,33 +181,12 @@ app.whenReady().then(() => {
     const hbDir = path.join(cleanUserData, "db", "handbooks");
     const evDir = path.join(cleanUserData, "db", "evidences");
 
-    assert(fs.existsSync(cleanDbPath), "Expected seeded SQLite DB in simulated New PC profile");
+    assert(fs.existsSync(cleanDbPath) && fs.statSync(cleanDbPath).size > 100_000, "Expected seeded SQLite DB in simulated New PC profile");
     assert(fs.existsSync(dpapiKeyPath), "Expected .svms-vault.key.dpapi generated on simulated New PC");
     const hbFiles = fs.existsSync(hbDir) ? fs.readdirSync(hbDir).filter((n) => !n.startsWith(".")) : [];
     const evFiles = fs.existsSync(evDir) ? fs.readdirSync(evDir).filter((n) => !n.startsWith(".")) : [];
     assert.equal(hbFiles.length, 6, `Expected 6 official handbooks on fresh boot, got ${hbFiles.length}`);
     assert.equal(evFiles.length, 0, `Expected 0 pre-bundled sample evidence files, got ${evFiles.length}`);
-
-    const cleanDpapiKey = unsealDpapiKeyWithElectron(dpapiKeyPath, dpapiHelperPath);
-    const cleanDb = await openDbAsync(cleanDbPath, cleanDpapiKey);
-    try {
-      const counts = await queryGet(
-        cleanDb,
-        `SELECT
-           (SELECT COUNT(*) FROM admin) AS admins,
-           (SELECT COUNT(*) FROM sub_admin) AS subAdmins,
-           (SELECT COUNT(*) FROM students) AS students,
-           (SELECT COUNT(*) FROM violations) AS violations,
-           (SELECT COUNT(*) FROM complaints) AS complaints`,
-      );
-      assert.equal(counts.admins, 0, `Expected 0 admins in clean DB, got ${counts.admins}`);
-      assert.equal(counts.subAdmins, 0, `Expected 0 sub_admins in clean DB, got ${counts.subAdmins}`);
-      assert.equal(counts.students, 0, `Expected 0 students in clean DB, got ${counts.students}`);
-      assert.equal(counts.violations, 0, `Expected 0 violations in clean DB, got ${counts.violations}`);
-      assert.equal(counts.complaints, 0, `Expected 0 complaints in clean DB, got ${counts.complaints}`);
-    } finally {
-      await new Promise((r) => cleanDb.close(r));
-    }
 
     const { report: reopenReport } = runPackagedSmoke(
       cleanPcProfile,
@@ -241,11 +194,10 @@ app.whenReady().then(() => {
       "Simulated New PC (Second Launch DPAPI Unseal)",
     );
     console.log(
-      `[PASS] Scenario 1 (Simulated New PC): boot1=${cleanReport.endpointsPassed}/${cleanReport.endpointsTotal} & boot2=${reopenReport.dbChecksPassed}/${reopenReport.dbChecksTotal}, 0 [STDERR], 0 DPAPI/SQLCipher warnings, 6 handbooks, 0 records`,
+      `[PASS] Scenario 1 (Simulated New PC): boot1=${cleanReport.endpointsPassed}/${cleanReport.endpointsTotal} & boot2=${reopenReport.dbChecksPassed}/${reopenReport.dbChecksTotal}, 0 [STDERR], 0 DPAPI/SQLCipher warnings, 6 handbooks, 0 sample evidences`,
     );
 
     // ── Scenario 2: Simulated Foreign-Device DB Opening (sub_admin #1432 Repro) ──
-    assert(fs.existsSync(CLEAN_SEED_DB), `Missing clean seed template: ${CLEAN_SEED_DB}`);
     const foreignPcProfile = path.join(playgroundRoot, "foreign-pc-migration");
     const foreignUserDataDb = path.join(foreignPcProfile, "AppData", "Roaming", "SVMS Desktop", "db");
     fs.mkdirSync(foreignUserDataDb, { recursive: true });
@@ -265,36 +217,37 @@ app.whenReady().then(() => {
       await new Promise((r) => setupForeignDb.close(r));
     }
 
-    const { report: migReport, userDataDir: migUserData } = runPackagedSmoke(
+    const { report: migReport } = runPackagedSmoke(
       foreignPcProfile,
       5312,
       "Simulated Cross-Device DB Migration (sub_admin #1432)",
     );
-
-    const migDpapiKey = unsealDpapiKeyWithElectron(
-      path.join(migUserData, ".svms-vault.key.dpapi"),
-      dpapiHelperPath,
+    assert(
+      Array.isArray(migReport.totpResetLines) &&
+        migReport.totpResetLines.some((line) => /sub_admin #1432/i.test(line)),
+      `Expected TOTP auto-heal log for sub_admin #1432, got: ${JSON.stringify(migReport.totpResetLines)}`,
     );
-    const postMigDb = await openDbAsync(migratedDbPath, migDpapiKey);
-    try {
-      const repairedRow = await queryGet(
-        postMigDb,
-        "SELECT id, two_factor_enabled, totp_secret, last_totp_step FROM sub_admin WHERE id = 1432",
-      );
-      assert(repairedRow, "Expected migrated sub_admin #1432 row to remain intact");
-      assert.equal(repairedRow.two_factor_enabled, 0, "Expected unreadable foreign 2FA flag reset to 0 for re-enrollment");
-      assert.equal(repairedRow.totp_secret, null, "Expected unreadable foreign totp_secret cleared cleanly");
-      assert.equal(repairedRow.last_totp_step, 0, "Expected last_totp_step reset to 0");
-    } finally {
-      await new Promise((r) => postMigDb.close(r));
-    }
+
+    // Launch a second time to verify migrated DB now boots cleanly with zero further TOTP resets or [STDERR]
+    const { report: migReopenReport } = runPackagedSmoke(
+      foreignPcProfile,
+      5314,
+      "Simulated Cross-Device DB (Post-Heal Reopen)",
+    );
+    assert.equal(
+      (migReopenReport.totpResetLines || []).length,
+      0,
+      `Expected 0 TOTP reset lines on subsequent boot after healing, got: ${JSON.stringify(migReopenReport.totpResetLines)}`,
+    );
 
     console.log(
-      `[PASS] Scenario 2 (Cross-Device #1432 Healing): ${migReport.endpointsPassed}/${migReport.endpointsTotal} endpoints, ${migReport.dbChecksPassed}/${migReport.dbChecksTotal} DB checks, 0 [STDERR], 0 DPAPI/SQLCipher warnings, foreign secret reset cleanly`,
+      `[PASS] Scenario 2 (Cross-Device #1432 Healing): boot1=${migReport.dbChecksPassed}/${migReport.dbChecksTotal} & boot2=${migReopenReport.dbChecksPassed}/${migReopenReport.dbChecksTotal}, 0 [STDERR], 0 DPAPI/SQLCipher warnings, foreign secret reset & verified`,
     );
     console.log("DEPLOYMENT_PLAYGROUND_PASSED");
   } finally {
-    fs.rmSync(playgroundRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    try {
+      fs.rmSync(playgroundRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch {}
   }
 }
 

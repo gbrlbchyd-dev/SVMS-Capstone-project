@@ -1479,6 +1479,9 @@ async function createMainWindow() {
           /dpapi|sqlcipher|cipher|vault|skipped migrating|failed to decrypt/i.test(entry.message),
         )
         .map((entry) => `[${entry.level}] ${entry.message}`);
+      const totpResetLines = backendLogs
+        .filter((entry) => entry.level === "STDOUT" && /\[TOTP\] Reset unreadable cross-device secret/i.test(entry.message))
+        .map((entry) => entry.message);
       console.log("SMOKE_TEST_REPORT:" + JSON.stringify({
         ok: report.ok,
         totalDurationMs: report.totalDurationMs,
@@ -1490,6 +1493,7 @@ async function createMainWindow() {
         stderrCount: stderrLines.length,
         stderrLines: stderrLines.slice(-20),
         dpapiOrSqlCipherWarnings: dpapiOrSqlCipherWarnings.slice(-20),
+        totpResetLines: totpResetLines.slice(-20),
       }));
       destroySystemTray();
       stopBackendServer();

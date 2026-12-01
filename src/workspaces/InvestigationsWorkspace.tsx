@@ -4,14 +4,17 @@ import {
   ArrowRight,
   BarChart3,
   CheckCircle2,
+  Copy,
   FolderSearch,
   HelpCircle,
   RotateCcw,
   Search,
+  UserRound,
 } from "lucide-react";
 import AppHeader from "../components/AppHeader";
 import CaseReferencePill from "../components/CaseReferencePill";
 import ReportShellHeader from "../components/ReportShellHeader";
+import RowActionMenu from "../components/RowActionMenu";
 import TablePagination from "../components/TablePagination";
 import UnifiedSelect from "../components/UnifiedSelect";
 import {
@@ -75,6 +78,7 @@ function getCaseAgeMeta(raw: string): { days: number; label: string; isStalled: 
 
 interface CaseRecord {
   id: string;
+  studentId?: number | null;
   complaintId: number;
   caseRef: string;
   category: string;
@@ -245,7 +249,7 @@ export default function InvestigationsWorkspace({ role }: InvestigationsWorkspac
     setSearch("");
     setPendingPageState({ role, page: 1 });
   });
-  const [pendingPageSize, setPendingPageSize] = useState(25);
+  const [pendingPageSize, setPendingPageSize] = useState(10);
   const pendingTableScrollRef = useRef<HTMLDivElement>(null);
   const { railCollapsed, toggleRail, dense, toggleDense } = useTableLayoutPrefs("investigations");
 
@@ -342,6 +346,12 @@ export default function InvestigationsWorkspace({ role }: InvestigationsWorkspac
 
           return {
             id: violation.student_id != null ? String(violation.student_id) : "N/A",
+            studentId:
+              violation.student_id != null && Number.isFinite(Number(violation.student_id))
+                ? Number(violation.student_id)
+                : complaint?.student_id != null && Number.isFinite(Number(complaint.student_id))
+                  ? Number(complaint.student_id)
+                  : null,
             complaintId,
             caseRef,
             category,
@@ -653,6 +663,18 @@ export default function InvestigationsWorkspace({ role }: InvestigationsWorkspac
                       railCollapsed={railCollapsed}
                       onToggleRail={toggleRail}
                     />
+                    <RowActionMenu
+                      ariaLabel="Investigation view options"
+                      title="Queue options"
+                      items={[
+                        {
+                          key: "toggle-legend",
+                          label: showLegendGuide ? "Hide Risk & Stage Key" : "Show Risk & Stage Key",
+                          icon: <HelpCircle size={14} aria-hidden="true" />,
+                          onSelect: () => setShowLegendGuide((p) => !p),
+                        },
+                      ]}
+                    />
                   </div>
                 </div>
 
@@ -898,15 +920,26 @@ export default function InvestigationsWorkspace({ role }: InvestigationsWorkspac
                                   <span className="rpt-cell-primary" style={{ fontWeight: 500 }}>
                                     {formatYearSectionWithStrand(c.year, undefined, c.section, c.department)}
                                   </span>
-                                  {isSuperAdmin && c.department && (
-                                    <span className="rpt-cell-sub">{c.department}</span>
+                                  {isSuperAdmin && departmentFilter === "all" && c.department && (
+                                    <span className="svms-baseline-muted" style={{ display: "block", marginTop: 2 }}>
+                                      {c.department}
+                                    </span>
                                   )}
                                 </td>
                                 <td>
                                   <div className="rpt-cell-mono">{formatDateShort(c.date)}</div>
-                                  <span className={`rpt-cell-sub`} style={ageMeta.isStalled ? { color: "#b45309", fontWeight: 600 } : undefined}>
-                                    {ageMeta.label}
-                                  </span>
+                                  {ageMeta.isStalled ? (
+                                    <span
+                                      className="rpt-age-pill is-stalled"
+                                      title="Case queued for 7+ days — requires attention"
+                                    >
+                                      {ageMeta.label}
+                                    </span>
+                                  ) : (
+                                    <span className="svms-baseline-muted" style={{ display: "block", marginTop: 2 }}>
+                                      {ageMeta.label}
+                                    </span>
+                                  )}
                                 </td>
                                 <td>
                                   <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
@@ -917,25 +950,52 @@ export default function InvestigationsWorkspace({ role }: InvestigationsWorkspac
                                       <span style={{ width: 52, height: 3, borderRadius: 2, background: "#e2e8f0", overflow: "hidden", display: "inline-block" }} aria-hidden="true">
                                         <span style={{ width: `${(stageNum / 4) * 100}%`, height: "100%", background: "#12472d", display: "block" }} />
                                       </span>
-                                      <span style={{ fontSize: 11, fontWeight: 600, color: "#64748b", fontVariantNumeric: "tabular-nums" }}>
+                                      <span style={{ fontSize: 12, fontWeight: 600, color: "#64748b", fontVariantNumeric: "tabular-nums" }}>
                                         {stageNum}/4
                                       </span>
                                     </div>
                                   </div>
                                 </td>
-                                <td style={{ textAlign: "right" }}>
-                                  <button
-                                    type="button"
-                                    className="rpt-btn rpt-btn-secondary rpt-btn-sm"
-                                    aria-label={`Open investigation report for ${c.name}`}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      openReport(c);
-                                    }}
-                                  >
-                                    <span>Open</span>
-                                    <ArrowRight size={13} color="#047857" />
-                                  </button>
+                                <td style={{ textAlign: "right", whiteSpace: "nowrap" }} onClick={(e) => e.stopPropagation()}>
+                                  <div className="svms-row-actions">
+                                    <button
+                                      type="button"
+                                      className="rpt-btn rpt-btn-secondary rpt-btn-sm"
+                                      aria-label={`Open investigation report for ${c.name}`}
+                                      onClick={() => openReport(c)}
+                                    >
+                                      <span>Open</span>
+                                      <ArrowRight size={13} color="#047857" aria-hidden="true" />
+                                    </button>
+                                    <RowActionMenu
+                                      ariaLabel={`More actions for ${c.caseRef}`}
+                                      items={[
+                                        {
+                                          key: "profile",
+                                          label: "Open Student Profile",
+                                          icon: <UserRound size={14} aria-hidden="true" />,
+                                          hidden: c.studentId == null,
+                                          onSelect: () => {
+                                            if (c.studentId != null) {
+                                              navigate(`/profile/${c.studentId}`, { state: { returnTo: config.routes.investigation } });
+                                            }
+                                          },
+                                        },
+                                        {
+                                          key: "copy-ref",
+                                          label: "Copy Case Reference",
+                                          icon: <Copy size={14} aria-hidden="true" />,
+                                          onSelect: () => {
+                                            try {
+                                              void navigator.clipboard?.writeText(c.caseRef);
+                                            } catch {
+                                              // clipboard unavailable
+                                            }
+                                          },
+                                        },
+                                      ]}
+                                    />
+                                  </div>
                                 </td>
                               </tr>
                             );

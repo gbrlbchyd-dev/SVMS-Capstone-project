@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
+  Copy,
   Download,
+  Eye,
   FileSpreadsheet,
   RefreshCw,
   Search,
@@ -13,6 +15,7 @@ import {
 } from "lucide-react";
 import AppHeader from "../components/AppHeader";
 import AdminSidebar, { type SidebarVariant } from "../components/AdminSidebar";
+import RowActionMenu from "../components/RowActionMenu";
 import { useSettingsSubmoduleSwitch } from "../lib/settingsNavigation";
 import { SettingsBreadcrumb } from "../components/SettingsSubmoduleBar";
 import { ConfirmPopupModal, FloatingPopupToast } from "../components/PopupSystem";
@@ -252,26 +255,6 @@ export default function ActivityLogWorkspace({
   const [purgingArchived, setPurgingArchived] = useState(false);
   const [chainVerification, setChainVerification] = useState<AuditChainVerificationResult | null>(null);
   const [verifyingChain, setVerifyingChain] = useState(false);
-  const [actionsPopoverOpen, setActionsPopoverOpen] = useState(false);
-  const actionsPopoverRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!actionsPopoverOpen) return;
-    const handleOutside = (event: MouseEvent) => {
-      if (actionsPopoverRef.current && !actionsPopoverRef.current.contains(event.target as Node)) {
-        setActionsPopoverOpen(false);
-      }
-    };
-    const handleEsc = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setActionsPopoverOpen(false);
-    };
-    document.addEventListener("mousedown", handleOutside);
-    document.addEventListener("keydown", handleEsc);
-    return () => {
-      document.removeEventListener("mousedown", handleOutside);
-      document.removeEventListener("keydown", handleEsc);
-    };
-  }, [actionsPopoverOpen]);
 
   const verifyAuditChain = useCallback(async (showBannerNotice = false) => {
     if (!isSuperAdmin) return;
@@ -499,7 +482,7 @@ export default function ActivityLogWorkspace({
   }, [scopeMatchedLogs]);
 
   const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
+  const [pageSize, setPageSize] = useState(10);
   const tableScrollRef = useRef<HTMLDivElement>(null);
 
   const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -730,91 +713,47 @@ export default function ActivityLogWorkspace({
                   </button>
                 )}
 
-                <div className="al-popover-wrap" ref={actionsPopoverRef}>
-                  <button
-                    type="button"
-                    className="al-btn al-btn-primary"
-                    aria-expanded={actionsPopoverOpen}
-                    aria-haspopup="true"
-                    onClick={() => setActionsPopoverOpen((prev) => !prev)}
-                  >
-                    <SlidersHorizontal size={15} strokeWidth={1.75} aria-hidden="true" />
-                    <span>{showArchived ? "Export & Archive (Archived)" : "Export & Archive"}</span>
-                  </button>
-
-                  {actionsPopoverOpen && (
-                    <div className="al-popover" role="menu" aria-label="Activity export and archive controls">
-                      <span className="al-popover-label">Official Exports</span>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="al-popover-item"
-                        disabled={filteredLogs.length === 0}
-                        onClick={() => {
-                          setActionsPopoverOpen(false);
-                          void handleExportCsv();
-                        }}
-                      >
-                        <span className="al-popover-item-left">
-                          <Download size={14} aria-hidden="true" />
-                          <span>Export Official CSV</span>
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="al-popover-item"
-                        disabled={filteredLogs.length === 0}
-                        onClick={() => {
-                          setActionsPopoverOpen(false);
-                          void handleExportExcel();
-                        }}
-                      >
-                        <span className="al-popover-item-left">
-                          <FileSpreadsheet size={14} aria-hidden="true" />
-                          <span>Export Official Excel</span>
-                        </span>
-                      </button>
-
-                      {isSuperAdmin && (
-                        <>
-                          <div className="al-popover-divider" />
-                          <span className="al-popover-label">Archive &amp; Retention</span>
-                          <button
-                            type="button"
-                            role="menuitemcheckbox"
-                            aria-checked={showArchived}
-                            className={`al-popover-item${showArchived ? " is-active" : ""}`}
-                            onClick={() => {
-                              setShowArchived((prev) => !prev);
-                              setCurrentPage(1);
-                              setActionsPopoverOpen(false);
-                            }}
-                          >
-                            <span className="al-popover-item-left">
-                              <Archive size={14} aria-hidden="true" />
-                              <span>{showArchived ? "Return to Active Logs" : "View Archived (>30d)"}</span>
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="al-popover-item is-danger"
-                            onClick={() => {
-                              setActionsPopoverOpen(false);
-                              deleteArchivedLogs();
-                            }}
-                          >
-                            <span className="al-popover-item-left">
-                              <Trash2 size={14} aria-hidden="true" />
-                              <span>Delete Old Archive</span>
-                            </span>
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  )}
-                </div>
+                <RowActionMenu
+                  ariaLabel="Activity export and archive controls"
+                  title="Export & archive actions"
+                  buttonClassName="al-btn al-btn-primary svms-row-kebab-btn"
+                  triggerIcon={<SlidersHorizontal size={15} strokeWidth={1.75} aria-hidden="true" />}
+                  triggerBadge={showArchived ? "ARCH" : undefined}
+                  items={[
+                    {
+                      key: "export-csv",
+                      label: "Export Official CSV",
+                      icon: <Download size={14} aria-hidden="true" />,
+                      disabled: filteredLogs.length === 0,
+                      onSelect: () => void handleExportCsv(),
+                    },
+                    {
+                      key: "export-excel",
+                      label: "Export Official Excel",
+                      icon: <FileSpreadsheet size={14} aria-hidden="true" />,
+                      disabled: filteredLogs.length === 0,
+                      onSelect: () => void handleExportExcel(),
+                    },
+                    {
+                      key: "toggle-archived",
+                      label: showArchived ? "Return to Active Logs" : "View Archived (>30d)",
+                      icon: <Archive size={14} aria-hidden="true" />,
+                      hidden: !isSuperAdmin,
+                      onSelect: () => {
+                        setShowArchived((prev) => !prev);
+                        setCurrentPage(1);
+                      },
+                    },
+                    {
+                      key: "purge-archived",
+                      label: "Delete Old Archive",
+                      icon: <Trash2 size={14} aria-hidden="true" />,
+                      tone: "danger",
+                      hidden: !isSuperAdmin,
+                      onSelect: () => deleteArchivedLogs(),
+                    },
+                  ]}
+                />
               </div>
             </header>
 
@@ -941,12 +880,13 @@ export default function ActivityLogWorkspace({
                 <div ref={tableScrollRef} className={`al-ledger-table-wrap ${loading && hasLoaded ? "is-switching" : ""}`}>
                   <table className={`al-ledger-table ${showActorColumns ? "has-actor-cols" : ""}${dense ? " is-dense" : ""}`}>
                     <colgroup>
-                      <col style={{ width: "74px" }} />
-                      <col style={{ width: "162px" }} />
-                      <col style={{ width: "104px" }} />
-                      {showActorColumns && <col style={{ width: "172px" }} />}
-                      <col style={{ width: "184px" }} />
+                      <col style={{ width: "68px" }} />
+                      <col style={{ width: "152px" }} />
+                      <col style={{ width: "100px" }} />
+                      {showActorColumns && <col style={{ width: "160px" }} />}
+                      <col style={{ width: "168px" }} />
                       <col />
+                      <col style={{ width: "70px" }} />
                     </colgroup>
                     <thead>
                       <tr>
@@ -956,14 +896,15 @@ export default function ActivityLogWorkspace({
                         {showActorColumns && <th>Actor &amp; Dept</th>}
                         <th>Affected Record</th>
                         <th>Details</th>
+                        <th style={{ textAlign: "right", padding: "12px 12px 12px 6px" }}>Action</th>
                       </tr>
                     </thead>
                     <tbody key={`${scope}-${showArchived ? "arch" : "act"}`} className="al-ledger-tbody">
                       {loading && !hasLoaded ? (
-                        <TableLoadingRows colSpan={showActorColumns ? 6 : 5} rows={6} />
+                        <TableLoadingRows colSpan={showActorColumns ? 7 : 6} rows={6} />
                       ) : filteredLogs.length === 0 ? (
                         <tr>
-                          <td colSpan={showActorColumns ? 6 : 5} className="al-empty-cell">
+                          <td colSpan={showActorColumns ? 7 : 6} className="al-empty-cell">
                             <div>No matching audit events found for the current filters.</div>
                             {(search || filter !== "All" || departmentFilter !== "All Departments") && (
                               <button
@@ -985,6 +926,9 @@ export default function ActivityLogWorkspace({
                         paginatedLogs.map((log) => {
                           const meta = ACTION_META[log.action] ?? ACTION_META.add;
                           const isSelected = selectedLog?.id === log.id;
+                          const isRoutineEvent =
+                            log.action === "login" || log.action === "logout" || log.action === "download";
+                          const suppressRepeatedDept = departmentFilter !== "All Departments";
                           return (
                             <tr
                               key={log.id}
@@ -1002,16 +946,25 @@ export default function ActivityLogWorkspace({
                               <td className="is-num is-mono is-muted">#{log.id}</td>
                               <td className="is-mono">{log.timestampDisplay}</td>
                               <td>
-                                <span className={`al-status-badge ${meta.toneClass}`}>
-                                  <span className="al-status-dot" aria-hidden="true" />
-                                  {meta.label}
-                                </span>
+                                {isRoutineEvent ? (
+                                  <span className="svms-baseline-text">
+                                    <span className="svms-baseline-dot" aria-hidden="true" />
+                                    <span>{meta.label}</span>
+                                  </span>
+                                ) : (
+                                  <span className={`al-status-badge ${meta.toneClass}`}>
+                                    <span className="al-status-dot" aria-hidden="true" />
+                                    {meta.label}
+                                  </span>
+                                )}
                               </td>
                               {showActorColumns && (
                                 <td>
                                   <div className="al-actor-cell" title={`${log.performedBy} · ${log.department}`}>
                                     <span className="al-actor-name">{log.performedBy}</span>
-                                    <span className="al-actor-dept">{log.department}</span>
+                                    {!suppressRepeatedDept && (
+                                      <span className="al-actor-dept">{log.department}</span>
+                                    )}
                                   </div>
                                 </td>
                               )}
@@ -1019,6 +972,55 @@ export default function ActivityLogWorkspace({
                                 {log.affected}
                               </td>
                               <td className="al-cell-detail">{log.detail}</td>
+                              <td style={{ textAlign: "right", whiteSpace: "nowrap", padding: "10px 12px 10px 6px" }} onClick={(e) => e.stopPropagation()}>
+                                <RowActionMenu
+                                  ariaLabel={`More actions for event #${log.id}`}
+                                  items={[
+                                    {
+                                      key: "inspect",
+                                      label: "Inspect Metadata",
+                                      icon: <Eye size={14} aria-hidden="true" />,
+                                      onSelect: () => setSelectedId(log.id),
+                                    },
+                                    {
+                                      key: "copy-ref",
+                                      label: "Copy Affected Record",
+                                      icon: <Copy size={14} aria-hidden="true" />,
+                                      hidden: !log.affected || log.affected === "—",
+                                      onSelect: () => {
+                                        try {
+                                          void navigator.clipboard?.writeText(log.affected);
+                                          setRetentionNotice({
+                                            kind: "success",
+                                            title: "Copied Reference",
+                                            text: `Copied "${log.affected}" from Event #${log.id}.`,
+                                          });
+                                        } catch {
+                                          // clipboard unavailable
+                                        }
+                                      },
+                                    },
+                                    {
+                                      key: "copy-hash",
+                                      label: "Copy SHA-256 Hash",
+                                      icon: <ShieldCheck size={14} aria-hidden="true" />,
+                                      hidden: !log.entryHash,
+                                      onSelect: () => {
+                                        try {
+                                          void navigator.clipboard?.writeText(log.entryHash);
+                                          setRetentionNotice({
+                                            kind: "success",
+                                            title: "Copied Integrity Hash",
+                                            text: `Copied SHA-256 verification hash for Event #${log.id}.`,
+                                          });
+                                        } catch {
+                                          // clipboard unavailable
+                                        }
+                                      },
+                                    },
+                                  ]}
+                                />
+                              </td>
                             </tr>
                           );
                         })
@@ -1190,7 +1192,7 @@ export default function ActivityLogWorkspace({
                         <summary className="al-block-label" style={{ cursor: "pointer", userSelect: "none" }}>
                           Technical Verification Code (SHA-256)
                         </summary>
-                        <div className="al-mono-box" style={{ fontSize: "11px", wordBreak: "break-all", marginTop: "6px" }}>
+                        <div className="al-mono-box" style={{ fontSize: "12px", wordBreak: "break-all", marginTop: "6px" }}>
                           <div><strong>Prev:</strong> {selectedLog.prevHash}</div>
                           <div style={{ marginTop: "4px" }}><strong>Hash:</strong> {selectedLog.entryHash}</div>
                         </div>

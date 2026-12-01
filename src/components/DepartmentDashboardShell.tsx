@@ -1,18 +1,22 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   ArrowRight,
   CheckCircle2,
   ClipboardList,
   Download,
+  Eye,
   FileSearch,
   FileText,
   FolderCheck,
   Search,
   ShieldAlert,
+  UserRound,
   X,
 } from "lucide-react";
 import ExportMenuButton from "./ExportMenuButton";
+import RowActionMenu from "./RowActionMenu";
+import { REPORT_ROLE_CONFIG, type ReportRole } from "../lib/reportNavigation";
 import {
   Bar,
   BarChart,
@@ -796,6 +800,7 @@ export default function DepartmentDashboardShell({
   renderSidebar,
 }: DepartmentDashboardShellProps) {
   const location = useLocation();
+  const navigate = useNavigate();
   const [sidebarHovered, setSidebarHovered] = useState(false);
   const [year, setYear] = useState("");
   const [academicYearError, setAcademicYearError] = useState<string | null>(null);
@@ -1984,13 +1989,13 @@ export default function DepartmentDashboardShell({
                   <table className="dept-ledger-table">
                     <colgroup>
                       <col style={{ width: "13%" }} />
-                      <col style={{ width: "19%" }} />
+                      <col style={{ width: "18%" }} />
                       <col style={{ width: "11%" }} />
-                      <col style={{ width: "17%" }} />
+                      <col style={{ width: "15%" }} />
                       <col style={{ width: "10%" }} />
                       <col style={{ width: "10%" }} />
-                      <col style={{ width: "11%" }} />
-                      <col style={{ width: "9%" }} />
+                      <col style={{ width: "10%" }} />
+                      <col style={{ width: "13%" }} />
                     </colgroup>
                     <thead>
                       <tr>
@@ -2005,95 +2010,163 @@ export default function DepartmentDashboardShell({
                       </tr>
                     </thead>
                     <tbody>
-                      {paginatedLedgerRows.map((r, idx) => (
-                        <tr
-                          key={r.id ?? idx}
-                          style={{ cursor: "pointer" }}
-                          onClick={(e) => {
-                            if ((e.target as HTMLElement | null)?.closest("a, button")) return;
-                            handleOpenDrillDown({
-                              scope: "department",
-                              department: apiDepartment,
-                              title: `${deptTitle} — Case Details (${r.full_name || "Student"})`,
-                              subtitle: `${r.violation_type || "Violation"} • ${r.year_level || "N/A"}`,
-                            });
-                          }}
-                        >
-                          <td>{renderRowCasePill(r)}</td>
-                          <td style={{ fontWeight: 600, color: "var(--svms-text-primary, #0f172a)" }}>
-                            <span style={{ textTransform: "capitalize" }}>
-                              {r.full_name || "Unknown Student"}
-                            </span>
-                            <span
-                              style={{
-                                display: "block",
-                                fontSize: 11,
-                                fontWeight: 500,
-                                color: "var(--svms-text-muted, #64748b)",
-                                fontFamily: "var(--font-mono, 'JetBrains Mono', monospace)",
-                                fontVariantNumeric: "tabular-nums",
-                              }}
-                            >
-                              {r.student_number || "N/A"}
-                            </span>
-                            <div className="svms-mobile-meta">
-                              <span>{formatYearSectionWithStrand(r.year_level, r.strand, r.section, apiDepartment)}</span>
+                      {paginatedLedgerRows.map((r, idx) => {
+                        const rawStatus = String(r.status || "Pending").trim();
+                        const isRoutinePending = rawStatus.toLowerCase() === "pending";
+                        const rawSanction = String(r.sanction || "").trim();
+                        const hasAssignedSanction = Boolean(
+                          rawSanction &&
+                          rawSanction.toLowerCase() !== "none assigned" &&
+                          rawSanction.toLowerCase() !== "none",
+                        );
+                        const deptLower = apiDepartment.toLowerCase();
+                        const deptRole: ReportRole = deptLower.includes("elementary")
+                          ? "elementary"
+                          : deptLower.includes("junior")
+                            ? "junior-high"
+                            : deptLower.includes("senior")
+                              ? "senior-high"
+                              : "college";
+                        const deptRoutes = REPORT_ROLE_CONFIG[deptRole].routes;
+                        return (
+                          <tr
+                            key={r.id ?? idx}
+                            style={{ cursor: "pointer" }}
+                            onClick={(e) => {
+                              if ((e.target as HTMLElement | null)?.closest("a, button")) return;
+                              handleOpenDrillDown({
+                                scope: "department",
+                                department: apiDepartment,
+                                title: `${deptTitle} — Case Details (${r.full_name || "Student"})`,
+                                subtitle: `${r.violation_type || "Violation"} • ${r.year_level || "N/A"}`,
+                              });
+                            }}
+                          >
+                            <td>{renderRowCasePill(r)}</td>
+                            <td style={{ fontWeight: 600, color: "var(--svms-text-primary, #0f172a)" }}>
+                              <span style={{ textTransform: "capitalize" }}>
+                                {r.full_name || "Unknown Student"}
+                              </span>
                               <span
                                 style={{
+                                  display: "block",
+                                  fontSize: 12,
+                                  fontWeight: 500,
+                                  color: "var(--svms-text-muted, #64748b)",
                                   fontFamily: "var(--font-mono, 'JetBrains Mono', monospace)",
                                   fontVariantNumeric: "tabular-nums",
                                 }}
                               >
-                                {r.date_of_incident || "N/A"}
+                                {r.student_number || "N/A"}
                               </span>
-                            </div>
-                          </td>
-                          <td>
-                            {formatYearSectionWithStrand(r.year_level, r.strand, r.section, apiDepartment)}
-                          </td>
-                          <td>{renderOffenseBadge(r.violation_type)}</td>
-                          <td
-                            style={{
-                              fontFamily: "var(--font-mono, 'JetBrains Mono', monospace)",
-                              fontVariantNumeric: "tabular-nums",
-                            }}
-                          >
-                            {r.date_of_incident || "N/A"}
-                          </td>
-                          <td>
-                            <span className="rpt-badge rpt-badge--pending">{r.status || "Pending"}</span>
-                          </td>
-                          <td>{r.sanction || "None assigned"}</td>
-                          <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
-                            {r.student_id ? (
-                              <Link
-                                to={`/profile/${r.student_id}`}
-                                state={{ returnTo: location.pathname }}
-                                className="rpt-btn rpt-btn-ghost rpt-btn-sm"
-                                style={{ minHeight: 32, padding: "5px 12px", textDecoration: "none" }}
-                              >
-                                <span>Profile</span>
-                              </Link>
-                            ) : (
-                              <button
-                                type="button"
-                                className="rpt-btn rpt-btn-ghost rpt-btn-sm"
-                                style={{ minHeight: 32, padding: "5px 12px" }}
-                                onClick={() =>
-                                  handleOpenDrillDown({
-                                    scope: "department",
-                                    department: apiDepartment,
-                                    title: `${deptTitle} — Case Details`,
-                                    subtitle: r.full_name || "Student Record",
-                                  })
-                                }
-                              >
-                                <span>View</span>
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
+                              <div className="svms-mobile-meta">
+                                <span>{formatYearSectionWithStrand(r.year_level, r.strand, r.section, apiDepartment)}</span>
+                                <span
+                                  style={{
+                                    fontFamily: "var(--font-mono, 'JetBrains Mono', monospace)",
+                                    fontVariantNumeric: "tabular-nums",
+                                  }}
+                                >
+                                  {r.date_of_incident || "N/A"}
+                                </span>
+                              </div>
+                            </td>
+                            <td>
+                              {formatYearSectionWithStrand(r.year_level, r.strand, r.section, apiDepartment)}
+                            </td>
+                            <td>{renderOffenseBadge(r.violation_type)}</td>
+                            <td
+                              style={{
+                                fontFamily: "var(--font-mono, 'JetBrains Mono', monospace)",
+                                fontVariantNumeric: "tabular-nums",
+                              }}
+                            >
+                              {r.date_of_incident || "N/A"}
+                            </td>
+                            <td>
+                              {isRoutinePending ? (
+                                <span className="svms-baseline-text">
+                                  <span className="svms-baseline-dot" aria-hidden="true" />
+                                  <span>{rawStatus}</span>
+                                </span>
+                              ) : (
+                                <span className="rpt-badge rpt-badge--pending">{rawStatus}</span>
+                              )}
+                            </td>
+                            <td>
+                              {hasAssignedSanction ? (
+                                <span style={{ fontWeight: 600, color: "#0f172a" }}>{rawSanction}</span>
+                              ) : (
+                                <span className="svms-baseline-muted">None assigned</span>
+                              )}
+                            </td>
+                            <td style={{ textAlign: "right", whiteSpace: "nowrap" }} onClick={(e) => e.stopPropagation()}>
+                              <div className="svms-row-actions">
+                                {r.student_id ? (
+                                  <button
+                                    type="button"
+                                    className="rpt-btn rpt-btn-secondary rpt-btn-sm"
+                                    onClick={() =>
+                                      navigate(`/profile/${r.student_id}`, { state: { returnTo: location.pathname } })
+                                    }
+                                    title="Open student disciplinary profile"
+                                  >
+                                    <UserRound size={13} color="#047857" aria-hidden="true" />
+                                    <span>Profile</span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="rpt-btn rpt-btn-secondary rpt-btn-sm"
+                                    onClick={() =>
+                                      handleOpenDrillDown({
+                                        scope: "department",
+                                        department: apiDepartment,
+                                        title: `${deptTitle} — Case Details`,
+                                        subtitle: r.full_name || "Student Record",
+                                      })
+                                    }
+                                    title="Inspect case details"
+                                  >
+                                    <Eye size={13} color="#047857" aria-hidden="true" />
+                                    <span>View</span>
+                                  </button>
+                                )}
+                                <RowActionMenu
+                                  ariaLabel={`More actions for ${r.full_name || "record"}`}
+                                  items={[
+                                    {
+                                      key: "inspect-explorer",
+                                      label: "Inspect Case Explorer",
+                                      icon: <Eye size={14} aria-hidden="true" />,
+                                      hidden: !r.student_id,
+                                      onSelect: () =>
+                                        handleOpenDrillDown({
+                                          scope: "department",
+                                          department: apiDepartment,
+                                          title: `${deptTitle} — Case Details (${r.full_name || "Student"})`,
+                                          subtitle: `${r.violation_type || "Violation"} • ${r.year_level || "N/A"}`,
+                                        }),
+                                    },
+                                    {
+                                      key: "violations-ledger",
+                                      label: "Student Violations Ledger",
+                                      icon: <FileText size={14} aria-hidden="true" />,
+                                      onSelect: () => navigate(deptRoutes.sv),
+                                    },
+                                    {
+                                      key: "investigation-queue",
+                                      label: "Active Investigations",
+                                      icon: <FileSearch size={14} aria-hidden="true" />,
+                                      onSelect: () => navigate(deptRoutes.investigation),
+                                    },
+                                  ]}
+                                />
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 )}

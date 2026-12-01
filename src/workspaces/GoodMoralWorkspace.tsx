@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import AppHeader from "../components/AppHeader";
 import ReportShellHeader from "../components/ReportShellHeader";
+import RowActionMenu from "../components/RowActionMenu";
 import TablePagination from "../components/TablePagination";
 import UnifiedSelect from "../components/UnifiedSelect";
 import {
@@ -146,7 +147,7 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
     setSearchQuery("");
     setCurrentPage(1);
   });
-  const [pageSize, setPageSize] = useState(25);
+  const [pageSize, setPageSize] = useState(10);
   const { railCollapsed, toggleRail, dense, toggleDense } = useTableLayoutPrefs("good-moral");
 
   // Batch & Modal States
@@ -1047,34 +1048,33 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                     </span>
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                    {eligibleFilteredIds.length > 0 && selectedEligibleStudents.length < eligibleFilteredIds.length && (
-                      <button
-                        type="button"
-                        className="rpt-btn rpt-btn-secondary rpt-btn-sm"
-                        onClick={selectAllFilteredEligible}
-                        title={
-                          isSuperAdmin
-                            ? "Select every student matching current filters across all pages"
-                            : "Select every eligible student matching current filters across all pages"
-                        }
-                      >
-                        {isSuperAdmin ? `Select All (${eligibleFilteredIds.length})` : `Select All Eligible (${eligibleFilteredIds.length})`}
-                      </button>
-                    )}
-                    {selectedEligibleStudents.length > 0 && (
-                      <button
-                        type="button"
-                        className="rpt-btn rpt-btn-ghost rpt-btn-sm"
-                        onClick={() => setSelectedIds(new Set())}
-                      >
-                        Clear Selected ({selectedEligibleStudents.length})
-                      </button>
-                    )}
                     <TablePanelControls
                       dense={dense}
                       onToggleDense={toggleDense}
                       railCollapsed={railCollapsed}
                       onToggleRail={toggleRail}
+                    />
+                    <RowActionMenu
+                      ariaLabel="Batch selection utilities"
+                      title="Bulk selection actions"
+                      items={[
+                        {
+                          key: "select-all-eligible",
+                          label: isSuperAdmin
+                            ? `Select All (${eligibleFilteredIds.length})`
+                            : `Select All Eligible (${eligibleFilteredIds.length})`,
+                          icon: <CheckCircle2 size={14} aria-hidden="true" />,
+                          hidden: !(eligibleFilteredIds.length > 0 && selectedEligibleStudents.length < eligibleFilteredIds.length),
+                          onSelect: selectAllFilteredEligible,
+                        },
+                        {
+                          key: "clear-selected",
+                          label: `Clear Selected (${selectedEligibleStudents.length})`,
+                          icon: <RotateCcw size={14} aria-hidden="true" />,
+                          hidden: selectedEligibleStudents.length === 0,
+                          onSelect: () => setSelectedIds(new Set()),
+                        },
+                      ]}
                     />
                   </div>
                 </div>
@@ -1083,20 +1083,18 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                 <div
                   style={{
                     display: "grid",
-                    gridTemplateColumns: purposePreset === "Custom Purpose"
-                      ? "repeat(auto-fit, minmax(190px, 1fr))"
-                      : "minmax(210px, 1.3fr) minmax(150px, 0.85fr) minmax(200px, 1.4fr)",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
                     gap: 10,
                     padding: "12px 18px",
-                    background: "#f8fbf9",
-                    borderBottom: "1px solid #d3e4d9",
+                    background: "#f8fafc",
+                    borderBottom: "1px solid #e2e8f0",
                     alignItems: "end",
                   }}
                 >
                   <div>
                     <label
                       htmlFor="gm-purpose-select"
-                      style={{ display: "block", fontSize: 11, fontWeight: 700, color: "#475569", marginBottom: 4, textTransform: "uppercase", letterSpacing: "0.04em" }}
+                      style={{ display: "block", fontSize: 12, fontWeight: 700, color: "#475569", marginBottom: 4, textTransform: "uppercase", letterSpacing: "0.04em" }}
                     >
                       Certificate Purpose
                     </label>
@@ -1119,7 +1117,7 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                     <div>
                       <label
                         htmlFor="gm-custom-purpose"
-                        style={{ display: "block", fontSize: 11, fontWeight: 700, color: "#475569", marginBottom: 4, textTransform: "uppercase", letterSpacing: "0.04em" }}
+                        style={{ display: "block", fontSize: 12, fontWeight: 700, color: "#475569", marginBottom: 4, textTransform: "uppercase", letterSpacing: "0.04em" }}
                       >
                         Specify Purpose
                       </label>
@@ -1138,7 +1136,7 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                   <div>
                     <label
                       htmlFor="gm-school-year"
-                      style={{ display: "block", fontSize: 11, fontWeight: 700, color: "#475569", marginBottom: 4, textTransform: "uppercase", letterSpacing: "0.04em" }}
+                      style={{ display: "block", fontSize: 12, fontWeight: 700, color: "#475569", marginBottom: 4, textTransform: "uppercase", letterSpacing: "0.04em" }}
                     >
                       Academic Year
                     </label>
@@ -1155,7 +1153,7 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                   <div>
                     <label
                       htmlFor="gm-remarks-input"
-                      style={{ display: "block", fontSize: 11, fontWeight: 700, color: "#475569", marginBottom: 4, textTransform: "uppercase", letterSpacing: "0.04em" }}
+                      style={{ display: "block", fontSize: 12, fontWeight: 700, color: "#475569", marginBottom: 4, textTransform: "uppercase", letterSpacing: "0.04em" }}
                     >
                       Optional Remarks
                     </label>
@@ -1325,11 +1323,11 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                   <table className={`rpt-table rpt-table--wide rpt-table--sv${dense ? " is-dense" : ""}`}>
                     <colgroup>
                       <col style={{ width: "4%" }} />
-                      <col style={{ width: isSuperAdmin ? "25.5%" : "31.5%" }} />
+                      <col style={{ width: isSuperAdmin ? "25%" : "32.5%" }} />
                       {isSuperAdmin && <col style={{ width: "13%" }} />}
-                      <col style={{ width: isSuperAdmin ? "16.5%" : "19.5%" }} />
-                      <col style={{ width: isSuperAdmin ? "21.5%" : "24%" }} />
-                      <col style={{ width: isSuperAdmin ? "19.5%" : "21%" }} />
+                      <col style={{ width: isSuperAdmin ? "17.5%" : "21%" }} />
+                      <col style={{ width: isSuperAdmin ? "25.5%" : "26.5%" }} />
+                      <col style={{ width: isSuperAdmin ? "15%" : "16%" }} />
                     </colgroup>
                     <thead>
                       <tr>
@@ -1357,7 +1355,7 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                           direction={sortDir}
                           onClick={() => handleSortHeader("cleared")}
                         />
-                        <th style={{ textAlign: "right", padding: "11px 14px 11px 6px" }}>Certificate</th>
+                        <th style={{ textAlign: "right", padding: "11px 14px 11px 6px" }}>Action</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1443,7 +1441,11 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                               </td>
                               {isSuperAdmin && (
                                 <td>
-                                  <DepartmentPill department={student.department} />
+                                  {departmentFilter !== "all" ? (
+                                    <span className="svms-baseline-muted">{student.department}</span>
+                                  ) : (
+                                    <DepartmentPill department={student.department} />
+                                  )}
                                 </td>
                               )}
                               <td>
@@ -1452,11 +1454,11 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                               <td>
                                 {student.clearanceState === "cleared_clean" ? (
                                   <span
-                                    className="rpt-badge rpt-badge--resolved"
+                                    className="svms-baseline-text"
                                     title={student.clearanceReason}
                                   >
-                                    <CheckCircle2 size={12} aria-hidden="true" />
-                                    Good Standing
+                                    <CheckCircle2 size={13} color="#047857" aria-hidden="true" />
+                                    <span>Good standing</span>
                                   </span>
                                 ) : student.clearanceState === "cleared_resolved" ? (
                                   <span
@@ -1489,7 +1491,7 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                                     {firstPending && (
                                       <span
                                         style={{
-                                          fontSize: 11.5,
+                                          fontSize: 12,
                                           color: "#7f1d1d",
                                           lineHeight: 1.3,
                                           display: "-webkit-box",
@@ -1510,37 +1512,21 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                                 style={{ textAlign: "right", whiteSpace: "nowrap", padding: "11px 14px 11px 6px" }}
                                 onClick={(e) => e.stopPropagation()}
                               >
-                                <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                                  <button
-                                    type="button"
-                                    className="rpt-btn rpt-btn-ghost rpt-btn-sm"
-                                    style={{ padding: "4px 7px" }}
-                                    onClick={() => openPreviewModal(student)}
-                                    title="Preview clearance & customize certificate"
-                                  >
-                                    <Eye size={13} color="#047857" />
-                                    <span>Preview</span>
-                                  </button>
+                                <div className="svms-row-actions">
                                   {isIssuanceBlocked ? (
                                     <button
                                       type="button"
                                       className="rpt-btn rpt-btn-secondary rpt-btn-sm"
-                                      style={{ padding: "4px 8px" }}
-                                      onClick={() =>
-                                        navigate(`/profile/${student.student_id}`, {
-                                          state: { returnTo: config.routes.goodMoral },
-                                        })
-                                      }
-                                      title="Open student profile to review active cases"
+                                      onClick={() => openPreviewModal(student)}
+                                      title="Preview clearance & active blocking cases"
                                     >
-                                      <ExternalLink size={12} />
-                                      <span>Profile</span>
+                                      <Eye size={13} color="#047857" aria-hidden="true" />
+                                      <span>Preview</span>
                                     </button>
                                   ) : (
                                     <button
                                       type="button"
                                       className="rpt-btn rpt-btn-secondary rpt-btn-sm"
-                                      style={{ padding: "4px 8px" }}
                                       disabled={issuingId !== null}
                                       onClick={() => void handleGenerateSingle(student, resolvedPurpose, remarks)}
                                       title={
@@ -1549,10 +1535,31 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                                           : "Download official Good Moral PDF"
                                       }
                                     >
-                                      <Download size={13} color="#047857" />
+                                      <Download size={13} color="#047857" aria-hidden="true" />
                                       <span>{issuingId === student.student_id ? "..." : "PDF"}</span>
                                     </button>
                                   )}
+                                  <RowActionMenu
+                                    ariaLabel={`More actions for ${student.full_name}`}
+                                    items={[
+                                      {
+                                        key: "preview",
+                                        label: "Preview & Customize",
+                                        icon: <Eye size={14} aria-hidden="true" />,
+                                        hidden: isIssuanceBlocked,
+                                        onSelect: () => openPreviewModal(student),
+                                      },
+                                      {
+                                        key: "profile",
+                                        label: "Open Student Profile",
+                                        icon: <ExternalLink size={14} aria-hidden="true" />,
+                                        onSelect: () =>
+                                          navigate(`/profile/${student.student_id}`, {
+                                            state: { returnTo: config.routes.goodMoral },
+                                          }),
+                                      },
+                                    ]}
+                                  />
                                 </div>
                               </td>
                             </tr>

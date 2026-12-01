@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import AppHeader from "../components/AppHeader";
 import ReportShellHeader from "../components/ReportShellHeader";
+import RowActionMenu from "../components/RowActionMenu";
 import {
   StudentResolutionModal,
   type ResolutionModalTarget,
@@ -1211,43 +1212,9 @@ export default function StudentViolationsWorkspace({
                       railCollapsed={railCollapsed}
                       onToggleRail={toggleRail}
                     />
-                    {isSuperAdmin && (
-                      <button
-                        type="button"
-                        className="rpt-btn rpt-btn-secondary rpt-btn-sm"
-                        style={{ height: 30, gap: 6 }}
-                        onClick={() => {
-                          setActionsMenuOpen(false);
-                          setResolutionTarget(null);
-                          setShowResolutionModal(true);
-                        }}
-                        title="Open 3+ Offenses Records & Disciplinary Resolution Generator"
-                      >
-                        <ShieldAlert size={14} color="#b91c1c" aria-hidden="true" />
-                        <span>3+ Offenses</span>
-                        {Object.values(offenseCountsByKey).filter((c) => c >= 3).length > 0 && (
-                          <span
-                            style={{
-                              padding: "1px 5px",
-                              borderRadius: 4,
-                              background: "#fef2f2",
-                              border: "1px solid #fecaca",
-                              color: "#991b1b",
-                              fontFamily: "var(--font-mono)",
-                              fontSize: 10.5,
-                              fontWeight: 700,
-                              fontVariantNumeric: "tabular-nums",
-                            }}
-                          >
-                            {Object.values(offenseCountsByKey).filter((c) => c >= 3).length}
-                          </span>
-                        )}
-                      </button>
-                    )}
                     <button
                       type="button"
                       className="rpt-btn rpt-btn-primary rpt-btn-sm"
-                      style={{ height: 30 }}
                       onClick={() => {
                         setActionsMenuOpen(false);
                         resetModalForm();
@@ -1261,15 +1228,19 @@ export default function StudentViolationsWorkspace({
                     <div className="rpt-actions-wrap" ref={actionsMenuRef}>
                       <button
                         type="button"
-                        className="rpt-btn rpt-btn-secondary rpt-btn-sm"
-                        style={{ height: 30, paddingInline: 9 }}
+                        className="rpt-btn rpt-btn-secondary rpt-btn-sm svms-row-kebab-btn"
                         aria-haspopup="menu"
                         aria-expanded={actionsMenuOpen}
                         aria-label="More ledger actions"
-                        title="More record actions"
+                        title="Exports & 3+ Offenses Resolutions"
                         onClick={() => setActionsMenuOpen((open) => !open)}
                       >
                         <MoreHorizontal size={15} aria-hidden="true" />
+                        {isSuperAdmin && Object.values(offenseCountsByKey).filter((c) => c >= 3).length > 0 && (
+                          <span className="svms-kebab-badge" title="Students with 3+ active offenses">
+                            {Object.values(offenseCountsByKey).filter((c) => c >= 3).length}
+                          </span>
+                        )}
                       </button>
                       {actionsMenuOpen && (
                         <div className="rpt-actions-menu" role="menu" aria-label="Record actions">
@@ -1580,7 +1551,13 @@ export default function StudentViolationsWorkspace({
                                   {lead.name}
                                 </span>
                                 <div className="rpt-sv-student-meta">
-                                  {isSuperAdmin && <DepartmentPill department={lead.department} />}
+                                  {isSuperAdmin && (
+                                    departmentFilter !== "All" && departmentFilter !== "all" ? (
+                                      <span className="svms-baseline-muted">{lead.department}</span>
+                                    ) : (
+                                      <DepartmentPill department={lead.department} />
+                                    )
+                                  )}
                                   <span>{academicMeta || "—"}</span>
                                   {!isSuperAdmin && lead.contactNo && <span>· {lead.contactNo}</span>}
                                 </div>
@@ -1604,20 +1581,17 @@ export default function StudentViolationsWorkspace({
                                     <span className="rpt-case-dot" />
                                     {tierTheme.shortLabel}
                                   </span>
-                                  <span
-                                    className="rpt-repeat-pill"
-                                    style={
-                                      statusFilter === "resolved"
-                                        ? { background: "#ecfdf5", color: "#047857", borderColor: "#a7f3d0" }
-                                        : totalCount < 3
-                                          ? { background: "#ecfdf5", color: "#065f46", borderColor: "#a7f3d0" }
-                                          : undefined
-                                    }
-                                  >
-                                    {statusFilter === "resolved"
-                                      ? `${grp.records.length} Resolved`
-                                      : `${totalCount} ${totalCount >= 3 ? "Offenses (3+)" : "Active"}`}
-                                  </span>
+                                  {statusFilter !== "resolved" && totalCount >= 3 ? (
+                                    <span className="rpt-repeat-pill">
+                                      {totalCount} Offenses (3+)
+                                    </span>
+                                  ) : (
+                                    <span className="svms-baseline-muted" style={{ fontVariantNumeric: "tabular-nums" }}>
+                                      {statusFilter === "resolved"
+                                        ? `${grp.records.length} resolved`
+                                        : `${totalCount} active`}
+                                    </span>
+                                  )}
                                 </div>
                               </td>
                               <td>
@@ -1625,28 +1599,49 @@ export default function StudentViolationsWorkspace({
                                 {ageLabel && <span className="rpt-age-pill">{ageLabel}</span>}
                               </td>
                               <td style={{ textAlign: "right", whiteSpace: "nowrap" }} onClick={(e) => e.stopPropagation()}>
-                                <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                                <div className="svms-row-actions">
                                   <button
                                     type="button"
-                                    className="rpt-btn rpt-btn-ghost rpt-btn-sm"
-                                    style={{ padding: "4px 7px" }}
+                                    className="rpt-btn rpt-btn-secondary rpt-btn-sm"
                                     onClick={() => setInspectRecord(lead)}
                                     title="Inspect student violations"
                                   >
-                                    <Eye size={13} color="#047857" />
+                                    <Eye size={13} color="#047857" aria-hidden="true" />
                                     <span>Inspect</span>
                                   </button>
-                                  {resolveRecordStudentId(lead) != null && (
-                                    <button
-                                      type="button"
-                                      className="rpt-btn rpt-btn-secondary rpt-btn-sm rpt-sv-icon-btn"
-                                      onClick={() => openStudentProfile(lead)}
-                                      title="Open student disciplinary profile"
-                                      aria-label={`Open profile for ${lead.name}`}
-                                    >
-                                      <UserRound size={13} color="#047857" />
-                                    </button>
-                                  )}
+                                  <RowActionMenu
+                                    ariaLabel={`More actions for ${lead.name}`}
+                                    items={[
+                                      {
+                                        key: "profile",
+                                        label: "Open Student Profile",
+                                        icon: <UserRound size={14} aria-hidden="true" />,
+                                        hidden: resolveRecordStudentId(lead) == null,
+                                        onSelect: () => openStudentProfile(lead),
+                                      },
+                                      {
+                                        key: "investigation",
+                                        label: "View Linked Investigation",
+                                        icon: <ArrowRight size={14} aria-hidden="true" />,
+                                        hidden: !lead.complaintId,
+                                        onSelect: () => openLinkedInvestigation(lead.complaintId),
+                                      },
+                                      {
+                                        key: "resolution-3plus",
+                                        label: "Issue 3+ Resolution PDF",
+                                        icon: <FileText size={14} aria-hidden="true" />,
+                                        hidden: !(isSuperAdmin && statusFilter !== "resolved" && totalCount >= 3),
+                                        onSelect: () => {
+                                          setResolutionTarget({
+                                            student_id: resolveRecordStudentId(lead),
+                                            student_number: lead.studentNumber,
+                                            student_name: lead.name,
+                                          });
+                                          setShowResolutionModal(true);
+                                        },
+                                      },
+                                    ]}
+                                  />
                                 </div>
                               </td>
                             </tr>
@@ -1663,6 +1658,10 @@ export default function StudentViolationsWorkspace({
                             rec.section,
                             rec.department,
                           );
+                          const normStatus = String(rec.status || "").trim().toLowerCase();
+                          const isRoutineFilteredStatus =
+                            (statusFilter === "pending" && normStatus === "pending") ||
+                            (statusFilter === "resolved" && (normStatus === "resolved" || normStatus === "closed" || normStatus === "cleared"));
                           return (
                             <tr
                               key={`${rec.violationId}-${idx}`}
@@ -1675,7 +1674,13 @@ export default function StudentViolationsWorkspace({
                                   {rec.name}
                                 </span>
                                 <div className="rpt-sv-student-meta">
-                                  {isSuperAdmin && <DepartmentPill department={rec.department} />}
+                                  {isSuperAdmin && (
+                                    departmentFilter !== "All" && departmentFilter !== "all" ? (
+                                      <span className="svms-baseline-muted">{rec.department}</span>
+                                    ) : (
+                                      <DepartmentPill department={rec.department} />
+                                    )
+                                  )}
                                   <span>{academicMeta || "—"}</span>
                                   {!isSuperAdmin && rec.contactNo && <span>· {rec.contactNo}</span>}
                                 </div>
@@ -1751,7 +1756,11 @@ export default function StudentViolationsWorkspace({
                               </td>
                               <td>
                                 <div className="rpt-sv-history-stack">
-                                  <span className={getStatusBadgeClass(rec.status)}>{rec.status}</span>
+                                  {isRoutineFilteredStatus ? (
+                                    <span className="svms-baseline-text">{rec.status}</span>
+                                  ) : (
+                                    <span className={getStatusBadgeClass(rec.status)}>{rec.status}</span>
+                                  )}
                                   {totalStudentOffenses >= 3 && (
                                     <span className="rpt-repeat-pill">
                                       3+ Offenses ({totalStudentOffenses})
@@ -1763,17 +1772,51 @@ export default function StudentViolationsWorkspace({
                                 <div className="rpt-cell-mono">{formatDateShort(rec.date)}</div>
                                 {ageLabel && <span className="rpt-age-pill">{ageLabel}</span>}
                               </td>
-                              <td style={{ textAlign: "right" }} onClick={(e) => e.stopPropagation()}>
-                                <button
-                                  type="button"
-                                  className="rpt-btn rpt-btn-ghost rpt-btn-sm"
-                                  style={{ padding: "4px 7px" }}
-                                  onClick={() => setInspectRecord(rec)}
-                                  title="Inspect violation details"
-                                >
-                                  <Eye size={13} color="#047857" />
-                                  <span>Inspect</span>
-                                </button>
+                              <td style={{ textAlign: "right", whiteSpace: "nowrap" }} onClick={(e) => e.stopPropagation()}>
+                                <div className="svms-row-actions">
+                                  <button
+                                    type="button"
+                                    className="rpt-btn rpt-btn-secondary rpt-btn-sm"
+                                    onClick={() => setInspectRecord(rec)}
+                                    title="Inspect violation details"
+                                  >
+                                    <Eye size={13} color="#047857" aria-hidden="true" />
+                                    <span>Inspect</span>
+                                  </button>
+                                  <RowActionMenu
+                                    ariaLabel={`More actions for ${rec.name}`}
+                                    items={[
+                                      {
+                                        key: "profile",
+                                        label: "Open Student Profile",
+                                        icon: <UserRound size={14} aria-hidden="true" />,
+                                        hidden: resolveRecordStudentId(rec) == null,
+                                        onSelect: () => openStudentProfile(rec),
+                                      },
+                                      {
+                                        key: "investigation",
+                                        label: "View Linked Investigation",
+                                        icon: <ArrowRight size={14} aria-hidden="true" />,
+                                        hidden: !rec.complaintId,
+                                        onSelect: () => openLinkedInvestigation(rec.complaintId),
+                                      },
+                                      {
+                                        key: "resolution-3plus",
+                                        label: "Issue 3+ Resolution PDF",
+                                        icon: <FileText size={14} aria-hidden="true" />,
+                                        hidden: !(isSuperAdmin && statusFilter !== "resolved" && totalStudentOffenses >= 3),
+                                        onSelect: () => {
+                                          setResolutionTarget({
+                                            student_id: resolveRecordStudentId(rec),
+                                            student_number: rec.studentNumber,
+                                            student_name: rec.name,
+                                          });
+                                          setShowResolutionModal(true);
+                                        },
+                                      },
+                                    ]}
+                                  />
+                                </div>
                               </td>
                             </tr>
                           );

@@ -17,8 +17,10 @@ import {
 } from "lucide-react";
 import { recordServerTimeOffset, useTotpCountdown } from "../lib/totpTimer";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useNavigate } from "react-router-dom";
 import AdminSidebar, { type SidebarVariant } from "../components/AdminSidebar";
 import AppHeader from "../components/AppHeader";
+import RowActionMenu from "../components/RowActionMenu";
 import { useSettingsSubmoduleSwitch } from "../lib/settingsNavigation";
 import { SettingsBreadcrumb } from "../components/SettingsSubmoduleBar";
 import {
@@ -170,6 +172,7 @@ export default function AdminProfileSettings({
   forcedSidebarVariant,
   forcedDepartment,
 }: SettingsProfileProps = {}) {
+  const navigate = useNavigate();
 
   // Profile State
   const [profile, setProfile] = useState<ProfileData>({
@@ -1367,12 +1370,17 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                     <div>
                       <div className="ps-sig-header-row">
                         <h3 className="ps-sig-heading">Official Digital Signatory Seal</h3>
-                        <span className={`ps-badge ${profile.signatureData ? "green" : "slate"}`}>
-                          <span className="ps-status-dot" aria-hidden="true" />
-                          {profile.signatureData
-                            ? "Verified Signatory for Official Documents"
-                            : "No Signature on File"}
-                        </span>
+                        {profile.signatureData ? (
+                          <span className="svms-baseline-text">
+                            <span className="svms-baseline-dot is-clean" aria-hidden="true" />
+                            <span>Verified signatory for official documents</span>
+                          </span>
+                        ) : (
+                          <span className="ps-badge amber">
+                            <span className="ps-status-dot" aria-hidden="true" />
+                            Signature Required
+                          </span>
+                        )}
                       </div>
 
                       <div className="ps-sig-preview-card">
@@ -1466,10 +1474,17 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                       <div className="ps-setting-copy">
                         <div className="ps-setting-title-line">
                           <span className="ps-setting-title">Authenticator (2FA)</span>
-                          <span className={`ps-badge ${profile.twoFactorEnabled ? "green" : "amber"}`}>
-                            <span className="ps-status-dot" aria-hidden="true" />
-                            {profile.twoFactorEnabled ? "2FA Active" : "Setup Pending"}
-                          </span>
+                          {profile.twoFactorEnabled ? (
+                            <span className="svms-baseline-text">
+                              <span className="svms-baseline-dot is-clean" aria-hidden="true" />
+                              <span>2FA active</span>
+                            </span>
+                          ) : (
+                            <span className="ps-badge amber">
+                              <span className="ps-status-dot" aria-hidden="true" />
+                              Setup Pending
+                            </span>
+                          )}
                         </div>
                         <p className="ps-setting-desc">
                           Move your 2-step authenticator app to a new mobile device after verifying
@@ -1500,12 +1515,15 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                       <div className="ps-setting-copy">
                         <div className="ps-setting-title-line">
                           <span className="ps-setting-title">Emergency Recovery Key Vault</span>
-                          <span className={`ps-badge ${recoveryBadgeTone} ps-mono`}>
-                            {profile.remainingRecoveryKeys} / 5 Available
-                          </span>
-                          <span className="ps-badge slate ps-mono">
-                            {profile.recoveryKeyLength} Chars/Key
-                          </span>
+                          {profile.remainingRecoveryKeys >= 3 ? (
+                            <span className="svms-baseline-muted ps-mono">
+                              {profile.remainingRecoveryKeys} / 5 Available · {profile.recoveryKeyLength} chars
+                            </span>
+                          ) : (
+                            <span className={`ps-badge ${recoveryBadgeTone} ps-mono`}>
+                              Low Vault: {profile.remainingRecoveryKeys} / 5 Available
+                            </span>
+                          )}
                         </div>
                         <p className="ps-setting-desc">
                           Single-use emergency recovery keys grant sign-in access if your authenticator
@@ -1669,12 +1687,26 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                 <section className="ps-panel">
                   {isSuperAdmin ? (
                     <>
-                      <div className="ps-panel-header">
+                      <div className="ps-panel-header" style={{ flexWrap: "nowrap", alignItems: "flex-start" }}>
                         <div className="ps-panel-title-wrap">
                           <h2 className="ps-panel-title">Department Counselors Overview</h2>
                           <p className="ps-panel-sub">
                             Admin role and assigned counselors across 4 departments
                           </p>
+                        </div>
+                        <div style={{ flexShrink: 0 }}>
+                          <RowActionMenu
+                            ariaLabel="Counselor oversight actions"
+                            title="Manage counselor accounts"
+                            items={[
+                              {
+                                key: "manage-users",
+                                label: "Manage User Accounts",
+                                icon: <Lock size={14} aria-hidden="true" />,
+                                onSelect: () => navigate("/user-management"),
+                              },
+                            ]}
+                          />
                         </div>
                       </div>
 
@@ -1713,9 +1745,11 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                               </div>
 
                               <div className="ps-roster-stats">
-                                <span className={`ps-badge ${c.twoFactorEnabled ? "green" : "amber"}`}>
-                                  {c.twoFactorEnabled ? "2FA" : "No 2FA"}
-                                </span>
+                                {c.twoFactorEnabled ? (
+                                  <span className="svms-baseline-muted">2FA</span>
+                                ) : (
+                                  <span className="ps-badge amber">No 2FA</span>
+                                )}
                                 <span className="ps-badge slate ps-mono">{c.openCases}</span>
                                 <div
                                   className={`ps-dot ${c.isOnline ? "online" : ""}`}

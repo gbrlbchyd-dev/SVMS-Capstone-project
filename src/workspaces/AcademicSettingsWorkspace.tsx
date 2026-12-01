@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   Archive,
   Calendar,
   CalendarClock,
   ExternalLink,
+  FileWarning,
+  FolderCheck,
   RefreshCw,
   Upload,
 } from "lucide-react";
 import AppHeader from "../components/AppHeader";
 import AdminSidebar, { type SidebarVariant } from "../components/AdminSidebar";
+import RowActionMenu from "../components/RowActionMenu";
 import { useSettingsSubmoduleSwitch } from "../lib/settingsNavigation";
 import { SettingsBreadcrumb } from "../components/SettingsSubmoduleBar";
 import { PopupAlertBanner, UnifiedModal } from "../components/PopupSystem";
@@ -197,6 +200,7 @@ interface AcademicSettingsWorkspaceProps {
 export default function AcademicSettingsWorkspace({
   mode,
 }: AcademicSettingsWorkspaceProps) {
+  const navigate = useNavigate();
   const cfg = MODE_CONFIGS[mode];
   const isSuperAdminMode = mode === "super-admin";
   const isTrimesterMode = cfg.periodType === "Trimester";
@@ -1012,13 +1016,17 @@ export default function AcademicSettingsWorkspace({
                                     <div className="as-dept-scheme">{item.scheme}</div>
                                   </td>
                                   <td className="is-right">
-                                    <span
-                                      className={`as-status-badge ${item.isConfigured ? "is-active" : "is-unset"
-                                        }`}
-                                    >
-                                      <span className="as-status-dot" aria-hidden="true" />
-                                      {item.termLabel}
-                                    </span>
+                                    {item.isConfigured ? (
+                                      <span className="svms-baseline-text">
+                                        <span className="svms-baseline-dot is-clean" aria-hidden="true" />
+                                        <span>{item.termLabel}</span>
+                                      </span>
+                                    ) : (
+                                      <span className="as-status-badge is-unset">
+                                        <span className="as-status-dot" aria-hidden="true" />
+                                        {item.termLabel}
+                                      </span>
+                                    )}
                                   </td>
                                 </tr>
                               ))
@@ -1133,16 +1141,17 @@ export default function AcademicSettingsWorkspace({
                           const syQuery = `?school_year=${encodeURIComponent(item.schoolYear)}`;
                           return (
                             <tr key={item.schoolYear}>
-                              <td>
+                                <td>
                                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                                   <strong className="is-mono">{item.schoolYear}</strong>
-                                  <span
-                                    className={`as-status-badge ${item.isActive ? "is-active" : "is-passed"
-                                      }`}
-                                  >
-                                    <span className="as-status-dot" aria-hidden="true" />
-                                    {item.isActive ? "Active" : "Archived"}
-                                  </span>
+                                  {item.isActive ? (
+                                    <span className="as-status-badge is-active">
+                                      <span className="as-status-dot" aria-hidden="true" />
+                                      Active
+                                    </span>
+                                  ) : (
+                                    <span className="svms-baseline-muted">Archived</span>
+                                  )}
                                 </div>
                               </td>
                               <td className="is-mono" style={{ color: "#475569", fontSize: 12 }}>
@@ -1150,13 +1159,20 @@ export default function AcademicSettingsWorkspace({
                               </td>
                               <td className="is-mono">
                                 <strong>{item.violationsCount}</strong>
-                                <span style={{ color: "#64748b", fontSize: 11.5, marginLeft: 5 }}>
+                                <span
+                                  style={{
+                                    color: item.activeViolationsCount > 0 ? "#b45309" : "#64748b",
+                                    fontWeight: item.activeViolationsCount > 0 ? 600 : 400,
+                                    fontSize: 12,
+                                    marginLeft: 5,
+                                  }}
+                                >
                                   ({item.activeViolationsCount} open)
                                 </span>
                               </td>
                               <td className="is-mono">
                                 {item.resolutionRate}%{" "}
-                                <span style={{ color: "#64748b", fontSize: 11.5 }}>
+                                <span style={{ color: "#64748b", fontSize: 12 }}>
                                   ({item.resolvedViolationsCount}/{item.violationsCount})
                                 </span>
                               </td>
@@ -1165,15 +1181,32 @@ export default function AcademicSettingsWorkspace({
                                 {item.complaintsCount} comp · {item.investigationsCount} inv
                               </td>
                               <td className="is-mono">{item.resolutionsCount}</td>
-                              <td>
-                                <div className="as-archive-actions">
+                              <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                                <div className="svms-row-actions">
                                   <Link
                                     to={`/dash${item.isActive ? "" : syQuery}`}
                                     className="as-archive-btn is-primary"
                                   >
-                                    <ExternalLink size={12} aria-hidden="true" />
+                                    <ExternalLink size={13} aria-hidden="true" />
                                     <span>View in Dashboard</span>
                                   </Link>
+                                  <RowActionMenu
+                                    ariaLabel={`More archive actions for ${item.schoolYear}`}
+                                    items={[
+                                      {
+                                        key: "sv-history",
+                                        label: "Open Student Violations",
+                                        icon: <FileWarning size={14} aria-hidden="true" />,
+                                        onSelect: () => navigate(`/sv${item.isActive ? "" : syQuery}`),
+                                      },
+                                      {
+                                        key: "resolved-history",
+                                        label: "Open Resolved Archive",
+                                        icon: <FolderCheck size={14} aria-hidden="true" />,
+                                        onSelect: () => navigate(`/resolved-cases${item.isActive ? "" : syQuery}`),
+                                      },
+                                    ]}
+                                  />
                                 </div>
                               </td>
                             </tr>

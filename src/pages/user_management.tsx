@@ -16,6 +16,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import AppHeader from "../components/AppHeader";
 import AdminSidebar from "../components/AdminSidebar";
+import RowActionMenu from "../components/RowActionMenu";
 import { useSettingsSubmoduleSwitch } from "../lib/settingsNavigation";
 import { SettingsBreadcrumb } from "../components/SettingsSubmoduleBar";
 import AssociateSuperAdminModal from "../components/auth/AssociateSuperAdminModal";
@@ -926,22 +927,21 @@ export default function UserManagement() {
                             </div>
 
                             <div className="um-primary-badges">
-                              <span className="um-status-pill um-status-active">
-                                <span className="um-status-dot" aria-hidden="true" />
-                                Access Active
+                              <span className="svms-baseline-text">
+                                <span className="svms-baseline-dot is-clean" aria-hidden="true" />
+                                <span>Access active</span>
                               </span>
-                              <span
-                                className={`um-security-badge ${primarySuperAdmin.two_factor_enabled === true ||
-                                  Number(primarySuperAdmin.two_factor_enabled) === 1
-                                  ? "is-enrolled"
-                                  : "is-pending"
-                                  }`}
-                              >
-                                {primarySuperAdmin.two_factor_enabled === true ||
-                                  Number(primarySuperAdmin.two_factor_enabled) === 1
-                                  ? "2FA Active"
-                                  : "2FA Pending"}
-                              </span>
+                              {primarySuperAdmin.two_factor_enabled === true ||
+                                Number(primarySuperAdmin.two_factor_enabled) === 1 ? (
+                                <span className="svms-baseline-text">
+                                  <span className="svms-baseline-dot is-clean" aria-hidden="true" />
+                                  <span>2FA active</span>
+                                </span>
+                              ) : (
+                                <span className="um-security-badge is-pending">
+                                  2FA Pending
+                                </span>
+                              )}
                             </div>
                           </article>
                         )}
@@ -970,9 +970,9 @@ export default function UserManagement() {
                                   Revoked
                                 </span>
                               ) : isActive ? (
-                                <span className="um-status-pill um-status-active">
-                                  <span className="um-status-dot" aria-hidden="true" />
-                                  Access Active
+                                <span className="svms-baseline-text">
+                                  <span className="svms-baseline-dot is-clean" aria-hidden="true" />
+                                  <span>Access active</span>
                                 </span>
                               ) : (
                                 <span className="um-status-pill um-status-suspended">
@@ -1010,14 +1010,16 @@ export default function UserManagement() {
                                     </div>
                                     <div className="um-detail-pair">
                                       <span className="um-detail-label">Two-Factor</span>
-                                      <span>
-                                        <span
-                                          className={`um-security-badge ${hasTwoFactor ? "is-enrolled" : "is-pending"
-                                            }`}
-                                        >
-                                          {hasTwoFactor ? "2FA Active" : "2FA Pending"}
+                                      {hasTwoFactor ? (
+                                        <span className="svms-baseline-text">
+                                          <span className="svms-baseline-dot is-clean" aria-hidden="true" />
+                                          <span>2FA active</span>
                                         </span>
-                                      </span>
+                                      ) : (
+                                        <span className="um-security-badge is-pending">
+                                          2FA Pending
+                                        </span>
+                                      )}
                                     </div>
                                     <div className="um-detail-pair">
                                       <span className="um-detail-label">Created</span>
@@ -1032,88 +1034,66 @@ export default function UserManagement() {
                                   </div>
 
                                   {canManageAssociates && (
-                                    <div className="um-card-actions">
-                                      {!isPermanentlyRevoked &&
-                                        canTransferPrimary &&
-                                        isActive &&
-                                        hasTwoFactor && (
-                                          <button
-                                            type="button"
-                                            className="um-btn um-btn-amber"
-                                            disabled={isBusy}
-                                            onClick={() => {
+                                    <div className="um-card-actions" style={{ justifyContent: "space-between" }}>
+                                      <button
+                                        type="button"
+                                        className={`um-btn ${isActive ? "um-btn-secondary" : "um-btn-success-soft"}`}
+                                        disabled={isBusy}
+                                        onClick={() => {
+                                          setAssociateToggleError("");
+                                          setAssociateToToggle({ account, nextActive: !isActive });
+                                        }}
+                                      >
+                                        {isActive ? (
+                                          <Ban size={15} strokeWidth={1.75} aria-hidden="true" />
+                                        ) : (
+                                          <RotateCcw size={15} strokeWidth={1.75} aria-hidden="true" />
+                                        )}
+                                        <span>{isActive ? "Suspend" : "Restore"}</span>
+                                      </button>
+
+                                      <RowActionMenu
+                                        ariaLabel={`More actions for ${account.full_name || account.username}`}
+                                        items={[
+                                          {
+                                            key: "make-primary",
+                                            label: "Make Primary Super Admin",
+                                            icon: <ArrowUpRight size={14} aria-hidden="true" />,
+                                            disabled: isBusy,
+                                            hidden: !(!isPermanentlyRevoked && canTransferPrimary && isActive && hasTwoFactor),
+                                            onSelect: () => {
                                               setPrimaryConfirmPassword("");
                                               setPrimaryConfirmTotp("");
                                               setPrimaryTransferError("");
                                               setAssociateToMakePrimary(account);
-                                            }}
-                                          >
-                                            <ArrowUpRight size={15} strokeWidth={1.75} />
-                                            Make Primary
-                                          </button>
-                                        )}
-
-                                      {!isPermanentlyRevoked && (
-                                        <button
-                                          type="button"
-                                          className={`um-btn ${isActive ? "um-btn-secondary" : "um-btn-success-soft"
-                                            }`}
-                                          disabled={isBusy}
-                                          onClick={() => {
-                                            setAssociateToggleError("");
-                                            setAssociateToToggle({ account, nextActive: !isActive });
-                                          }}
-                                        >
-                                          {isActive ? (
-                                            <Ban size={15} strokeWidth={1.75} />
-                                          ) : (
-                                            <RotateCcw size={15} strokeWidth={1.75} />
-                                          )}
-                                          {isActive ? "Suspend" : "Restore"}
-                                        </button>
-                                      )}
-
-                                      {!isPermanentlyRevoked ? (
-                                        <button
-                                          type="button"
-                                          className="um-btn um-btn-danger-soft"
-                                          disabled={isBusy}
-                                          onClick={() => {
-                                            setAssociateDisableError("");
-                                            setAssociateToDisable(account);
-                                          }}
-                                        >
-                                          <AlertTriangle size={15} strokeWidth={1.75} />
-                                          Revoke
-                                        </button>
-                                      ) : (
-                                        <>
-                                          <button
-                                            type="button"
-                                            className="um-btn um-btn-success-soft"
-                                            disabled={isBusy}
-                                            onClick={() => {
-                                              setAssociateToggleError("");
-                                              setAssociateToToggle({ account, nextActive: true });
-                                            }}
-                                          >
-                                            <RotateCcw size={15} strokeWidth={1.75} />
-                                            Restore
-                                          </button>
-                                          <button
-                                            type="button"
-                                            className="um-btn um-btn-danger"
-                                            disabled={isBusy}
-                                            onClick={() => {
+                                            },
+                                          },
+                                          {
+                                            key: "revoke",
+                                            label: "Revoke Access",
+                                            icon: <AlertTriangle size={14} aria-hidden="true" />,
+                                            tone: "danger",
+                                            disabled: isBusy,
+                                            hidden: isPermanentlyRevoked,
+                                            onSelect: () => {
+                                              setAssociateDisableError("");
+                                              setAssociateToDisable(account);
+                                            },
+                                          },
+                                          {
+                                            key: "delete",
+                                            label: "Delete Account",
+                                            icon: <Trash2 size={14} aria-hidden="true" />,
+                                            tone: "danger",
+                                            disabled: isBusy,
+                                            hidden: !isPermanentlyRevoked,
+                                            onSelect: () => {
                                               setAssociateDeleteError("");
                                               setAssociateToDelete(account);
-                                            }}
-                                          >
-                                            <Trash2 size={15} strokeWidth={1.75} />
-                                            Delete Account
-                                          </button>
-                                        </>
-                                      )}
+                                            },
+                                          },
+                                        ]}
+                                      />
                                     </div>
                                   )}
                                 </article>
@@ -1204,15 +1184,17 @@ export default function UserManagement() {
                                       {dept.badgeLabel}
                                     </span>
                                   </div>
-                                  <span
-                                    className={`um-status-pill ${dept.hasAnyCounselor
-                                      ? "um-status-active"
-                                      : "um-status-suspended"
-                                      }`}
-                                  >
-                                    <span className="um-status-dot" aria-hidden="true" />
-                                    {dept.hasAnyCounselor ? "Staffed" : "Vacant"}
-                                  </span>
+                                  {dept.hasAnyCounselor ? (
+                                    <span className="svms-baseline-text">
+                                      <span className="svms-baseline-dot is-clean" aria-hidden="true" />
+                                      <span>Staffed</span>
+                                    </span>
+                                  ) : (
+                                    <span className="um-status-pill um-status-suspended">
+                                      <span className="um-status-dot" aria-hidden="true" />
+                                      Vacant
+                                    </span>
+                                  )}
                                 </header>
 
                                 <div className="um-dept-card-body">
@@ -1248,12 +1230,16 @@ export default function UserManagement() {
                                             </div>
                                           </div>
 
-                                          <span
-                                            className={`um-security-badge ${user.twoFactorEnabled ? "is-enrolled" : "is-pending"
-                                              }`}
-                                          >
-                                            {user.twoFactorEnabled ? "2FA Active" : "2FA Pending"}
-                                          </span>
+                                          {user.twoFactorEnabled ? (
+                                            <span className="svms-baseline-text">
+                                              <span className="svms-baseline-dot is-clean" aria-hidden="true" />
+                                              <span>2FA active</span>
+                                            </span>
+                                          ) : (
+                                            <span className="um-security-badge is-pending">
+                                              2FA Pending
+                                            </span>
+                                          )}
                                         </div>
 
                                         <div className="um-counselor-meta-grid">
@@ -1282,35 +1268,35 @@ export default function UserManagement() {
                                           </div>
                                         </div>
 
-                                        <div className="um-card-actions">
-                                          {canTransferSubAdminAccounts && (
-                                            <button
-                                              type="button"
-                                              className="um-btn um-btn-secondary"
-                                              onClick={() => openTransferUser(dept.id, user)}
-                                            >
-                                              <RefreshCw size={15} strokeWidth={1.75} />
-                                              Replace Counselor
-                                            </button>
-                                          )}
-
+                                        <div className="um-card-actions" style={{ justifyContent: "space-between" }}>
                                           <button
                                             type="button"
                                             className="um-btn um-btn-secondary"
                                             onClick={() => openEditUser(dept.id, user)}
                                           >
-                                            <Edit3 size={15} strokeWidth={1.75} />
-                                            Edit
+                                            <Edit3 size={15} strokeWidth={1.75} aria-hidden="true" />
+                                            <span>Edit</span>
                                           </button>
 
-                                          <button
-                                            type="button"
-                                            className="um-btn um-btn-danger-soft"
-                                            onClick={() => openDeleteUser(dept.id, user)}
-                                          >
-                                            <Trash2 size={15} strokeWidth={1.75} />
-                                            Delete
-                                          </button>
+                                          <RowActionMenu
+                                            ariaLabel={`More actions for ${user.fullName}`}
+                                            items={[
+                                              {
+                                                key: "replace",
+                                                label: "Replace Counselor",
+                                                icon: <RefreshCw size={14} aria-hidden="true" />,
+                                                hidden: !canTransferSubAdminAccounts,
+                                                onSelect: () => openTransferUser(dept.id, user),
+                                              },
+                                              {
+                                                key: "delete",
+                                                label: "Delete Counselor",
+                                                icon: <Trash2 size={14} aria-hidden="true" />,
+                                                tone: "danger",
+                                                onSelect: () => openDeleteUser(dept.id, user),
+                                              },
+                                            ]}
+                                          />
                                         </div>
                                       </div>
                                     ))
@@ -1390,20 +1376,16 @@ export default function UserManagement() {
                                 <td>{dept.badgeLabel}</td>
                                 <td className="um-mono">{staffCount}</td>
                                 <td>
-                                  <span
-                                    className={`um-security-badge ${staffCount === 0
-                                      ? "is-pending"
-                                      : allEnrolled
-                                        ? "is-enrolled"
-                                        : "is-pending"
-                                      }`}
-                                  >
-                                    {staffCount === 0
-                                      ? "Vacant"
-                                      : allEnrolled
-                                        ? "Verified"
-                                        : "Pending"}
-                                  </span>
+                                  {staffCount > 0 && allEnrolled ? (
+                                    <span className="svms-baseline-text">
+                                      <span className="svms-baseline-dot is-clean" aria-hidden="true" />
+                                      <span>Verified</span>
+                                    </span>
+                                  ) : (
+                                    <span className="um-security-badge is-pending">
+                                      {staffCount === 0 ? "Vacant" : "Pending"}
+                                    </span>
+                                  )}
                                 </td>
                               </tr>
                             );

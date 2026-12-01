@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
+  Award,
   BookOpen,
   ChevronRight,
   ClipboardList,
@@ -9,11 +10,14 @@ import {
   LoaderCircle,
   RotateCcw,
   Search,
+  UserRound,
   UsersRound,
 } from "lucide-react";
 import AppHeader from "../components/AppHeader";
 import ExportMenuButton from "../components/ExportMenuButton";
 import AdminSidebar, { type SidebarVariant } from "../components/AdminSidebar";
+import RowActionMenu from "../components/RowActionMenu";
+import { REPORT_ROLE_CONFIG, type ReportRole } from "../lib/reportNavigation";
 import { fetchDepartmentMetrics, type DepartmentMetrics } from "../lib/departmentMetrics";
 import { logActivity } from "../lib/logActivity";
 import { getStudentIdFieldLabel, isDepEdDepartment } from "../lib/studentNumber";
@@ -591,7 +595,7 @@ export default function DepartmentRosterWorkspace({
     setCurrentPage(1);
   };
 
-  const [pageSize, setPageSize] = useState(25);
+  const [pageSize, setPageSize] = useState(10);
   const tableScrollRef = useRef<HTMLDivElement>(null);
 
   const totalPages = Math.max(1, Math.ceil(sortedStudents.length / pageSize));
@@ -766,6 +770,18 @@ export default function DepartmentRosterWorkspace({
       state: { ...student, returnTo },
     });
   };
+
+  const resolvedReportRole: ReportRole =
+    roleScope === "super-admin"
+      ? "super-admin"
+      : department === "Elementary"
+        ? "elementary"
+        : department === "Junior High School"
+          ? "junior-high"
+          : department === "Senior High School"
+            ? "senior-high"
+            : "college";
+  const roleRoutes = REPORT_ROLE_CONFIG[resolvedReportRole].routes;
 
   const hasActiveFilters =
     search.trim().length > 0 || selectedSeverity !== null || yearLevelFilter !== "all" || strandFilter !== "all" || sortBy !== "newest";
@@ -1119,11 +1135,12 @@ export default function DepartmentRosterWorkspace({
                 <div ref={tableScrollRef} className="dm-table-scroll">
                   <table className={`dm-table dm-table--stacked-id${dense ? " is-dense" : ""}`}>
                     <colgroup>
-                      <col style={{ width: "34%" }} />
-                      <col style={{ width: "22%" }} />
-                      <col style={{ width: "16%" }} />
-                      <col style={{ width: "12%" }} />
-                      <col style={{ width: "16%" }} />
+                      <col style={{ width: "29%" }} />
+                      <col style={{ width: "19%" }} />
+                      <col style={{ width: "14%" }} />
+                      <col style={{ width: "10%" }} />
+                      <col style={{ width: "14%" }} />
+                      <col style={{ width: "14%" }} />
                     </colgroup>
                     <thead>
                       <tr>
@@ -1148,6 +1165,7 @@ export default function DepartmentRosterWorkspace({
                           align="right"
                           onClick={() => handleColumnSort("violations")}
                         />
+                        <th style={{ textAlign: "right" }}>Action</th>
                       </tr>
                     </thead>
                     <tbody
@@ -1155,16 +1173,16 @@ export default function DepartmentRosterWorkspace({
                       className={`dm-tbody-stage ${severityDirClass}`}
                     >
                       {loading ? (
-                        <TableLoadingRows colSpan={5} rows={6} />
+                        <TableLoadingRows colSpan={6} rows={6} />
                       ) : loadError ? (
                         <tr>
-                          <td colSpan={5} className="dm-table-status dm-table-status--error">
+                          <td colSpan={6} className="dm-table-status dm-table-status--error">
                             {loadError}
                           </td>
                         </tr>
                       ) : sortedStudents.length === 0 ? (
                         <tr>
-                          <td colSpan={5}>
+                          <td colSpan={6}>
                             <div className="dm-empty-state">
                               <UsersRound size={18} strokeWidth={1.75} className="dm-empty-icon" aria-hidden="true" />
                               <div className="dm-empty-copy">
@@ -1187,6 +1205,9 @@ export default function DepartmentRosterWorkspace({
                       ) : (
                         paginatedStudents.map((student, index) => {
                           const severity = getSeverityMeta(student.violations_count);
+                          const activeCount = student.violations_count ?? 0;
+                          const resolvedCount = student.resolved_violations_count ?? 0;
+                          const isCleanBaseline = activeCount === 0 && resolvedCount === 0;
                           return (
                             <tr
                               key={student.student_id ?? `${student.student_number || "row"}-${index}`}
@@ -1232,38 +1253,65 @@ export default function DepartmentRosterWorkspace({
                               <td className="dm-mono dm-cell-muted">
                                 {formatRecordDate(student.created_at)}
                               </td>
-                              <td className="dm-cell-muted">{student.gender || "--"}</td>
+                              <td className="dm-cell-muted">{student.gender || "—"}</td>
                               <td className="dm-col-right">
                                 <span className="dm-violation-cell">
-                                  <span className={`dm-severity-badge is-${severity.tone}`}>
-                                    <span className="dm-severity-dot" aria-hidden="true" />
-                                    <span>
-                                      {student.violations_count === 0 && (student.resolved_violations_count ?? 0) > 0
-                                        ? "Resolved"
-                                        : severity.label}
+                                  {isCleanBaseline ? (
+                                    <span className="svms-baseline-muted" style={{ fontVariantNumeric: "tabular-nums" }}>
+                                      None · 0
                                     </span>
-                                  </span>
-                                  <span className="dm-count-num">
-                                    {student.violations_count === 0 && (student.resolved_violations_count ?? 0) > 0
-                                      ? student.resolved_violations_count
-                                      : student.violations_count}
-                                  </span>
+                                  ) : (
+                                    <>
+                                      <span className={`dm-severity-badge is-${severity.tone}`}>
+                                        <span className="dm-severity-dot" aria-hidden="true" />
+                                        <span>
+                                          {activeCount === 0 && resolvedCount > 0 ? "Resolved" : severity.label}
+                                        </span>
+                                      </span>
+                                      <span className="dm-count-num">
+                                        {activeCount === 0 && resolvedCount > 0 ? resolvedCount : activeCount}
+                                      </span>
+                                    </>
+                                  )}
+                                </span>
+                              </td>
+                              <td style={{ textAlign: "right", whiteSpace: "nowrap" }} onClick={(e) => e.stopPropagation()}>
+                                <div className="svms-row-actions">
                                   {student.student_id != null && (
                                     <button
                                       type="button"
-                                      className="rpt-btn rpt-btn-ghost rpt-btn-sm"
-                                      style={{ padding: "2px 6px", height: 24, fontSize: 11 }}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        handleRowOpen(student);
-                                      }}
-                                      title="Open student profile"
+                                      className="rpt-btn rpt-btn-secondary rpt-btn-sm"
+                                      onClick={() => handleRowOpen(student)}
+                                      title="Open student disciplinary profile"
                                     >
+                                      <UserRound size={13} color="#047857" aria-hidden="true" />
                                       <span>Profile</span>
-                                      <ChevronRight size={13} strokeWidth={1.9} aria-hidden="true" />
                                     </button>
                                   )}
-                                </span>
+                                  <RowActionMenu
+                                    ariaLabel={`More actions for ${student.full_name}`}
+                                    items={[
+                                      {
+                                        key: "log-violation",
+                                        label: "Student Violations",
+                                        icon: <FileWarning size={14} aria-hidden="true" />,
+                                        onSelect: () => navigate(roleRoutes.sv, { state: { prefillStudent: student } }),
+                                      },
+                                      {
+                                        key: "good-moral",
+                                        label: "Good Moral Clearance",
+                                        icon: <Award size={14} aria-hidden="true" />,
+                                        onSelect: () => navigate(roleRoutes.goodMoral),
+                                      },
+                                      {
+                                        key: "investigations",
+                                        label: "Active Investigations",
+                                        icon: <ClipboardList size={14} aria-hidden="true" />,
+                                        onSelect: () => navigate(roleRoutes.investigation),
+                                      },
+                                    ]}
+                                  />
+                                </div>
                               </td>
                             </tr>
                           );
