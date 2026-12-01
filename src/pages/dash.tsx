@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo } from "react";
 import { Link } from "react-router-dom";
 import AdminSidebar from "../components/AdminSidebar";
 import AppHeader from "../components/AppHeader";
+import AnimatedNumber from "../components/AnimatedNumber";
 import UnifiedSelect, { type UnifiedSelectOption } from "../components/UnifiedSelect";
 import { logActivity } from "../lib/logActivity";
 import { getStudentIdFieldLabel } from "../lib/studentNumber";
@@ -11,6 +12,7 @@ import {
   inferStrandFromSection,
   isSeniorHighDepartment,
 } from "../lib/shsStrands";
+import { cachedFetchJson } from "../lib/fetchCache";
 import { createVisibilityRefreshGuard } from "../lib/refreshGuard";
 import { loadAcademicPeriod } from "../lib/academicPeriod";
 import { buildAcademicYearMonthlySeries } from "../lib/academicMonthRange";
@@ -1158,6 +1160,7 @@ function matchesDashPeriod(
 function DepartmentView({
   dept,
   gradeCounts,
+  loadingGradeCounts,
   violationRows,
   schoolYear,
   isAllYears,
@@ -1268,7 +1271,7 @@ function DepartmentView({
             }
             title={`Inspect all ${enrolledCount.toLocaleString()} enrolled ${dept} students`}
           >
-            <span>{enrolledCount.toLocaleString()} Enrolled</span>
+            <span><AnimatedNumber value={enrolledCount} ready={!loadingGradeCounts} /> Enrolled</span>
           </button>
           <Link
             to={DEPT_ROSTER_ROUTE[dept]}
@@ -1300,10 +1303,10 @@ function DepartmentView({
             >
               <div>
                 <p>{grade}</p>
-                <h3>{count}</h3>
+                <h3><AnimatedNumber variant="odometer" value={count} ready={!loadingGradeCounts} /></h3>
               </div>
               <div className="grade-card__foot">
-                <span className="grade-card__pct">{sharePct}% of dept</span>
+                <span className="grade-card__pct"><AnimatedNumber value={sharePct} suffix="%" ready={!loadingGradeCounts} /> of dept</span>
               </div>
             </button>
           );
@@ -1323,11 +1326,11 @@ function DepartmentView({
           >
             <div>
               <p>Unspecified Level</p>
-              <h3>{unassignedGradeCount}</h3>
+              <h3><AnimatedNumber variant="odometer" value={unassignedGradeCount} ready={!loadingGradeCounts} /></h3>
             </div>
             <div className="grade-card__foot">
               <span className="grade-card__pct">
-                {deptGradeTotal > 0 ? Math.round((unassignedGradeCount / deptGradeTotal) * 100) : 0}% of dept
+                <AnimatedNumber value={deptGradeTotal > 0 ? Math.round((unassignedGradeCount / deptGradeTotal) * 100) : 0} suffix="%" ready={!loadingGradeCounts} /> of dept
               </span>
             </div>
           </button>
@@ -1368,8 +1371,8 @@ function DepartmentView({
                 >
                   <span className="svms-strand-cell__code">{strandOpt.code}</span>
                   <div className="svms-strand-cell__nums">
-                    <span className="svms-strand-cell__val">{matching.length.toLocaleString()}</span>
-                    <span className="svms-strand-cell__pct">{pct}%</span>
+                    <span className="svms-strand-cell__val"><AnimatedNumber variant="odometer" value={matching.length} ready={!loadingGradeCounts} /></span>
+                    <span className="svms-strand-cell__pct"><AnimatedNumber value={pct} suffix="%" ready={!loadingGradeCounts} /></span>
                   </div>
                 </button>
               );
@@ -1669,6 +1672,7 @@ function OverallView({
   activeCount,
   resolvedCount,
   caseStatusScope,
+  ready = true,
   violationTrend,
   violationRows,
   schoolYear,
@@ -1685,6 +1689,7 @@ function OverallView({
   activeCount: number;
   resolvedCount: number;
   caseStatusScope: CaseStatusScope;
+  ready?: boolean;
   violationTrend: Array<{ year: YearKey; total: number }>;
   violationRows: DashboardViolationRow[] | null;
   schoolYear: string;
@@ -1780,11 +1785,13 @@ function OverallView({
                   </span>
                   <span className="stat-card__icon" aria-hidden="true"><MetricIcon size={16} strokeWidth={1.75} /></span>
                 </div>
-                <h3 className="stat-card__value">{deptVal.toLocaleString()}</h3>
+                <h3 className="stat-card__value">
+                  <AnimatedNumber variant="odometer" value={deptVal} ready={ready} />
+                </h3>
               </div>
               <div className="stat-card__meta">
                 <span>
-                  {(dashboardMetrics.departmentEnrolledCounts?.[dept as Exclude<DeptKey, "All Departments">] ?? 0).toLocaleString()} enrolled · {sharePct}% of cases
+                  <AnimatedNumber value={dashboardMetrics.departmentEnrolledCounts?.[dept as Exclude<DeptKey, "All Departments">] ?? 0} ready={ready} /> enrolled · <AnimatedNumber value={sharePct} suffix="%" ready={ready} /> of cases
                 </span>
               </div>
             </button>
@@ -1821,10 +1828,14 @@ function OverallView({
               </p>
               <span className="stat-card__icon" aria-hidden="true"><ShieldAlert size={16} strokeWidth={1.75} /></span>
             </div>
-            <h3 className="stat-card__value">{totalViolations.toLocaleString()}</h3>
+            <h3 className="stat-card__value">
+              <AnimatedNumber variant="odometer" value={totalViolations} ready={ready} />
+            </h3>
           </div>
           <div className="stat-card__meta">
-            <span>{activeCount} Active · {resolvedCount} Resolved</span>
+            <span>
+              <AnimatedNumber value={activeCount} ready={ready} /> Active · <AnimatedNumber value={resolvedCount} ready={ready} /> Resolved
+            </span>
           </div>
         </button>
       </div>
@@ -1855,12 +1866,14 @@ function OverallView({
                 <span>CASE-{tier.code} · {tier.label}</span>
               </span>
               <span style={{ fontSize: "12px", fontWeight: 700, color: tier.text, fontVariantNumeric: "tabular-nums" }}>
-                {tier.percentage}%
+                <AnimatedNumber value={tier.percentage} suffix="%" ready={ready} />
               </span>
             </div>
-            <div className="offense-tier-card__val">{tier.count.toLocaleString()}</div>
+            <div className="offense-tier-card__val">
+              <AnimatedNumber variant="odometer" value={tier.count} ready={ready} />
+            </div>
             <div className="offense-tier-card__meta">
-              <span>of {offenseMetrics.total.toLocaleString()} total cases</span>
+              <span>of <AnimatedNumber value={offenseMetrics.total} ready={ready} /> total cases</span>
             </div>
           </button>
         ))}
@@ -1883,7 +1896,9 @@ function OverallView({
             ) : (
               <>
                 <div className="svms-donut-center" aria-hidden="true">
-                  <strong>{offenseMetrics.total.toLocaleString()}</strong>
+                  <strong>
+                    <AnimatedNumber variant="odometer" value={offenseMetrics.total} ready={ready} />
+                  </strong>
                   <span>Cases</span>
                 </div>
                 <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 320, height: 198 }}>
@@ -2322,6 +2337,8 @@ export default function Dashboard() {
     DASHBOARD_YEARS.map((y) => ({ year: y, total: 0 })),
   );
   const [rawViolationRows, setRawViolationRows] = useState<DashboardViolationRow[] | null>(null);
+  const [metricsLoaded, setMetricsLoaded] = useState(false);
+  const [violationsLoaded, setViolationsLoaded] = useState(false);
   const [configuredSpan, setConfiguredSpan] = useState<{ startMonth: string; endMonth: string }>({
     startMonth: "August",
     endMonth: "June",
@@ -2460,14 +2477,15 @@ export default function Dashboard() {
   };
 
   useEffect(() => {
-    const fetchMetrics = async () => {
+    const fetchMetrics = async (force = false) => {
       try {
         const params = new URLSearchParams();
         if (yearCtx.selectedSchoolYear) params.set("school_year", yearCtx.selectedSchoolYear);
         params.set("status_scope", caseStatusScope);
-        const res = await fetch(`/api/dashboard/metrics?${params.toString()}`, { cache: "no-store" });
-        if (!res.ok) throw new Error("Unable to load dashboard metrics.");
-        const m: Partial<DashboardMetrics> = await res.json();
+        const m = await cachedFetchJson<Partial<DashboardMetrics>>(`/api/dashboard/metrics?${params.toString()}`, {
+          ttlMs: 10_000,
+          force,
+        });
         const metrics: DashboardMetrics = {
           ...DEFAULT_METRICS,
           ...m,
@@ -2490,40 +2508,38 @@ export default function Dashboard() {
         setDashboardError(null);
       } catch (e) {
         setDashboardError((e as Error).message || "Failed to load dashboard data.");
+      } finally {
+        setMetricsLoaded(true);
       }
     };
-    fetchMetrics();
-    const refreshOnFocus = createVisibilityRefreshGuard(fetchMetrics, 5_000);
+    const refreshMetricsForced = () => void fetchMetrics(true);
+    void fetchMetrics();
+    const refreshOnFocus = createVisibilityRefreshGuard(() => void fetchMetrics(), 5_000);
     const refreshInterval = window.setInterval(() => {
-      if (!document.hidden) fetchMetrics();
+      if (!document.hidden) void fetchMetrics();
     }, 30_000);
     window.addEventListener("focus", refreshOnFocus);
-    window.addEventListener("svms_incident_updated", fetchMetrics);
-    window.addEventListener("svms:students-imported", fetchMetrics);
+    window.addEventListener("svms_incident_updated", refreshMetricsForced);
+    window.addEventListener("svms:students-imported", refreshMetricsForced);
     document.addEventListener("visibilitychange", refreshOnFocus);
 
     return () => {
       window.clearInterval(refreshInterval);
       window.removeEventListener("focus", refreshOnFocus);
-      window.removeEventListener("svms_incident_updated", fetchMetrics);
-      window.removeEventListener("svms:students-imported", fetchMetrics);
+      window.removeEventListener("svms_incident_updated", refreshMetricsForced);
+      window.removeEventListener("svms:students-imported", refreshMetricsForced);
       document.removeEventListener("visibilitychange", refreshOnFocus);
     };
   }, [yearCtx.selectedSchoolYear, caseStatusScope]);
 
   useEffect(() => {
     const controller = new AbortController();
-    const fetchViolationCount = async () => {
+    const fetchViolationCount = async (force = false) => {
       try {
-        const response = await fetch(`/api/violations?include_complaints=true${schoolYearQuery}`, {
-          cache: "no-store",
-          signal: controller.signal,
-        });
-        if (!response.ok) {
-          const message = await response.text();
-          throw new Error(message || `Failed to load total violations (${response.status})`);
-        }
-        const data: unknown = await response.json();
+        const data: unknown = await cachedFetchJson(
+          `/api/violations?include_complaints=true${schoolYearQuery}`,
+          { ttlMs: 10_000, force, init: { signal: controller.signal } },
+        );
         if (!Array.isArray(data)) {
           throw new Error("The violations response was not a list.");
         }
@@ -2536,24 +2552,27 @@ export default function Dashboard() {
           error instanceof Error ? error.message : "Failed to load total violations.",
         );
         console.error("Total violations fetch error:", error);
+      } finally {
+        if (!controller.signal.aborted) setViolationsLoaded(true);
       }
     };
 
-    fetchViolationCount();
+    const refreshViolationsForced = () => void fetchViolationCount(true);
+    void fetchViolationCount();
     const refreshInterval = window.setInterval(() => {
-      if (!document.hidden) fetchViolationCount();
+      if (!document.hidden) void fetchViolationCount();
     }, 30_000);
-    const refreshOnFocus = createVisibilityRefreshGuard(fetchViolationCount, 5_000);
+    const refreshOnFocus = createVisibilityRefreshGuard(() => void fetchViolationCount(), 5_000);
     window.addEventListener("focus", refreshOnFocus);
-    window.addEventListener("svms_incident_updated", fetchViolationCount);
-    window.addEventListener("svms:students-imported", fetchViolationCount);
+    window.addEventListener("svms_incident_updated", refreshViolationsForced);
+    window.addEventListener("svms:students-imported", refreshViolationsForced);
     document.addEventListener("visibilitychange", refreshOnFocus);
     return () => {
       controller.abort();
       window.clearInterval(refreshInterval);
       window.removeEventListener("focus", refreshOnFocus);
-      window.removeEventListener("svms_incident_updated", fetchViolationCount);
-      window.removeEventListener("svms:students-imported", fetchViolationCount);
+      window.removeEventListener("svms_incident_updated", refreshViolationsForced);
+      window.removeEventListener("svms:students-imported", refreshViolationsForced);
       document.removeEventListener("visibilitychange", refreshOnFocus);
     };
   }, [schoolYearQuery, yearCtx.isArchivedView]);
@@ -2602,15 +2621,10 @@ export default function Dashboard() {
       setLoadingGradeCounts(true);
       setGradeCountsError(null);
       try {
-        const response = await fetch(
+        const data = await cachedFetchJson<GradeCountMap>(
           `/api/dashboard/grade-counts?department=${encodeURIComponent(selectedDept)}${schoolYearQuery}&status_scope=${encodeURIComponent(caseStatusScope)}`,
-          { signal: controller.signal }
+          { ttlMs: 10_000, init: { signal: controller.signal } },
         );
-        if (!response.ok) {
-          const message = await response.text();
-          throw new Error(message || `Failed to load grade counts (${response.status})`);
-        }
-        const data: GradeCountMap = await response.json();
         setGradeCounts(data);
       } catch (error) {
         if (!(error instanceof Error && error.name === "AbortError")) {
@@ -3073,7 +3087,7 @@ export default function Dashboard() {
                     academicEndMonth={configuredSpan.endMonth}
                     enrolledCount={
                       dashboardMetrics.departmentEnrolledCounts?.[
-                        selectedDept as Exclude<DeptKey, "All Departments">
+                      selectedDept as Exclude<DeptKey, "All Departments">
                       ] ?? 0
                     }
                     selectedSchoolYear={yearCtx.selectedSchoolYear}
@@ -3089,6 +3103,7 @@ export default function Dashboard() {
                     activeCount={activeViolationsCount}
                     resolvedCount={resolvedViolationsCount}
                     caseStatusScope={caseStatusScope}
+                    ready={metricsLoaded && violationsLoaded}
                     violationTrend={dashboardMetrics.trend.length ? dashboardMetrics.trend : violationTrend}
                     violationRows={violationRows}
                     schoolYear={yearCtx.selectedSchoolYear || yearCtx.activeSchoolYear}

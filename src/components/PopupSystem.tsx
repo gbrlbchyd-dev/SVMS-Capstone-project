@@ -1,4 +1,4 @@
-import { useEffect, useId, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
 import { useModalClosing } from "../lib/useModalClosing";
@@ -77,6 +77,8 @@ function PopupIcon({ kind, size = 18 }: { kind: PopupKind; size?: number }) {
   }
 }
 
+const TOAST_EXIT_MS = 140;
+
 export function FloatingPopupToast({
   kind = "info",
   title,
@@ -85,20 +87,75 @@ export function FloatingPopupToast({
   durationMs = 4200,
   className,
 }: FloatingPopupToastProps) {
+  const toastKey = `${kind}:${title ?? ""}:${message}`;
+  const [closingKey, setClosingKey] = useState<string | null>(null);
+  const [isPaused, setIsPaused] = useState(false);
+  const isClosing = closingKey === toastKey;
+
+  const onDismissRef = useRef(onDismiss);
+  const dismissTimerRef = useRef<number | null>(null);
+  const closeAnimTimerRef = useRef<number | null>(null);
+  const remainingRef = useRef(durationMs);
+  const startedAtRef = useRef(0);
+
   useEffect(() => {
-    if (!onDismiss || durationMs <= 0) return;
-    const timer = window.setTimeout(onDismiss, durationMs);
-    return () => window.clearTimeout(timer);
-  }, [durationMs, message, kind, onDismiss]);
+    onDismissRef.current = onDismiss;
+  }, [onDismiss]);
+
+  useEffect(() => {
+    remainingRef.current = durationMs;
+  }, [toastKey, durationMs]);
+
+  useEffect(() => {
+    return () => {
+      if (dismissTimerRef.current !== null) window.clearTimeout(dismissTimerRef.current);
+      if (closeAnimTimerRef.current !== null) window.clearTimeout(closeAnimTimerRef.current);
+    };
+  }, []);
+
+  const triggerDismiss = useCallback(() => {
+    if (!onDismissRef.current) return;
+    setClosingKey((prev) => (prev === toastKey ? prev : toastKey));
+    if (closeAnimTimerRef.current !== null) {
+      window.clearTimeout(closeAnimTimerRef.current);
+    }
+    closeAnimTimerRef.current = window.setTimeout(() => {
+      closeAnimTimerRef.current = null;
+      onDismissRef.current?.();
+    }, TOAST_EXIT_MS);
+  }, [toastKey]);
+
+  useEffect(() => {
+    if (!onDismiss || durationMs <= 0 || isClosing || isPaused) return;
+    const waitMs = Math.max(0, remainingRef.current);
+    startedAtRef.current = Date.now();
+    dismissTimerRef.current = window.setTimeout(() => {
+      dismissTimerRef.current = null;
+      remainingRef.current = 0;
+      triggerDismiss();
+    }, waitMs);
+    return () => {
+      if (dismissTimerRef.current !== null) {
+        window.clearTimeout(dismissTimerRef.current);
+        dismissTimerRef.current = null;
+      }
+      remainingRef.current = Math.max(0, remainingRef.current - (Date.now() - startedAtRef.current));
+    };
+  }, [durationMs, isClosing, isPaused, onDismiss, toastKey, triggerDismiss]);
 
   if (!message) return null;
 
   const isAssertive = kind === "error" || kind === "danger";
+  const showProgress = Boolean(onDismiss) && durationMs > 0;
   const content = (
     <div
-      className={`svms-toast svms-toast--${kind}${className ? ` ${className}` : ""}`}
+      className={`svms-toast svms-toast--${kind}${isClosing ? " is-closing" : ""}${isPaused ? " is-paused" : ""}${className ? ` ${className}` : ""}`}
       role={isAssertive ? "alert" : "status"}
       aria-live={isAssertive ? "assertive" : "polite"}
+      onMouseEnter={() => setIsPaused(true)}
+      onMouseLeave={() => setIsPaused(false)}
+      onFocus={() => setIsPaused(true)}
+      onBlur={() => setIsPaused(false)}
     >
       <div className="svms-toast-icon">
         <PopupIcon kind={kind} />
@@ -111,11 +168,20 @@ export function FloatingPopupToast({
         <button
           type="button"
           className="svms-toast-close"
-          onClick={onDismiss}
+          onClick={triggerDismiss}
+          disabled={isClosing}
           aria-label="Dismiss notification"
         >
           <X size={15} />
         </button>
+      )}
+      {showProgress && (
+        <div
+          key={toastKey}
+          className="svms-toast-progress"
+          style={{ animationDuration: `${durationMs}ms` }}
+          aria-hidden="true"
+        />
       )}
     </div>
   );
@@ -142,10 +208,30 @@ export function PopupAlertBanner({
   className,
   compact = false,
 }: PopupAlertBannerProps) {
+  const bannerKey = `${kind}:${typeof title === "string" || typeof title === "number" ? String(title) : ""}:${typeof message === "string" || typeof message === "number" ? String(message) : ""}`;
+  const [closingKey, setClosingKey] = useState<string | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const isClosing = closingKey === bannerKey;
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
+    };
+  }, []);
+
+  const handleDismiss = () => {
+    if (!onDismiss || isClosing) return;
+    setClosingKey(bannerKey);
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      onDismiss();
+    }, TOAST_EXIT_MS);
+  };
+
   const isAssertive = kind === "error" || kind === "danger";
   return (
     <div
-      className={`svms-alert-banner svms-alert-banner--${kind}${compact ? " is-compact" : ""}${className ? ` ${className}` : ""}`}
+      className={`svms-alert-banner svms-alert-banner--${kind}${compact ? " is-compact" : ""}${isClosing ? " is-closing" : ""}${className ? ` ${className}` : ""}`}
       role={isAssertive ? "alert" : "status"}
     >
       <span className="svms-alert-banner-icon" aria-hidden="true">
@@ -160,7 +246,8 @@ export function PopupAlertBanner({
         <button
           type="button"
           className="svms-alert-banner-close"
-          onClick={onDismiss}
+          onClick={handleDismiss}
+          disabled={isClosing}
           aria-label="Dismiss alert"
         >
           <X size={14} />
@@ -200,7 +287,7 @@ export function ConfirmPopupModal({
   const modalId = useId();
   const titleId = `${modalId}-title`;
   const descId = `${modalId}-desc`;
-  const { isClosing, requestClose } = useModalClosing(open, onCancel, !busy, 160, false);
+  const { isClosing, requestClose } = useModalClosing(open, onCancel, !busy, 140, false);
 
   useEffect(() => {
     if (!open && !isClosing) return;

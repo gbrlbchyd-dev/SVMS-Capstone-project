@@ -1176,8 +1176,14 @@ export default function UserManagement() {
                           </div>
                         ) : (
                           <div className="um-roster-matrix">
-                            {filteredDepartments.map((dept) => (
-                              <article key={dept.id} className="um-dept-card">
+                            {filteredDepartments.map((dept) => {
+                              const needsCounselorAttention =
+                                !dept.hasAnyCounselor || dept.users.some((u) => !u.twoFactorEnabled);
+                              return (
+                                <article
+                                  key={dept.id}
+                                  className={`um-dept-card${needsCounselorAttention ? " is-attention" : ""}`}
+                                >
                                 <header className="um-dept-card-header">
                                   <div className="um-dept-identity">
                                     <span className={`um-dept-pill ${dept.pillClass}`}>
@@ -1215,7 +1221,10 @@ export default function UserManagement() {
                                     </div>
                                   ) : (
                                     dept.users.map((user) => (
-                                      <div key={user.id} className="um-counselor-item">
+                                      <div
+                                        key={user.id}
+                                        className={`um-counselor-item${!user.twoFactorEnabled ? " is-attention" : ""}`}
+                                      >
                                         <div className="um-counselor-top">
                                           <div className="um-counselor-profile">
                                             <span className="um-counselor-avatar" aria-hidden="true">
@@ -1303,7 +1312,8 @@ export default function UserManagement() {
                                   )}
                                 </div>
                               </article>
-                            ))}
+                              );
+                            })}
                           </div>
                         )}
                       </div>

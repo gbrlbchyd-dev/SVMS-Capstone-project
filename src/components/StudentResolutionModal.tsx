@@ -257,7 +257,7 @@ export const StudentResolutionModal: React.FC<StudentResolutionModalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [downloadingId, setDownloadingId] = useState<number | null>(null);
 
-  const { isClosing, requestClose } = useModalClosing(open, onClose, !submitting, 160);
+  const { isClosing, requestClose } = useModalClosing(open, onClose, !submitting, 140);
 
   useEffect(() => {
     const id = window.setTimeout(() => setDebouncedStudentQuery(studentQuery), 250);

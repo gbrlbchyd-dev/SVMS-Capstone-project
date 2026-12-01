@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Download, Eye, Printer } from "lucide-react";
 import type { jsPDF } from "jspdf";
 import { UnifiedModal } from "./PopupSystem";
-import { downloadPdf } from "../lib/pdfBranding";
+import { downloadPdf } from "../lib/pdfMetadata";
 import { useModalClosing } from "../lib/useModalClosing";
 
 interface PdfPreviewModalProps {
@@ -58,7 +58,7 @@ export default function PdfPreviewModal({
   };
 
   const modalOpen = open && Boolean(pdfDoc);
-  const { isClosing, requestClose } = useModalClosing(modalOpen, onClose, true, 160, false);
+  const { isClosing, requestClose } = useModalClosing(modalOpen, onClose, true, 140, false);
 
   return (
     <UnifiedModal

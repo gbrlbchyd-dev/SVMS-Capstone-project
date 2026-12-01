@@ -108,6 +108,29 @@ async function checkpointSourceDatabase(srcDbPath) {
   } catch (_) { }
 }
 
+function shouldCopyRuntimeEntry(pkgName, srcPath, destPath) {
+  const normalized = srcPath.replace(/\\/g, "/");
+  if (normalized.endsWith(".map") || normalized.endsWith(".d.ts") || normalized.endsWith(".d.mts")) {
+    return false;
+  }
+  if (pkgName === "better-sqlite3-multiple-ciphers") {
+    const marker = "/better-sqlite3-multiple-ciphers/";
+    const idx = normalized.lastIndexOf(marker);
+    if (idx !== -1) {
+      const rel = normalized.slice(idx + marker.length);
+      if (rel === "deps" || rel.startsWith("deps/")) return false;
+      if (rel === "src" || rel.startsWith("src/")) return false;
+      if (rel.startsWith("prebuilds/") && rel !== "prebuilds/win32-x64.node") return false;
+      if (rel === "prebuilds/win32-x64.node" && destPath && fs.existsSync(destPath)) {
+        try {
+          if (fs.statSync(srcPath).size === fs.statSync(destPath).size) return false;
+        } catch { /* fallback to copy */ }
+      }
+    }
+  }
+  return true;
+}
+
 function copyRuntimePackages(sourceNodeModulesDir, targetNodeModulesDir, packageNames) {
   if (!fs.existsSync(sourceNodeModulesDir) || !fs.existsSync(targetNodeModulesDir)) return 0;
   let synced = 0;
@@ -115,7 +138,41 @@ function copyRuntimePackages(sourceNodeModulesDir, targetNodeModulesDir, package
     const srcPkg = path.join(sourceNodeModulesDir, pkgName);
     const destPkg = path.join(targetNodeModulesDir, pkgName);
     if (!fs.existsSync(srcPkg)) continue;
-    fs.cpSync(srcPkg, destPkg, { recursive: true, force: true });
+    try {
+      fs.rmSync(destPkg, { recursive: true, force: true });
+    } catch {
+      // Destination may hold a memory-mapped .node binary while SVMS Desktop is open; prune unused folders individually.
+      if (pkgName === "better-sqlite3-multiple-ciphers") {
+        for (const sub of ["deps", "src"]) {
+          try {
+            fs.rmSync(path.join(destPkg, sub), { recursive: true, force: true });
+          } catch { /* ignore */ }
+        }
+        const prebuildsDir = path.join(destPkg, "prebuilds");
+        if (fs.existsSync(prebuildsDir)) {
+          for (const entry of fs.readdirSync(prebuildsDir)) {
+            if (entry !== "win32-x64.node") {
+              try {
+                fs.rmSync(path.join(prebuildsDir, entry), { force: true });
+              } catch { /* ignore */ }
+            }
+          }
+        }
+      }
+    }
+    try {
+      fs.cpSync(srcPkg, destPkg, {
+        recursive: true,
+        force: true,
+        filter: (src, dest) => shouldCopyRuntimeEntry(pkgName, src, dest),
+      });
+    } catch (err) {
+      if (err && (err.code === "EPERM" || err.code === "EBUSY" || err.code === "EIO")) {
+        console.warn(`[desktop:sync] Skipped locked native runtime file in ${destPkg} (${err.code})`);
+      } else {
+        throw err;
+      }
+    }
     synced += 1;
   }
   return synced;

@@ -37,7 +37,7 @@ import {
 import { getStudentIdFieldLabel } from "../lib/studentNumber";
 import { formatYearSectionWithStrand, inferStrandFromSection, isSeniorHighDepartment } from "../lib/shsStrands";
 import { resizeStudentPhotoThumbnail } from "../lib/studentPhotoResize";
-import { PDF_FONT_FAMILY, type SignatoryDetails } from "../lib/pdfBranding";
+import { PDF_FONT_FAMILY, type SignatoryDetails } from "../lib/pdfMetadata";
 import { loadAcademicPeriod } from "../lib/academicPeriod";
 import { logActivity } from "../lib/logActivity";
 import type { GoodMoralStudentRecord } from "../lib/goodMoralPdf";

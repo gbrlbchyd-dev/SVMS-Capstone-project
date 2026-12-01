@@ -29,6 +29,7 @@ import {
   YAxis,
 } from "recharts";
 import AppHeader from "./AppHeader";
+import AnimatedNumber from "./AnimatedNumber";
 import { loadAcademicPeriod } from "../lib/academicPeriod";
 import {
   CASE_OFFENSE_ORDER,
@@ -1427,7 +1428,7 @@ export default function DepartmentDashboardShell({
                     {loading ? (
                       <span className="svms-skeleton svms-skeleton--kpi" aria-label="Loading" />
                     ) : (
-                      periodActiveLedgerRows.length.toLocaleString()
+                      <AnimatedNumber variant="odometer" value={periodActiveLedgerRows.length} ready={!loading} />
                     )}
                   </h3>
                 </div>
@@ -1460,12 +1461,12 @@ export default function DepartmentDashboardShell({
                     {loading ? (
                       <span className="svms-skeleton svms-skeleton--kpi" aria-label="Loading" />
                     ) : (
-                      departmentCounts.investigations.toLocaleString()
+                      <AnimatedNumber variant="odometer" value={departmentCounts.investigations} ready={!loading} />
                     )}
                   </h3>
                 </div>
                 <div className="dept-kpi-meta">
-                  <span>{departmentCounts.complaints} filed complaints</span>
+                  <span>{loading ? "..." : <><AnimatedNumber value={departmentCounts.complaints} /> filed complaints</>}</span>
                 </div>
               </button>
 
@@ -1485,7 +1486,7 @@ export default function DepartmentDashboardShell({
                     {loading ? (
                       <span className="svms-skeleton svms-skeleton--kpi" aria-label="Loading" />
                     ) : (
-                      resolvedCountTotal.toLocaleString()
+                      <AnimatedNumber variant="odometer" value={resolvedCountTotal} ready={!loading} />
                     )}
                   </h3>
                 </div>
@@ -1530,12 +1531,14 @@ export default function DepartmentDashboardShell({
                     {loading ? (
                       <span className="svms-skeleton svms-skeleton--kpi" style={{ opacity: 0.25 }} aria-label="Loading" />
                     ) : (
-                      departmentCounts.violations.toLocaleString()
+                      <AnimatedNumber variant="odometer" value={departmentCounts.violations} ready={!loading} />
                     )}
                   </h3>
                 </div>
                 <div className="dept-kpi-meta">
-                  <span>{activeViolationsTotal} Active · {resolvedCountTotal} Resolved</span>
+                  <span>
+                    {loading ? "..." : <><AnimatedNumber value={activeViolationsTotal} /> Active · <AnimatedNumber value={resolvedCountTotal} /> Resolved</>}
+                  </span>
                 </div>
               </button>
             </div>
@@ -1605,10 +1608,10 @@ export default function DepartmentDashboardShell({
                             <span className="dept-grade-cell__name">{grade}</span>
                             <div className="dept-grade-cell__row">
                               <span className="dept-grade-cell__val">
-                                {loading ? "..." : val.toLocaleString()}
+                                {loading ? "..." : <AnimatedNumber value={val} />}
                               </span>
                               <span className="dept-grade-cell__pct">
-                                {loading ? "" : `${sharePct}%`}
+                                {loading ? "" : <AnimatedNumber value={sharePct} suffix="%" />}
                               </span>
                             </div>
                           </button>
@@ -1633,10 +1636,10 @@ export default function DepartmentDashboardShell({
                           <span className="dept-grade-cell__name">Unspecified Level</span>
                           <div className="dept-grade-cell__row">
                             <span className="dept-grade-cell__val">
-                              {loading ? "..." : unassignedVal.toLocaleString()}
+                              {loading ? "..." : <AnimatedNumber value={unassignedVal} />}
                             </span>
                             <span className="dept-grade-cell__pct">
-                              {loading ? "" : `${Math.round((unassignedVal / denom) * 100)}%`}
+                              {loading ? "" : <AnimatedNumber value={Math.round((unassignedVal / denom) * 100)} suffix="%" />}
                             </span>
                           </div>
                         </button>

@@ -6,7 +6,7 @@ import {
   type PdfMetaField,
   type SignatoryContext,
   type SignatoryDetails,
-} from "./pdfBranding";
+} from "./pdfMetadata";
 
 export interface OfficialTabularExportOptions {
   filename: string;

@@ -36,7 +36,6 @@ import UnifiedSelect from "../components/UnifiedSelect";
 import { UnifiedDatePicker } from "../components/UnifiedDateTimePicker";
 import {
   HandbookMarkdownContent,
-  exportHandbookToPdf,
   type HandbookDocumentPayload,
   type HandbookMetadata,
   type HandbookPageData,
@@ -541,6 +540,7 @@ export default function HandbookWorkspace({
     setExportingPdf(true);
     setFeedback(null);
     try {
+      const { exportHandbookToPdf } = await import("../lib/handbookPdf");
       await exportHandbookToPdf(payload, departmentLabel);
       setFeedback({
         type: "success",

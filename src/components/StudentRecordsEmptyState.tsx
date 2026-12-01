@@ -18,38 +18,12 @@ export default function StudentRecordsEmptyState({
   return (
     <tr>
       <td colSpan={colSpan} style={{ padding: 0 }}>
-        <div
-          role="status"
-          style={{
-            display: "flex",
-            minHeight: 176,
-            flexDirection: "column",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: 8,
-            padding: "28px 16px",
-            color: "#64748b",
-            textAlign: "center",
-          }}
-        >
-          <div
-            aria-hidden="true"
-            style={{
-              display: "grid",
-              width: 40,
-              height: 40,
-              placeItems: "center",
-              marginBottom: 2,
-              border: "1px solid #e2e8f0",
-              borderRadius: 12,
-              color: "#64748b",
-              background: "#f8fafc",
-            }}
-          >
+        <div role="status" className="svms-empty-state">
+          <div aria-hidden="true" className="svms-empty-state__icon">
             <Icon size={19} />
           </div>
-          <strong style={{ color: "#334155", fontSize: 14, fontWeight: 600 }}>{title}</strong>
-          <span style={{ maxWidth: 360, fontSize: 12, lineHeight: 1.5 }}>{description}</span>
+          <strong className="svms-empty-state__title">{title}</strong>
+          <span className="svms-empty-state__desc">{description}</span>
         </div>
       </td>
     </tr>

@@ -30,9 +30,9 @@ import {
   type ResolutionModalTarget,
 } from "./StudentResolutionModal";
 import { logActivity } from "../lib/logActivity";
-import { getExportActorDisplayName } from "../lib/pdfBranding";
-import { exportOfficialCsv, exportOfficialExcel } from "../lib/officialTabularExport";
+import { getExportActorDisplayName } from "../lib/pdfMetadata";
 import { formatYearSectionWithStrand } from "../lib/shsStrands";
+import { useModalClosing } from "../lib/useModalClosing";
 
 export interface DrillDownTarget {
   scope:
@@ -258,6 +258,13 @@ export default function DashboardDrillDownModal({
   const tableWrapRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
+  const { isClosing: isPopoverClosing, requestClose: requestPopoverClose } = useModalClosing(
+    popoverOpen,
+    () => setPopoverOpen(false),
+    true,
+    140,
+    false,
+  );
   const modalCloseTimerRef = useRef<number | null>(null);
   const onCloseRef = useRef(onClose);
   const showResolutionModalRef = useRef(showResolutionModal);
@@ -328,7 +335,7 @@ export default function DashboardDrillDownModal({
     modalCloseTimerRef.current = window.setTimeout(() => {
       modalCloseTimerRef.current = null;
       onCloseRef.current();
-    }, 180);
+    }, 140);
   };
 
   const handleRequestCloseRef = useRef(handleRequestClose);
@@ -377,7 +384,7 @@ export default function DashboardDrillDownModal({
       if (e.key === "Escape") {
         if (popoverOpenRef.current) {
           e.stopPropagation();
-          setPopoverOpen(false);
+          requestPopoverClose();
           return;
         }
         handleRequestCloseRef.current();
@@ -402,19 +409,19 @@ export default function DashboardDrillDownModal({
       document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", handleKeyDown, true);
     };
-  }, [setPopoverOpen]);
+  }, [requestPopoverClose]);
 
   // Outside click closes Filters & Export popover
   useEffect(() => {
-    if (!popoverOpen) return;
+    if (!popoverOpen || isPopoverClosing) return;
     const handleOutsideClick = (e: MouseEvent) => {
       if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
-        setPopoverOpen(false);
+        requestPopoverClose();
       }
     };
     document.addEventListener("mousedown", handleOutsideClick);
     return () => document.removeEventListener("mousedown", handleOutsideClick);
-  }, [popoverOpen, setPopoverOpen]);
+  }, [isPopoverClosing, popoverOpen, requestPopoverClose]);
 
   const includeResolvedRecords =
     isVictimView ||
@@ -757,7 +764,8 @@ export default function DashboardDrillDownModal({
 
   const exportCsv = async () => {
     if (!filteredRecords.length) return;
-    setPopoverOpen(false);
+    requestPopoverClose();
+    const { exportOfficialCsv } = await import("../lib/officialTabularExport");
     await exportOfficialCsv(buildDrillDownTabularPayload("csv"));
     void logActivity({
       action: "download",
@@ -770,7 +778,8 @@ export default function DashboardDrillDownModal({
 
   const exportExcel = async () => {
     if (!filteredRecords.length) return;
-    setPopoverOpen(false);
+    requestPopoverClose();
+    const { exportOfficialExcel } = await import("../lib/officialTabularExport");
     await exportOfficialExcel(buildDrillDownTabularPayload("xlsx"));
     void logActivity({
       action: "download",
@@ -897,16 +906,22 @@ export default function DashboardDrillDownModal({
                 <button
                   type="button"
                   className="drill-action-btn"
-                  aria-expanded={popoverOpen}
+                  aria-expanded={popoverOpen && !isPopoverClosing}
                   aria-haspopup="true"
-                  onClick={() => setPopoverOpen((prev) => !prev)}
+                  onClick={() => {
+                    if (popoverOpen && !isPopoverClosing) {
+                      requestPopoverClose();
+                    } else {
+                      setPopoverOpen(true);
+                    }
+                  }}
                 >
                   <SlidersHorizontal size={14} aria-hidden="true" />
                   <span>{highRiskOnly ? "Filters & Export (1)" : "Filters & Export"}</span>
                 </button>
 
-                {popoverOpen && (
-                  <div className="drill-popover" role="menu" aria-label="Secondary filters and exports">
+                {(popoverOpen || isPopoverClosing) && (
+                  <div className={`drill-popover${isPopoverClosing ? " is-closing" : ""}`} role="menu" aria-label="Secondary filters and exports">
                     {isViolatorView && highRiskCount > 0 && (
                       <>
                         <div className="drill-popover-section">
@@ -959,7 +974,7 @@ export default function DashboardDrillDownModal({
                         role="menuitem"
                         className="drill-popover-item"
                         onClick={() => {
-                          setPopoverOpen(false);
+                          requestPopoverClose();
                           onRefresh();
                         }}
                       >

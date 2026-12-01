@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { MoreVertical } from "lucide-react";
+import { useModalClosing } from "../lib/useModalClosing";
 
 export interface RowActionMenuItem {
   key: string;
@@ -44,6 +45,8 @@ export default function RowActionMenu({
 }: RowActionMenuProps) {
   const visibleItems = items.filter((item) => !item.hidden);
   const [open, setOpen] = useState(false);
+  const { isClosing, requestClose } = useModalClosing(open, () => setOpen(false), true, 140, false);
+  const menuVisible = open || isClosing;
   const [coords, setCoords] = useState<MenuCoords | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -69,7 +72,7 @@ export default function RowActionMenu({
   }, [open, updatePosition]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || isClosing) return;
     const handlePointerDown = (event: MouseEvent) => {
       const target = event.target as Node | null;
       if (
@@ -78,11 +81,11 @@ export default function RowActionMenu({
       ) {
         return;
       }
-      setOpen(false);
+      requestClose();
     };
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape") {
-        setOpen(false);
+        requestClose();
         triggerRef.current?.focus();
       }
     };
@@ -90,7 +93,7 @@ export default function RowActionMenu({
       if (menuRef.current && event.target instanceof Node && menuRef.current.contains(event.target)) {
         return;
       }
-      setOpen(false);
+      requestClose();
     };
     document.addEventListener("mousedown", handlePointerDown);
     document.addEventListener("keydown", handleKeyDown);
@@ -102,7 +105,7 @@ export default function RowActionMenu({
       window.removeEventListener("resize", handleScrollOrResize);
       window.removeEventListener("scroll", handleScrollOrResize, true);
     };
-  }, [open]);
+  }, [isClosing, open, requestClose]);
 
   if (visibleItems.length === 0) return null;
 
@@ -127,12 +130,12 @@ export default function RowActionMenu({
     }
   };
 
-  const menuContent = open && coords ? (
+  const menuContent = menuVisible && coords ? (
     <div
       ref={menuRef}
       role="menu"
       aria-label={ariaLabel}
-      className={`svms-row-menu${coords.openUpward ? " is-upward" : ""}`}
+      className={`svms-row-menu${coords.openUpward ? " is-upward" : ""}${isClosing ? " is-closing" : ""}`}
       style={{ top: coords.top, left: coords.left }}
       onClick={(e) => e.stopPropagation()}
       onKeyDown={handleMenuKeyDown}
@@ -142,12 +145,12 @@ export default function RowActionMenu({
           key={item.key}
           type="button"
           role="menuitem"
-          disabled={item.disabled}
+          disabled={item.disabled || isClosing}
           className={`svms-row-menu-item${item.tone === "danger" ? " is-danger" : ""}`}
           onClick={(e) => {
             e.stopPropagation();
-            if (item.disabled) return;
-            setOpen(false);
+            if (item.disabled || isClosing) return;
+            requestClose();
             item.onSelect();
           }}
         >
@@ -170,12 +173,16 @@ export default function RowActionMenu({
         type="button"
         className={buttonClassName}
         aria-haspopup="menu"
-        aria-expanded={open}
+        aria-expanded={open && !isClosing}
         aria-label={ariaLabel}
         title={title}
         onClick={(e) => {
           e.stopPropagation();
-          setOpen((prev) => !prev);
+          if (open && !isClosing) {
+            requestClose();
+          } else {
+            setOpen(true);
+          }
         }}
       >
         {triggerIcon ?? <MoreVertical size={15} aria-hidden="true" />}

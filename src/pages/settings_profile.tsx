@@ -5,12 +5,14 @@ import {
   Copy,
   Download,
   Edit3,
+  KeyRound,
   Lock,
   LogOut,
   PenTool,
   RefreshCw,
   Save,
   ShieldAlert,
+  ShieldCheck,
   Smartphone,
   Trash2,
   Upload,
@@ -173,6 +175,7 @@ export default function AdminProfileSettings({
   forcedDepartment,
 }: SettingsProfileProps = {}) {
   const navigate = useNavigate();
+  const workstationSectionRef = useRef<HTMLElement | null>(null);
 
   // Profile State
   const [profile, setProfile] = useState<ProfileData>({
@@ -1248,6 +1251,92 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
               />
             )}
 
+            {/* Security Posture Strip (4 Fitts-compliant quick-action tiles) */}
+            <div className="svms-posture-strip" role="region" aria-label="Account security posture summary">
+              <button
+                type="button"
+                className={`svms-posture-tile${!isInitialLoading && !profile.twoFactorEnabled ? " is-attention" : ""}`}
+                onClick={() => {
+                  setMigrateStep(1);
+                  setMigratePassword("");
+                  setMigrateCurrentTotp("");
+                  setMigrateNewTotp("");
+                  setMigrateError(null);
+                  setShowMigrateModal(true);
+                }}
+              >
+                <span className="svms-posture-tile__copy">
+                  <span className="svms-posture-tile__label">Authenticator (2FA)</span>
+                  <span className="svms-posture-tile__val">
+                    {isInitialLoading ? "—" : profile.twoFactorEnabled ? "Protected" : "Setup Pending"}
+                  </span>
+                </span>
+                <span className="svms-posture-tile__icon" aria-hidden="true">
+                  <Smartphone size={17} strokeWidth={1.85} />
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className={`svms-posture-tile${!isInitialLoading && profile.remainingRecoveryKeys <= 2 ? " is-attention" : ""}`}
+                onClick={() => {
+                  setRecoveryStep("auth");
+                  setRecoveryPassword("");
+                  setRecoveryTotp("");
+                  setRecoveryError(null);
+                  setSelectedRecoveryKeyLength(profile.recoveryKeyLength || DEFAULT_RECOVERY_KEY_LENGTH);
+                  setShowRecoveryModal(true);
+                }}
+              >
+                <span className="svms-posture-tile__copy">
+                  <span className="svms-posture-tile__label">Recovery Key Vault</span>
+                  <span className="svms-posture-tile__val">
+                    {isInitialLoading ? "—" : `${profile.remainingRecoveryKeys} / 5 keys`}
+                  </span>
+                </span>
+                <span className="svms-posture-tile__icon" aria-hidden="true">
+                  <KeyRound size={17} strokeWidth={1.85} />
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="svms-posture-tile"
+                onClick={() => {
+                  setHasInkStroke(false);
+                  setUploadPreview(null);
+                  setShowSignatureModal(true);
+                  setTimeout(clearCanvas, 100);
+                }}
+              >
+                <span className="svms-posture-tile__copy">
+                  <span className="svms-posture-tile__label">Digital Signature</span>
+                  <span className="svms-posture-tile__val">
+                    {isInitialLoading ? "—" : profile.signatureData ? "Optional · On File" : "Optional (Wet Ink)"}
+                  </span>
+                </span>
+                <span className="svms-posture-tile__icon" aria-hidden="true">
+                  <PenTool size={17} strokeWidth={1.85} />
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className={`svms-posture-tile${workstation.otherSessionsCount > 0 ? " is-attention" : ""}`}
+                onClick={() => workstationSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" })}
+              >
+                <span className="svms-posture-tile__copy">
+                  <span className="svms-posture-tile__label">Other Terminals</span>
+                  <span className="svms-posture-tile__val">
+                    {isInitialLoading ? "—" : `${workstation.otherSessionsCount} active`}
+                  </span>
+                </span>
+                <span className="svms-posture-tile__icon" aria-hidden="true">
+                  <ShieldCheck size={17} strokeWidth={1.85} />
+                </span>
+              </button>
+            </div>
+
             {/* Asymmetric 70% / 30% Desktop Split */}
             <div className={`ps-split-grid rpt-switch-stage ${settingsSwitch.switchDirClass}`}>
               {/* LEFT 70%: PROFILE DETAILS & SYSTEM SECURITY */}
@@ -1314,7 +1403,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                             <span className="ps-meta-label">Contact Number</span>
                             <span className="ps-skeleton-bar ps-skeleton-bar--val" />
                           </div>
-                          <div className="ps-meta-cell full">
+                          <div className="ps-meta-cell">
                             <span className="ps-meta-label">Email Address</span>
                             <span className="ps-skeleton-bar ps-skeleton-bar--val" />
                           </div>
@@ -1346,7 +1435,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                             <span className="ps-meta-val ps-mono">{profile.phone || "—"}</span>
                           </div>
 
-                          <div className="ps-meta-cell full">
+                          <div className="ps-meta-cell">
                             <span className="ps-meta-label">Email Address</span>
                             <span className="ps-meta-val ps-mono">{profile.email || "—"}</span>
                           </div>
@@ -1366,69 +1455,70 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
 
                     <hr className="ps-divider" />
 
-                    {/* Official Digital Signatory Seal */}
+                    {/* Optional Digital Signatory Seal */}
                     <div>
                       <div className="ps-sig-header-row">
-                        <h3 className="ps-sig-heading">Official Digital Signatory Seal</h3>
+                        <h3 className="ps-sig-heading">Digital Signatory Seal</h3>
                         {profile.signatureData ? (
                           <span className="svms-baseline-text">
                             <span className="svms-baseline-dot is-clean" aria-hidden="true" />
-                            <span>Verified signatory for official documents</span>
+                            <span>Active on PDFs (optional)</span>
                           </span>
                         ) : (
-                          <span className="ps-badge amber">
-                            <span className="ps-status-dot" aria-hidden="true" />
-                            Signature Required
+                          <span className="svms-baseline-muted">
+                            Optional · Wet signature used by default
                           </span>
                         )}
                       </div>
 
-                      <div className="ps-sig-preview-card">
-                        {profile.signatureData ? (
-                          <img
-                            src={profile.signatureData}
-                            alt="Administrator Digital Signature"
-                            className="ps-sig-img"
-                          />
-                        ) : (
-                          <div className="ps-sig-empty">
-                            <p className="ps-sig-empty-title">
-                              No digital signature adopted yet.
-                            </p>
-                            <span className="ps-sig-empty-sub">
-                              Required for Parent Summons, Behavioral Contracts &amp; Clearance Letters
-                            </span>
-                          </div>
-                        )}
-                      </div>
+                      <div className="ps-sig-row">
+                        <div className="ps-sig-preview-card">
+                          {profile.signatureData ? (
+                            <img
+                              src={profile.signatureData}
+                              alt="Administrator Digital Signature"
+                              className="ps-sig-img"
+                            />
+                          ) : (
+                            <div className="ps-sig-empty">
+                              <p className="ps-sig-empty-title">
+                                Optional · Wet Ink Default
+                              </p>
+                              <span className="ps-sig-empty-sub">
+                                Leave empty to sign printed PDFs manually
+                              </span>
+                            </div>
+                          )}
+                        </div>
 
-                      <div className="ps-sig-actions">
-                        <button
-                          type="button"
-                          className="ps-btn ps-btn-primary ps-btn-sm"
-                          onClick={() => {
-                            setHasInkStroke(false);
-                            setUploadPreview(null);
-                            setShowSignatureModal(true);
-                            setTimeout(clearCanvas, 100);
-                          }}
-                        >
-                          <PenTool size={15} strokeWidth={1.75} />
-                          {profile.signatureData
-                            ? "Update / Re-draw Signature"
-                            : "Adopt Digital Signature"}
-                        </button>
-
-                        {profile.signatureData && (
+                        <div className="ps-sig-actions">
                           <button
                             type="button"
-                            className="ps-btn ps-btn-danger ps-btn-sm"
-                            onClick={handleRemoveSignature}
+                            className="ps-btn ps-btn-primary ps-btn-sm"
+                            onClick={() => {
+                              setHasInkStroke(false);
+                              setUploadPreview(null);
+                              setShowSignatureModal(true);
+                              setTimeout(clearCanvas, 100);
+                            }}
                           >
-                            <Trash2 size={15} strokeWidth={1.75} />
-                            Remove
+                            <PenTool size={15} strokeWidth={1.75} />
+                            {profile.signatureData
+                              ? "Update / Re-draw Signature"
+                              : "Add Optional Signature"}
                           </button>
-                        )}
+
+                          {profile.signatureData && (
+                            <button
+                              type="button"
+                              className="ps-btn ps-btn-danger ps-btn-sm"
+                              onClick={handleRemoveSignature}
+                            >
+                              <Trash2 size={15} strokeWidth={1.75} />
+                              Remove
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -1876,7 +1966,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                 </section>
 
                 {/* Rail Panel 2: Active Workstation Audit */}
-                <section className="ps-panel" aria-labelledby="ps-workstation-heading">
+                <section ref={workstationSectionRef} className="ps-panel" aria-labelledby="ps-workstation-heading">
                   <div className="ps-panel-header">
                     <div className="ps-panel-title-wrap">
                       <h2 id="ps-workstation-heading" className="ps-panel-title">
@@ -2140,7 +2230,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
         size="md"
         tone="emerald"
         title="Authorized Digital Signatory Hub"
-        subtitle="Draw your ink signature or upload a transparent PNG for official documents."
+        subtitle="Optionally draw your signature or upload a transparent PNG; leave empty to sign printed PDFs with wet ink."
         icon={<PenTool size={18} />}
         footer={
           <>
@@ -2165,7 +2255,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
               }
               onClick={handleAdoptSignature}
             >
-              {savingSignature ? "Saving Signature..." : "Adopt Official Signature"}
+              {savingSignature ? "Saving Signature..." : "Save Optional Signature"}
             </button>
           </>
         }
@@ -2893,7 +2983,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
         open={confirmAction === "remove-signature"}
         kind="danger"
         title="Remove Digital Signature"
-        message="Are you sure you want to remove your official digital signature on file?"
+        message="Remove your optional digital signature? Printed PDFs will continue leaving space for a physical wet signature."
         confirmLabel="Remove Signature"
         busy={confirmBusy}
         onConfirm={() => void executeRemoveSignature()}

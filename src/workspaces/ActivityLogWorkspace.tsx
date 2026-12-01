@@ -1050,93 +1050,9 @@ export default function ActivityLogWorkspace({
                 )}
               </section>
 
-              {/* ── RIGHT 30%: CONTEXTUAL OPERATOR & INSPECTOR RAIL ── */}
-              <aside className="al-rail" aria-label="Session context and event inspector">
-                {/* Panel 1: Active Operator Session */}
-                <section className="al-panel al-rail-panel">
-                  <div className="al-panel-head">
-                    <h2 className="al-panel-title">Operator Session</h2>
-                    <span className="al-status-badge is-added">
-                      <span className="al-status-dot" aria-hidden="true" />
-                      Active
-                    </span>
-                  </div>
-                  <hr className="al-divider" />
-                  <dl className="al-kv-list">
-                    <div className="al-kv-row">
-                      <dt>Account</dt>
-                      <dd>{session.operator}</dd>
-                    </div>
-                    <div className="al-kv-row">
-                      <dt>Privilege</dt>
-                      <dd>{session.roleLabel}</dd>
-                    </div>
-                    <div className="al-kv-row">
-                      <dt>Department</dt>
-                      <dd>{session.department}</dd>
-                    </div>
-                    <div className="al-kv-row">
-                      <dt>Last Sign-In</dt>
-                      <dd className="is-mono">{session.lastLogin}</dd>
-                    </div>
-                    <div className="al-kv-row">
-                      <dt>Last Sign-Out</dt>
-                      <dd className="is-mono">{session.lastLogout}</dd>
-                    </div>
-                  </dl>
-                </section>
-
-                {/* Panel 2: Activity Summary */}
-                <section className="al-panel al-rail-panel">
-                  <div className="al-panel-head">
-                    <h2 className="al-panel-title">Activity Summary</h2>
-                    <span className="al-meta-caption">{showArchived ? "Archived" : "Active"}</span>
-                  </div>
-                  <hr className="al-divider" />
-                  <dl className="al-kv-list">
-                    <div className="al-kv-row">
-                      <dt>Visible Events</dt>
-                      <dd className="is-num is-strong">{filteredLogs.length}</dd>
-                    </div>
-                    <div className="al-kv-row">
-                      <dt>Record Changes</dt>
-                      <dd className="is-num">{mutationTotal}</dd>
-                    </div>
-                    <div className="al-kv-row">
-                      <dt>Authentication Events</dt>
-                      <dd className="is-num">{actionCounts.login_logout}</dd>
-                    </div>
-                    <div className="al-kv-row">
-                      <dt>Document Exports</dt>
-                      <dd className="is-num">{actionCounts.download}</dd>
-                    </div>
-                    {isSuperAdmin && chainVerification && (
-                      <>
-                        <div className="al-kv-row">
-                          <dt>Record Integrity</dt>
-                          <dd>
-                            <span
-                              className={`al-status-badge ${chainVerification.valid ? "is-added" : "is-deleted"}`}
-                            >
-                              <span className="al-status-dot" aria-hidden="true" />
-                              {chainVerification.valid
-                                ? `Verified (${chainVerification.totalVerifiedRows})`
-                                : `Issue (#${chainVerification.tamperedRowId})`}
-                            </span>
-                          </dd>
-                        </div>
-                        <div className="al-kv-row">
-                          <dt>Edit Protection</dt>
-                          <dd className="is-mono">
-                            {chainVerification.immutabilityTriggersActive ? "Protected" : "Unverified"}
-                          </dd>
-                        </div>
-                      </>
-                    )}
-                  </dl>
-                </section>
-
-                {/* Panel 3: Selected Audit Event Inspector */}
+              {/* ── RIGHT 30%: INSPECTOR FIRST ABOVE THE FOLD + UNIFIED SESSION SUMMARY ── */}
+              <aside className="al-rail" aria-label="Event inspector and session summary">
+                {/* Panel 1 (Priority): Selected Audit Event Inspector */}
                 <section className="al-panel al-rail-panel al-inspector-panel">
                   <div className="al-panel-head">
                     <h2 className="al-panel-title">Activity Details</h2>
@@ -1203,6 +1119,60 @@ export default function ActivityLogWorkspace({
                       Select any activity row on the left to view its full details.
                     </p>
                   )}
+                </section>
+
+                {/* Panel 2: Unified Operator Session & Ledger Integrity */}
+                <section className="al-panel al-rail-panel">
+                  <div className="al-panel-head">
+                    <h2 className="al-panel-title">Session &amp; Integrity</h2>
+                    <span className="svms-baseline-text">
+                      <span className="svms-baseline-dot is-clean" aria-hidden="true" />
+                      <span>{showArchived ? "Archived View" : "Active Ledger"}</span>
+                    </span>
+                  </div>
+                  <hr className="al-divider" />
+                  <dl className="al-kv-list">
+                    <div className="al-kv-row">
+                      <dt>Operator</dt>
+                      <dd>{session.operator}</dd>
+                    </div>
+                    <div className="al-kv-row">
+                      <dt>Role &amp; Dept</dt>
+                      <dd>{session.roleLabel} · {session.department}</dd>
+                    </div>
+                    <div className="al-kv-row">
+                      <dt>Last Sign-In</dt>
+                      <dd className="is-mono">{session.lastLogin}</dd>
+                    </div>
+                    <div className="al-kv-row">
+                      <dt>Visible Events</dt>
+                      <dd className="is-num is-strong">{filteredLogs.length}</dd>
+                    </div>
+                    <div className="al-kv-row">
+                      <dt>Changes / Auth / Exports</dt>
+                      <dd className="is-mono">
+                        {mutationTotal} · {actionCounts.login_logout} · {actionCounts.download}
+                      </dd>
+                    </div>
+                    {isSuperAdmin && chainVerification && (
+                      <div className="al-kv-row">
+                        <dt>Audit Chain</dt>
+                        <dd>
+                          {chainVerification.valid ? (
+                            <span className="svms-baseline-text">
+                              <span className="svms-baseline-dot is-clean" aria-hidden="true" />
+                              <span>Verified ({chainVerification.totalVerifiedRows})</span>
+                            </span>
+                          ) : (
+                            <span className="al-status-badge is-deleted">
+                              <span className="al-status-dot" aria-hidden="true" />
+                              Issue (#{chainVerification.tamperedRowId})
+                            </span>
+                          )}
+                        </dd>
+                      </div>
+                    )}
+                  </dl>
                 </section>
               </aside>
             </div>

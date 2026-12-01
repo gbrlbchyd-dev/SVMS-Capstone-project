@@ -100,6 +100,26 @@ function splitSqlAndArgs(args) {
 
 export function wrapBetterSqliteInstance(nativeDb) {
   let isClosed = false;
+  const MAX_STATEMENT_CACHE = 256;
+  const statementCache = new Map();
+
+  const getPreparedStatement = (sql) => {
+    let stmt = statementCache.get(sql);
+    if (stmt) {
+      statementCache.delete(sql);
+      statementCache.set(sql, stmt);
+      return stmt;
+    }
+    stmt = nativeDb.prepare(sql);
+    if (statementCache.size >= MAX_STATEMENT_CACHE) {
+      const oldestKey = statementCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        statementCache.delete(oldestKey);
+      }
+    }
+    statementCache.set(sql, stmt);
+    return stmt;
+  };
 
   const wrapper = {
     nativeDb,
@@ -126,7 +146,7 @@ export function wrapBetterSqliteInstance(nativeDb) {
           if (callback) callback.call({ lastID: 0, changes: 0 }, null);
           return wrapper;
         }
-        const stmt = nativeDb.prepare(sql);
+        const stmt = getPreparedStatement(sql);
         const info = stmt.run(...params);
         const ctx = {
           lastID: Number(info?.lastInsertRowid ?? 0),
@@ -142,7 +162,7 @@ export function wrapBetterSqliteInstance(nativeDb) {
     get(sql, ...args) {
       const { params, callback } = splitSqlAndArgs(args);
       try {
-        const stmt = nativeDb.prepare(sql);
+        const stmt = getPreparedStatement(sql);
         const row = stmt.get(...params);
         if (callback) callback(null, row);
       } catch (err) {
@@ -154,7 +174,7 @@ export function wrapBetterSqliteInstance(nativeDb) {
     all(sql, ...args) {
       const { params, callback } = splitSqlAndArgs(args);
       try {
-        const stmt = nativeDb.prepare(sql);
+        const stmt = getPreparedStatement(sql);
         const rows = stmt.all(...params);
         if (callback) callback(null, rows);
       } catch (err) {
@@ -169,6 +189,7 @@ export function wrapBetterSqliteInstance(nativeDb) {
         return;
       }
       try {
+        statementCache.clear();
         try {
           nativeDb.pragma("wal_checkpoint(TRUNCATE)");
         } catch {

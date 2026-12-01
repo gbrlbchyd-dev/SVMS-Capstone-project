@@ -4,6 +4,7 @@ import {
   Archive,
   Calendar,
   CalendarClock,
+  Database,
   ExternalLink,
   FileWarning,
   FolderCheck,
@@ -986,31 +987,35 @@ export default function AcademicSettingsWorkspace({
 
                 {/* Panel 2: Super Admin Department Matrix OR Sub-Admin Filing Governance */}
                 {isSuperAdminMode ? (
-                  <>
-                    <section className="as-panel as-rail-panel">
-                      <div className="as-panel-head">
-                        <h2 className="as-panel-title">Department Term Status</h2>
-                        <span className="as-meta-caption is-mono">4 Departments</span>
-                      </div>
-                      <hr className="as-divider" />
-                      <div className="as-dept-table-wrap">
-                        <table className="as-dept-table">
-                          <thead>
+                  <section className="as-panel as-rail-panel">
+                    <div className="as-panel-head">
+                      <h2 className="as-panel-title">Department Term Status</h2>
+                      <span className="as-meta-caption is-mono">4 Departments</span>
+                    </div>
+                    <hr className="as-divider" />
+                    <div className="as-dept-table-wrap">
+                      <table className="as-dept-table">
+                        <thead>
+                          <tr>
+                            <th>Department</th>
+                            <th>Active Term</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {deptSnapshots.length === 0 ? (
                             <tr>
-                              <th>Department</th>
-                              <th>Active Term</th>
+                              <td colSpan={2} className="as-empty-td">
+                                Loading department terms...
+                              </td>
                             </tr>
-                          </thead>
-                          <tbody>
-                            {deptSnapshots.length === 0 ? (
-                              <tr>
-                                <td colSpan={2} className="as-empty-td">
-                                  Loading department terms...
-                                </td>
-                              </tr>
-                            ) : (
-                              deptSnapshots.map((item) => (
-                                <tr key={item.department}>
+                          ) : (
+                            [...deptSnapshots]
+                              .sort((a, b) => Number(a.isConfigured) - Number(b.isConfigured))
+                              .map((item) => (
+                                <tr
+                                  key={item.department}
+                                  className={!item.isConfigured ? "is-attention" : undefined}
+                                >
                                   <td>
                                     <div className="as-dept-name">{item.department}</div>
                                     <div className="as-dept-scheme">{item.scheme}</div>
@@ -1030,34 +1035,11 @@ export default function AcademicSettingsWorkspace({
                                   </td>
                                 </tr>
                               ))
-                            )}
-                          </tbody>
-                        </table>
-                      </div>
-                    </section>
-
-                    <section className="as-panel as-rail-panel">
-                      <div className="as-panel-head">
-                        <h2 className="as-panel-title">Student Masterlist Database</h2>
-                        <span className="as-meta-caption">Universal Import</span>
-                      </div>
-                      <hr className="as-divider" />
-                      <div style={{ padding: "12px 16px" }}>
-                        <p style={{ margin: "0 0 12px", fontSize: 12.5, color: "#475569", lineHeight: 1.5 }}>
-                          Upload the school-wide or departmental student masterlist in any format (`.xlsx`, `.xls`, `.ods`, `.csv`, `.tsv`, `.json`, `.sql`, `.sqlite`/`.db`, `.xml`, `.html`, `.txt`, or direct paste). Once uploaded, selecting a student's name in any form automatically fills their existing profile details.
-                        </p>
-                        <button
-                          type="button"
-                          className="as-btn as-btn-primary"
-                          style={{ width: "100%", justifyContent: "center" }}
-                          onClick={() => setShowImportModal(true)}
-                        >
-                          <Upload size={15} strokeWidth={1.75} aria-hidden="true" />
-                          <span>Upload Student Masterlist</span>
-                        </button>
-                      </div>
-                    </section>
-                  </>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
                 ) : (
                   <section className="as-panel as-rail-panel">
                     <div className="as-panel-head">
@@ -1095,6 +1077,34 @@ export default function AcademicSettingsWorkspace({
                 )}
               </aside>
             </div>
+
+            {isSuperAdminMode && (
+              <section
+                className="as-panel as-masterlist-strip"
+                aria-label="Student Masterlist Database"
+              >
+                <div className="as-masterlist-info">
+                  <div className="as-masterlist-head">
+                    <Database size={16} strokeWidth={1.8} color="#047857" aria-hidden="true" />
+                    <h2 className="as-panel-title">Student Masterlist Database</h2>
+                    <span className="as-meta-caption">Universal Import</span>
+                  </div>
+                  <p className="as-masterlist-desc">
+                    Upload the school-wide or departmental student masterlist in any format (`.xlsx`, `.xls`, `.ods`, `.csv`, `.tsv`, `.json`, `.sql`, `.sqlite`/`.db`, `.xml`, `.html`, `.txt`, or direct paste) so student fields auto-fill across all forms.
+                  </p>
+                </div>
+                <div className="as-masterlist-actions">
+                  <button
+                    type="button"
+                    className="as-btn as-btn-primary"
+                    onClick={() => setShowImportModal(true)}
+                  >
+                    <Upload size={15} strokeWidth={1.75} aria-hidden="true" />
+                    <span>Upload Student Masterlist</span>
+                  </button>
+                </div>
+              </section>
+            )}
 
             {isSuperAdminMode && (
               <section

@@ -5,7 +5,7 @@ export function useModalClosing(
   isOpen: boolean,
   onClose: () => void,
   canClose = true,
-  durationMs = 200,
+  durationMs = 140,
   handleEscape = true,
 ) {
   const [isClosing, setIsClosing] = useState(false);

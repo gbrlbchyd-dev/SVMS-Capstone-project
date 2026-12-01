@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { ChevronDown, Download, FileSpreadsheet, LoaderCircle } from "lucide-react";
+import { useModalClosing } from "../lib/useModalClosing";
 
 export interface ExportMenuButtonProps {
   label?: string;
@@ -29,19 +30,21 @@ export default function ExportMenuButton({
   onExportCsv,
 }: ExportMenuButtonProps) {
   const [open, setOpen] = useState(false);
+  const { isClosing, requestClose } = useModalClosing(open, () => setOpen(false), true, 140, false);
+  const popoverVisible = open || isClosing;
   const [busyFormat, setBusyFormat] = useState<"xlsx" | "csv" | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || isClosing) return;
     const handlePointerDown = (event: MouseEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) {
-        setOpen(false);
+        requestClose();
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        setOpen(false);
+        requestClose();
       }
     };
     document.addEventListener("mousedown", handlePointerDown);
@@ -50,11 +53,11 @@ export default function ExportMenuButton({
       document.removeEventListener("mousedown", handlePointerDown);
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [open]);
+  }, [isClosing, open, requestClose]);
 
   const handleTrigger = async (fmt: "xlsx" | "csv", handler: () => Promise<void> | void) => {
-    if (busyFormat) return;
-    setOpen(false);
+    if (busyFormat || isClosing) return;
+    requestClose();
     setBusyFormat(fmt);
     try {
       await handler();
@@ -74,10 +77,16 @@ export default function ExportMenuButton({
         style={buttonStyle}
         disabled={isAllDisabled}
         aria-haspopup="menu"
-        aria-expanded={open}
+        aria-expanded={open && !isClosing}
         aria-label={ariaLabel}
         title={title}
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={() => {
+          if (open && !isClosing) {
+            requestClose();
+          } else {
+            setOpen(true);
+          }
+        }}
       >
         {isBusy ? (
           <LoaderCircle size={14} className="dm-spin" aria-hidden="true" />
@@ -90,15 +99,15 @@ export default function ExportMenuButton({
           aria-hidden="true"
           style={{
             marginLeft: 1,
-            transition: "transform 150ms ease",
-            transform: open ? "rotate(180deg)" : "rotate(0deg)",
+            transition: "transform var(--svms-motion-fast, 140ms) var(--svms-motion-ease, cubic-bezier(0.22, 1, 0.36, 1))",
+            transform: open && !isClosing ? "rotate(180deg)" : "rotate(0deg)",
           }}
         />
       </button>
 
-      {open && (
+      {popoverVisible && (
         <div
-          className={`svms-export-popover svms-export-popover--${align}`}
+          className={`svms-export-popover svms-export-popover--${align}${isClosing ? " is-closing" : ""}`}
           role="menu"
           aria-label="Spreadsheet export formats"
         >

@@ -2779,7 +2779,7 @@ const initializeDatabase = () =>
             console.log(`[TOTP] Portable seed DB lookup skipped for ${tableName} (${username}):`, seedErr instanceof Error ? seedErr.message : seedErr);
             return "";
           } finally {
-            try { seedSnap?.close(); } catch {}
+            try { seedSnap?.close(); } catch { }
           }
         };
         const migrateTotpTable = async (tableName) => {
@@ -3822,238 +3822,238 @@ const departmentGroup = (value) => {
   return String(value || "").trim().toLowerCase();
 };
 
-  app.get("/api/diagnostics/self-test", async (_req, res) => {
-    const startedAt = Date.now();
-    const querySingle = (sql) =>
-      new Promise((resolve, reject) => {
-        db.get(sql, [], (err, row) => (err ? reject(err) : resolve(row)));
-      });
-
-    const checks = [];
-    const runCheck = async (name, fn) => {
-      const t0 = Date.now();
-      try {
-        const detail = await fn();
-        checks.push({ name, status: "PASS", durationMs: Date.now() - t0, detail });
-      } catch (err) {
-        checks.push({
-          name,
-          status: "FAIL",
-          durationMs: Date.now() - t0,
-          detail: err instanceof Error ? err.message : String(err),
-        });
-      }
-    };
-
-    await runCheck("SQLite Database Integrity (PRAGMA quick_check)", async () => {
-      const row = await querySingle("PRAGMA quick_check");
-      const result = row ? Object.values(row)[0] : "unknown";
-      if (result !== "ok") throw new Error(`Integrity check returned: ${result}`);
-      const sizeBytes = fs.existsSync(DB_PATH) ? fs.statSync(DB_PATH).size : 0;
-      return `OK (${(sizeBytes / (1024 * 1024)).toFixed(2)} MB at ${DB_PATH})`;
+app.get("/api/diagnostics/self-test", async (_req, res) => {
+  const startedAt = Date.now();
+  const querySingle = (sql) =>
+    new Promise((resolve, reject) => {
+      db.get(sql, [], (err, row) => (err ? reject(err) : resolve(row)));
     });
 
-    const coreTables = [
-      "admin",
-      "sub_admin",
-      "students",
-      "violations",
-      "complaints",
-      "investigations",
-      "activity_logs",
-      "academic_settings",
-      "app_settings",
-    ];
-
-    for (const table of coreTables) {
-      await runCheck(`Table '${table}' Read & Schema Check`, async () => {
-        const row = await querySingle(`SELECT COUNT(*) AS count FROM ${table}`);
-        return `${row?.count ?? 0} row(s)`;
+  const checks = [];
+  const runCheck = async (name, fn) => {
+    const t0 = Date.now();
+    try {
+      const detail = await fn();
+      checks.push({ name, status: "PASS", durationMs: Date.now() - t0, detail });
+    } catch (err) {
+      checks.push({
+        name,
+        status: "FAIL",
+        durationMs: Date.now() - t0,
+        detail: err instanceof Error ? err.message : String(err),
       });
     }
+  };
 
-    await runCheck("Violations + Latest Investigation Status Join Query", async () => {
-      const row = await querySingle(`
+  await runCheck("SQLite Database Integrity (PRAGMA quick_check)", async () => {
+    const row = await querySingle("PRAGMA quick_check");
+    const result = row ? Object.values(row)[0] : "unknown";
+    if (result !== "ok") throw new Error(`Integrity check returned: ${result}`);
+    const sizeBytes = fs.existsSync(DB_PATH) ? fs.statSync(DB_PATH).size : 0;
+    return `OK (${(sizeBytes / (1024 * 1024)).toFixed(2)} MB at ${DB_PATH})`;
+  });
+
+  const coreTables = [
+    "admin",
+    "sub_admin",
+    "students",
+    "violations",
+    "complaints",
+    "investigations",
+    "activity_logs",
+    "academic_settings",
+    "app_settings",
+  ];
+
+  for (const table of coreTables) {
+    await runCheck(`Table '${table}' Read & Schema Check`, async () => {
+      const row = await querySingle(`SELECT COUNT(*) AS count FROM ${table}`);
+      return `${row?.count ?? 0} row(s)`;
+    });
+  }
+
+  await runCheck("Violations + Latest Investigation Status Join Query", async () => {
+    const row = await querySingle(`
       SELECT
         COUNT(*) AS total,
         SUM(CASE WHEN LOWER(COALESCE(NULLIF(TRIM(v.status), ''), 'active')) = 'resolved' THEN 1 ELSE 0 END) AS resolvedCount
       FROM violations v
     `);
-      return `${row?.total ?? 0} total (${row?.resolvedCount ?? 0} resolved)`;
-    });
-
-    await runCheck("Evidence Storage Directory Writable", async () => {
-      if (!fs.existsSync(EVIDENCE_STORAGE_DIR)) {
-        fs.mkdirSync(EVIDENCE_STORAGE_DIR, { recursive: true });
-      }
-      fs.accessSync(EVIDENCE_STORAGE_DIR, fs.constants.R_OK | fs.constants.W_OK);
-      return EVIDENCE_STORAGE_DIR;
-    });
-
-    const resolvedDistDir = process.env.SVMS_DIST_DIR
-      ? path.resolve(process.env.SVMS_DIST_DIR)
-      : path.join(__dirname, "dist");
-
-    await runCheck("Production Frontend Bundle (dist/index.html)", async () => {
-      const indexHtml = path.join(resolvedDistDir, "index.html");
-      if (!fs.existsSync(indexHtml)) {
-        throw new Error(`Missing ${indexHtml} — run 'npm run build' first.`);
-      }
-      return indexHtml;
-    });
-
-    await runCheck("Cryptographic Audit Log SHA-256 Chain & Immutability Triggers", async () => {
-      const allLogs = await allAsync(
-        "SELECT log_id, admin_id, sub_admin_id, action, affected_record, details, COALESCE(ip_address, '127.0.0.1') AS ip_address, created_at, prev_hash, entry_hash FROM activity_logs ORDER BY log_id ASC",
-      );
-      let expectedPrev = "GENESIS";
-      for (const row of allLogs) {
-        if (row.prev_hash !== expectedPrev) {
-          throw new Error(`Broken prev_hash at log_id #${row.log_id}`);
-        }
-        const recomputed = computeAuditEntryHash({
-          prevHash: row.prev_hash,
-          adminId: row.admin_id,
-          subAdminId: row.sub_admin_id,
-          action: row.action,
-          affectedRecord: row.affected_record ?? "",
-          details: row.details ?? "",
-          ipAddress: row.ip_address || "127.0.0.1",
-          createdAt: row.created_at || "",
-        });
-        if (recomputed !== row.entry_hash) {
-          throw new Error(`Tampered entry_hash at log_id #${row.log_id}`);
-        }
-        expectedPrev = row.entry_hash;
-      }
-      const triggers = await allAsync(
-        "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'activity_logs' AND name IN ('prevent_activity_log_update', 'prevent_activity_log_delete')",
-      );
-      if (triggers.length !== 2) {
-        throw new Error("SQLite immutability triggers missing on activity_logs");
-      }
-      return `Verified ${allLogs.length} chained row(s) + 2 SQLite immutability triggers`;
-    });
-
-    await runCheck("TOTP Secret Encryption At-Rest (AES-256-GCM) & Anti-Replay Columns", async () => {
-      const admins = await allAsync("SELECT id, totp_secret, last_totp_step FROM admin WHERE totp_secret IS NOT NULL AND TRIM(totp_secret) != ''");
-      const subAdmins = await allAsync("SELECT id, totp_secret, last_totp_step FROM sub_admin WHERE totp_secret IS NOT NULL AND TRIM(totp_secret) != ''");
-      for (const row of [...admins, ...subAdmins]) {
-        if (!String(row.totp_secret).startsWith("enc:v1:")) {
-          throw new Error(`Unencrypted totp_secret found on account #${row.id}`);
-        }
-        const decrypted = decryptTotpSecret(row.totp_secret);
-        if (!decrypted) {
-          throw new Error(`Failed to decrypt AES-256-GCM totp_secret on account #${row.id}`);
-        }
-      }
-      return `${admins.length + subAdmins.length} TOTP secret(s) encrypted with AES-256-GCM`;
-    });
-
-    const failedCount = checks.filter((c) => c.status === "FAIL").length;
-    res.status(failedCount === 0 ? 200 : 500).json({
-      ok: failedCount === 0,
-      timestamp: new Date().toISOString(),
-      totalChecks: checks.length,
-      passedChecks: checks.length - failedCount,
-      failedChecks: failedCount,
-      totalDurationMs: Date.now() - startedAt,
-      environment: {
-        nodeVersion: process.version,
-        platform: `${process.platform} (${process.arch})`,
-        pid: process.pid,
-        uptimeSeconds: Math.round(process.uptime()),
-        memoryRssMb: Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(1)),
-        dbPath: DB_PATH,
-        evidenceDir: EVIDENCE_STORAGE_DIR,
-        distDir: resolvedDistDir,
-        lanIp: getLocalLanIp(),
-      },
-      checks,
-    });
+    return `${row?.total ?? 0} total (${row?.resolvedCount ?? 0} resolved)`;
   });
 
-  const publicAuthPaths = new Set([
-    "/auth/bootstrap-status",
-    "/auth/bootstrap/start",
-    "/auth/bootstrap",
-    "/auth/enroll",
-    "/auth/recover",
-    "/auth/password-recover",
-    "/auth/recovery/complete",
-    "/login",
-    "/login/rate-status",
-    "/login/verify-2fa",
-  ]);
-
-  const isLanP2pAllowedRoute = (req) => {
-    const p = String(req.path || "");
-    if (p === "/health" || p === "/diagnostics/self-test") return true;
-    if (
-      p.startsWith("/evidence-transfer/session/") ||
-      p === "/evidence-transfer/upload" ||
-      p.startsWith("/evidence-transfer/file/") ||
-      p.startsWith("/qr-upload/") ||
-      p.startsWith("/public/")
-    ) {
-      return true;
+  await runCheck("Evidence Storage Directory Writable", async () => {
+    if (!fs.existsSync(EVIDENCE_STORAGE_DIR)) {
+      fs.mkdirSync(EVIDENCE_STORAGE_DIR, { recursive: true });
     }
-    return false;
-  };
+    fs.accessSync(EVIDENCE_STORAGE_DIR, fs.constants.R_OK | fs.constants.W_OK);
+    return EVIDENCE_STORAGE_DIR;
+  });
 
-  const enforceLoopbackForAdminRoutes = async (req, res, next) => {
-    if (process.env.SVMS_ALLOW_LAN_ADMIN === "true" || isLoopbackAddress(req) || isLanP2pAllowedRoute(req)) {
-      return next();
-    }
-    const clientIp = getClientIp(req);
-    try {
-      await insertActivityLog(
-        null,
-        "security",
-        `NetworkIsolation:${req.method} ${req.originalUrl}`,
-        `Blocked non-loopback LAN access attempt from ${clientIp} to restricted administrative/database route`,
-        clientIp,
-      );
-    } catch (logErr) {
-      console.error("Could not log blocked LAN request:", logErr);
-    }
-    return res.status(403).json({
-      error: "Access denied: Administrative, authentication, and student database endpoints are restricted to the local workstation (loopback only). External LAN clients may only access QR evidence upload routes.",
-    });
-  };
+  const resolvedDistDir = process.env.SVMS_DIST_DIR
+    ? path.resolve(process.env.SVMS_DIST_DIR)
+    : path.join(__dirname, "dist");
 
-  app.use("/api", enforceLoopbackForAdminRoutes);
-
-  app.use("/api", async (req, res, next) => {
-    if (publicAuthPaths.has(req.path)) return next();
-    if (req.path.startsWith("/evidence-transfer/")) return next();
-    // Allow public/informant portal to read active handbook offense categories and violation types (loopback only)
-    if (
-      req.method === "GET" &&
-      (req.path === "/handbook/simple" || req.path === "/handbook/offenses" || req.path === "/violation-types")
-    ) {
-      return next();
+  await runCheck("Production Frontend Bundle (dist/index.html)", async () => {
+    const indexHtml = path.join(resolvedDistDir, "index.html");
+    if (!fs.existsSync(indexHtml)) {
+      throw new Error(`Missing ${indexHtml} — run 'npm run build' first.`);
     }
-    // Allow public/informant incident reporting without requiring a session cookie
-    if (req.method === "POST" && req.path === "/complaints") {
-      const token = parseCookie(req.headers.cookie, "svms_session");
-      if (!token) {
-        req.auth = { accountType: "public", username: "Public Informant" };
-        return next();
+    return indexHtml;
+  });
+
+  await runCheck("Cryptographic Audit Log SHA-256 Chain & Immutability Triggers", async () => {
+    const allLogs = await allAsync(
+      "SELECT log_id, admin_id, sub_admin_id, action, affected_record, details, COALESCE(ip_address, '127.0.0.1') AS ip_address, created_at, prev_hash, entry_hash FROM activity_logs ORDER BY log_id ASC",
+    );
+    let expectedPrev = "GENESIS";
+    for (const row of allLogs) {
+      if (row.prev_hash !== expectedPrev) {
+        throw new Error(`Broken prev_hash at log_id #${row.log_id}`);
+      }
+      const recomputed = computeAuditEntryHash({
+        prevHash: row.prev_hash,
+        adminId: row.admin_id,
+        subAdminId: row.sub_admin_id,
+        action: row.action,
+        affectedRecord: row.affected_record ?? "",
+        details: row.details ?? "",
+        ipAddress: row.ip_address || "127.0.0.1",
+        createdAt: row.created_at || "",
+      });
+      if (recomputed !== row.entry_hash) {
+        throw new Error(`Tampered entry_hash at log_id #${row.log_id}`);
+      }
+      expectedPrev = row.entry_hash;
+    }
+    const triggers = await allAsync(
+      "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'activity_logs' AND name IN ('prevent_activity_log_update', 'prevent_activity_log_delete')",
+    );
+    if (triggers.length !== 2) {
+      throw new Error("SQLite immutability triggers missing on activity_logs");
+    }
+    return `Verified ${allLogs.length} chained row(s) + 2 SQLite immutability triggers`;
+  });
+
+  await runCheck("TOTP Secret Encryption At-Rest (AES-256-GCM) & Anti-Replay Columns", async () => {
+    const admins = await allAsync("SELECT id, totp_secret, last_totp_step FROM admin WHERE totp_secret IS NOT NULL AND TRIM(totp_secret) != ''");
+    const subAdmins = await allAsync("SELECT id, totp_secret, last_totp_step FROM sub_admin WHERE totp_secret IS NOT NULL AND TRIM(totp_secret) != ''");
+    for (const row of [...admins, ...subAdmins]) {
+      if (!String(row.totp_secret).startsWith("enc:v1:")) {
+        throw new Error(`Unencrypted totp_secret found on account #${row.id}`);
+      }
+      const decrypted = decryptTotpSecret(row.totp_secret);
+      if (!decrypted) {
+        throw new Error(`Failed to decrypt AES-256-GCM totp_secret on account #${row.id}`);
       }
     }
-    try {
-      const token = parseCookie(req.headers.cookie, "svms_session");
-      if (!token) return res.status(401).json({ error: "Authentication is required." });
-      const sessionHash = crypto.createHash("sha256").update(token).digest("hex");
-      const cachedEntry = sessionLookupCache.get(sessionHash);
-      const curVer = getEffectiveReadVersion();
-      let session = null;
-      if (cachedEntry && cachedEntry.version === curVer && cachedEntry.expiresAtMs > Date.now()) {
-        session = cachedEntry.session;
-      } else {
-        session = await getAsync(
-          `SELECT s.session_hash, s.account_type, s.account_id, s.recovery_acknowledged, s.ip_address, s.user_agent, s.expires_at,
+    return `${admins.length + subAdmins.length} TOTP secret(s) encrypted with AES-256-GCM`;
+  });
+
+  const failedCount = checks.filter((c) => c.status === "FAIL").length;
+  res.status(failedCount === 0 ? 200 : 500).json({
+    ok: failedCount === 0,
+    timestamp: new Date().toISOString(),
+    totalChecks: checks.length,
+    passedChecks: checks.length - failedCount,
+    failedChecks: failedCount,
+    totalDurationMs: Date.now() - startedAt,
+    environment: {
+      nodeVersion: process.version,
+      platform: `${process.platform} (${process.arch})`,
+      pid: process.pid,
+      uptimeSeconds: Math.round(process.uptime()),
+      memoryRssMb: Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(1)),
+      dbPath: DB_PATH,
+      evidenceDir: EVIDENCE_STORAGE_DIR,
+      distDir: resolvedDistDir,
+      lanIp: getLocalLanIp(),
+    },
+    checks,
+  });
+});
+
+const publicAuthPaths = new Set([
+  "/auth/bootstrap-status",
+  "/auth/bootstrap/start",
+  "/auth/bootstrap",
+  "/auth/enroll",
+  "/auth/recover",
+  "/auth/password-recover",
+  "/auth/recovery/complete",
+  "/login",
+  "/login/rate-status",
+  "/login/verify-2fa",
+]);
+
+const isLanP2pAllowedRoute = (req) => {
+  const p = String(req.path || "");
+  if (p === "/health" || p === "/diagnostics/self-test") return true;
+  if (
+    p.startsWith("/evidence-transfer/session/") ||
+    p === "/evidence-transfer/upload" ||
+    p.startsWith("/evidence-transfer/file/") ||
+    p.startsWith("/qr-upload/") ||
+    p.startsWith("/public/")
+  ) {
+    return true;
+  }
+  return false;
+};
+
+const enforceLoopbackForAdminRoutes = async (req, res, next) => {
+  if (process.env.SVMS_ALLOW_LAN_ADMIN === "true" || isLoopbackAddress(req) || isLanP2pAllowedRoute(req)) {
+    return next();
+  }
+  const clientIp = getClientIp(req);
+  try {
+    await insertActivityLog(
+      null,
+      "security",
+      `NetworkIsolation:${req.method} ${req.originalUrl}`,
+      `Blocked non-loopback LAN access attempt from ${clientIp} to restricted administrative/database route`,
+      clientIp,
+    );
+  } catch (logErr) {
+    console.error("Could not log blocked LAN request:", logErr);
+  }
+  return res.status(403).json({
+    error: "Access denied: Administrative, authentication, and student database endpoints are restricted to the local workstation (loopback only). External LAN clients may only access QR evidence upload routes.",
+  });
+};
+
+app.use("/api", enforceLoopbackForAdminRoutes);
+
+app.use("/api", async (req, res, next) => {
+  if (publicAuthPaths.has(req.path)) return next();
+  if (req.path.startsWith("/evidence-transfer/")) return next();
+  // Allow public/informant portal to read active handbook offense categories and violation types (loopback only)
+  if (
+    req.method === "GET" &&
+    (req.path === "/handbook/simple" || req.path === "/handbook/offenses" || req.path === "/violation-types")
+  ) {
+    return next();
+  }
+  // Allow public/informant incident reporting without requiring a session cookie
+  if (req.method === "POST" && req.path === "/complaints") {
+    const token = parseCookie(req.headers.cookie, "svms_session");
+    if (!token) {
+      req.auth = { accountType: "public", username: "Public Informant" };
+      return next();
+    }
+  }
+  try {
+    const token = parseCookie(req.headers.cookie, "svms_session");
+    if (!token) return res.status(401).json({ error: "Authentication is required." });
+    const sessionHash = crypto.createHash("sha256").update(token).digest("hex");
+    const cachedEntry = sessionLookupCache.get(sessionHash);
+    const curVer = getEffectiveReadVersion();
+    let session = null;
+    if (cachedEntry && cachedEntry.version === curVer && cachedEntry.expiresAtMs > Date.now()) {
+      session = cachedEntry.session;
+    } else {
+      session = await getAsync(
+        `SELECT s.session_hash, s.account_type, s.account_id, s.recovery_acknowledged, s.ip_address, s.user_agent, s.expires_at,
                 a.username, a.email, a.department
          FROM auth_sessions s JOIN admin a ON s.account_type = 'admin' AND a.id = s.account_id AND a.is_active = 1
          WHERE s.session_hash = ? AND datetime(s.expires_at) > datetime('now')
@@ -4063,777 +4063,777 @@ const departmentGroup = (value) => {
          FROM auth_sessions s JOIN sub_admin u ON s.account_type = 'sub_admin' AND u.id = s.account_id
          WHERE s.session_hash = ? AND datetime(s.expires_at) > datetime('now')
          LIMIT 1`,
-          [sessionHash, sessionHash],
-        );
-        if (session) {
-          const dbExpMs = Date.parse(session.expires_at || "") || (Date.now() + 5000);
-          if (sessionLookupCache.size >= 256) sessionLookupCache.clear();
-          sessionLookupCache.set(sessionHash, {
-            session,
-            version: getEffectiveReadVersion(),
-            expiresAtMs: Math.min(dbExpMs, Date.now() + 5000),
-          });
-        }
+        [sessionHash, sessionHash],
+      );
+      if (session) {
+        const dbExpMs = Date.parse(session.expires_at || "") || (Date.now() + 5000);
+        if (sessionLookupCache.size >= 256) sessionLookupCache.clear();
+        sessionLookupCache.set(sessionHash, {
+          session,
+          version: getEffectiveReadVersion(),
+          expiresAtMs: Math.min(dbExpMs, Date.now() + 5000),
+        });
       }
-      if (!session) {
-        res.clearCookie("svms_session", getSessionCookieOptions(req));
-        return res.status(401).json({ error: "Your session has expired. Sign in again." });
-      }
-      if (!session.ip_address || !session.user_agent) {
-        const currentIp = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.socket?.remoteAddress || getLocalLanIp();
-        const currentUa = req.headers["user-agent"] || "";
-        await runAsync(
-          "UPDATE auth_sessions SET ip_address = COALESCE(ip_address, ?), user_agent = COALESCE(user_agent, ?) WHERE session_hash = ?",
-          [currentIp, currentUa, sessionHash]
-        );
-      }
-      req.auth = {
-        accountType: session.account_type,
-        accountId: session.account_id,
-        username: session.username,
-        email: session.email,
-        department: session.department,
-        sessionHash: session.session_hash,
-        recoveryAcknowledged: session.recovery_acknowledged === 1,
-      };
+    }
+    if (!session) {
+      res.clearCookie("svms_session", getSessionCookieOptions(req));
+      return res.status(401).json({ error: "Your session has expired. Sign in again." });
+    }
+    if (!session.ip_address || !session.user_agent) {
+      const currentIp = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.socket?.remoteAddress || getLocalLanIp();
+      const currentUa = req.headers["user-agent"] || "";
+      await runAsync(
+        "UPDATE auth_sessions SET ip_address = COALESCE(ip_address, ?), user_agent = COALESCE(user_agent, ?) WHERE session_hash = ?",
+        [currentIp, currentUa, sessionHash]
+      );
+    }
+    req.auth = {
+      accountType: session.account_type,
+      accountId: session.account_id,
+      username: session.username,
+      email: session.email,
+      department: session.department,
+      sessionHash: session.session_hash,
+      recoveryAcknowledged: session.recovery_acknowledged === 1,
+    };
 
-      if (!req.auth.recoveryAcknowledged && req.path !== "/auth/recovery/ack" && req.path !== "/logout") {
-        return res.status(403).json({ error: "Save your recovery key before continuing.", recoveryAcknowledgementRequired: true });
-      }
-
-      if (req.auth?.accountType === "sub_admin") {
-        const method = req.method.toUpperCase();
-        const path = req.path;
-        const allowedPrefixes = [
-          "/logout", "/auth/recovery", "/auth/2fa", "/auth/sessions", "/profile", "/activity-logs", "/academic-period", "/students",
-          "/assigned-officers", "/violations", "/complaints", "/investigations",
-          "/violation-types", "/dashboard/", "/complaint-evidence", "/handbook", "/notifications",
-        ];
-        const isAllowedReadSignatory = method === "GET" && path === "/super-admin/signatory";
-        if (path === "/dashboard/metrics") {
-          return res.status(403).json({ error: "System-wide dashboard metrics are limited to Super Admins." });
-        }
-        if (path === "/admin-users" || path.startsWith("/admin-users/")
-          || path === "/super-admins" || path.startsWith("/super-admins/")
-          || path.startsWith("/debug/")
-          || (!isAllowedReadSignatory && !allowedPrefixes.some((prefix) => path === prefix || path.startsWith(prefix)))) {
-          return res.status(403).json({ error: "This account is not authorized to access that resource." });
-        }
-        if ((path === "/handbook" || path.startsWith("/handbook/")) && method !== "GET") {
-          return res.status(403).json({
-            error: "Only the Super Admin and Associate Super Admin have the authority to revise the Student Handbook.",
-          });
-        }
-        const requestedDepartment = req.query.department || req.query.complainant_department
-          || req.body?.department || req.body?.complainant_department;
-        if (
-          !isAllowedReadSignatory &&
-          requestedDepartment &&
-          departmentGroup(requestedDepartment) !== departmentGroup(req.auth.department)
-        ) {
-          return res.status(403).json({ error: "You can only access records for your assigned department." });
-        }
-        if (["/students", "/violations", "/complaints", "/investigations"].includes(path)
-          && method !== "GET" && req.body?.department
-          && departmentGroup(req.body.department) !== departmentGroup(req.auth.department)) {
-          return res.status(403).json({ error: "You can only modify records for your assigned department." });
-        }
-      }
-      next();
-    } catch (error) {
-      console.error("API session authorization failed:", error);
-      res.status(500).json({ error: "Could not verify the authenticated session." });
-    }
-  });
-
-  app.get("/api/auth/bootstrap-status", async (_req, res) => {
-    try {
-      const [row, yearRow] = await Promise.all([
-        getAsync("SELECT (SELECT COUNT(*) FROM admin) + (SELECT COUNT(*) FROM sub_admin) AS count"),
-        getAsync("SELECT setting_value FROM app_settings WHERE setting_key = 'active_school_year' LIMIT 1"),
-      ]);
-      res.json({
-        required: Number(row?.count || 0) === 0,
-        activeSchoolYear: yearRow?.setting_value || "2026-2027",
-        serverTimeMs: getAuthoritativeNowMs(),
-        utcSynced: authoritativeUtcSynced,
-      });
-    } catch (error) {
-      console.error("Failed to check initial administrator setup:", error);
-      res.status(500).json({ error: "Could not check initial account setup." });
-    }
-  });
-
-  app.post("/api/auth/bootstrap/start", async (req, res) => {
-    if (!isBootstrapRequestAllowed(req)) {
-      return res.status(403).json({ error: "Initial setup must be completed from the server itself or with SVMS_BOOTSTRAP_SECRET configured." });
-    }
-    try {
-      const row = await getAsync("SELECT (SELECT COUNT(*) FROM admin) + (SELECT COUNT(*) FROM sub_admin) AS count");
-      if (Number(row?.count || 0) !== 0) {
-        return res.status(409).json({ error: "Initial setup is already complete." });
-      }
-      res.json({
-        ...makeTotpSetup("super-admin"),
-        associateSetup: makeTotpSetup("associate-super-admin"),
-      });
-    } catch (error) {
-      console.error("Could not prepare initial authenticator enrollment:", error);
-      res.status(500).json({ error: "Could not prepare initial account setup." });
-    }
-  });
-
-  app.post("/api/auth/bootstrap", async (req, res) => {
-    const { username, fullName, email, password, secret, code, associate, recoveryKeyLength } = req.body || {};
-    if (!username || !fullName || !email || !password || !secret || !code) {
-      return res.status(400).json({ error: "Complete the administrator details and authenticator verification." });
-    }
-    const primaryLenCheck = normalizeRecoveryKeyLength(recoveryKeyLength, DEFAULT_RECOVERY_KEY_LENGTH);
-    if (!primaryLenCheck.valid) {
-      return res.status(400).json({ error: `Recovery key length must be between ${MIN_RECOVERY_KEY_LENGTH} and ${MAX_RECOVERY_KEY_LENGTH} characters.` });
-    }
-    const assocLenCheck = associate
-      ? normalizeRecoveryKeyLength(associate.recoveryKeyLength, primaryLenCheck.value)
-      : { provided: false, valid: true, value: primaryLenCheck.value };
-    if (!assocLenCheck.valid) {
-      return res.status(400).json({ error: `Associate recovery key length must be between ${MIN_RECOVERY_KEY_LENGTH} and ${MAX_RECOVERY_KEY_LENGTH} characters.` });
-    }
-    if (!isBootstrapRequestAllowed(req)) {
-      return res.status(403).json({ error: "Initial setup must be completed from the server itself or with SVMS_BOOTSTRAP_SECRET configured." });
-    }
-    if (!allowAuthenticationAttempt(req, res, "bootstrap")) return;
-    if (String(password).length < 8) {
-      return res.status(400).json({ error: "Use a password with at least 8 characters." });
-    }
-    if (associate !== undefined) {
-      if (!associate || !associate.fullName || !associate.username || !associate.email || !associate.password || !associate.secret || !associate.code) {
-        return res.status(400).json({ error: "Complete all associate Super Admin details and authenticator verification, or disable the associate option." });
-      }
-      if (String(associate.password).length < 8) {
-        return res.status(400).json({ error: "The associate password must have at least 8 characters." });
-      }
-      const primaryUsername = String(username).trim().toLowerCase();
-      const associateUsername = String(associate.username).trim().toLowerCase();
-      const primaryEmail = String(email).trim().toLowerCase();
-      const associateEmail = String(associate.email).trim().toLowerCase();
-      if (primaryUsername === associateUsername || primaryEmail === associateEmail) {
-        return res.status(400).json({ error: "The Super Admin and associate must use different usernames and email addresses." });
-      }
-    }
-    let primaryMatchedStep = 0;
-    let associateMatchedStep = 0;
-    try {
-      base32Decode(String(secret).trim().toUpperCase());
-      const pStep = matchTotpStep(String(secret).trim().toUpperCase(), String(code).trim());
-      if (pStep === null) {
-        return res.status(401).json({ error: "The authenticator code is invalid or expired." });
-      }
-      primaryMatchedStep = pStep;
-      if (associate) {
-        const aStep = matchTotpStep(String(associate.secret).trim().toUpperCase(), String(associate.code).trim());
-        if (aStep === null) {
-          return res.status(401).json({ error: "The associate authenticator code is invalid or expired." });
-        }
-        associateMatchedStep = aStep;
-      }
-    } catch {
-      return res.status(400).json({ error: "An authenticator setup key is invalid." });
+    if (!req.auth.recoveryAcknowledged && req.path !== "/auth/recovery/ack" && req.path !== "/logout") {
+      return res.status(403).json({ error: "Save your recovery key before continuing.", recoveryAcknowledgementRequired: true });
     }
 
-    try {
-      await runAsync("BEGIN IMMEDIATE");
-      const existingAccount = await getAsync("SELECT id FROM admin UNION ALL SELECT id FROM sub_admin LIMIT 1");
-      if (existingAccount) {
-        await runAsync("ROLLBACK");
-        return res.status(409).json({ error: "Initial setup is already complete." });
+    if (req.auth?.accountType === "sub_admin") {
+      const method = req.method.toUpperCase();
+      const path = req.path;
+      const allowedPrefixes = [
+        "/logout", "/auth/recovery", "/auth/2fa", "/auth/sessions", "/profile", "/activity-logs", "/academic-period", "/students",
+        "/assigned-officers", "/violations", "/complaints", "/investigations",
+        "/violation-types", "/dashboard/", "/complaint-evidence", "/handbook", "/notifications",
+      ];
+      const isAllowedReadSignatory = method === "GET" && path === "/super-admin/signatory";
+      if (path === "/dashboard/metrics") {
+        return res.status(403).json({ error: "System-wide dashboard metrics are limited to Super Admins." });
       }
-      const hashedPassword = await hashPassword(String(password));
-      const result = await runAsync(
-        `INSERT INTO admin
+      if (path === "/admin-users" || path.startsWith("/admin-users/")
+        || path === "/super-admins" || path.startsWith("/super-admins/")
+        || path.startsWith("/debug/")
+        || (!isAllowedReadSignatory && !allowedPrefixes.some((prefix) => path === prefix || path.startsWith(prefix)))) {
+        return res.status(403).json({ error: "This account is not authorized to access that resource." });
+      }
+      if ((path === "/handbook" || path.startsWith("/handbook/")) && method !== "GET") {
+        return res.status(403).json({
+          error: "Only the Super Admin and Associate Super Admin have the authority to revise the Student Handbook.",
+        });
+      }
+      const requestedDepartment = req.query.department || req.query.complainant_department
+        || req.body?.department || req.body?.complainant_department;
+      if (
+        !isAllowedReadSignatory &&
+        requestedDepartment &&
+        departmentGroup(requestedDepartment) !== departmentGroup(req.auth.department)
+      ) {
+        return res.status(403).json({ error: "You can only access records for your assigned department." });
+      }
+      if (["/students", "/violations", "/complaints", "/investigations"].includes(path)
+        && method !== "GET" && req.body?.department
+        && departmentGroup(req.body.department) !== departmentGroup(req.auth.department)) {
+        return res.status(403).json({ error: "You can only modify records for your assigned department." });
+      }
+    }
+    next();
+  } catch (error) {
+    console.error("API session authorization failed:", error);
+    res.status(500).json({ error: "Could not verify the authenticated session." });
+  }
+});
+
+app.get("/api/auth/bootstrap-status", async (_req, res) => {
+  try {
+    const [row, yearRow] = await Promise.all([
+      getAsync("SELECT (SELECT COUNT(*) FROM admin) + (SELECT COUNT(*) FROM sub_admin) AS count"),
+      getAsync("SELECT setting_value FROM app_settings WHERE setting_key = 'active_school_year' LIMIT 1"),
+    ]);
+    res.json({
+      required: Number(row?.count || 0) === 0,
+      activeSchoolYear: yearRow?.setting_value || "2026-2027",
+      serverTimeMs: getAuthoritativeNowMs(),
+      utcSynced: authoritativeUtcSynced,
+    });
+  } catch (error) {
+    console.error("Failed to check initial administrator setup:", error);
+    res.status(500).json({ error: "Could not check initial account setup." });
+  }
+});
+
+app.post("/api/auth/bootstrap/start", async (req, res) => {
+  if (!isBootstrapRequestAllowed(req)) {
+    return res.status(403).json({ error: "Initial setup must be completed from the server itself or with SVMS_BOOTSTRAP_SECRET configured." });
+  }
+  try {
+    const row = await getAsync("SELECT (SELECT COUNT(*) FROM admin) + (SELECT COUNT(*) FROM sub_admin) AS count");
+    if (Number(row?.count || 0) !== 0) {
+      return res.status(409).json({ error: "Initial setup is already complete." });
+    }
+    res.json({
+      ...makeTotpSetup("super-admin"),
+      associateSetup: makeTotpSetup("associate-super-admin"),
+    });
+  } catch (error) {
+    console.error("Could not prepare initial authenticator enrollment:", error);
+    res.status(500).json({ error: "Could not prepare initial account setup." });
+  }
+});
+
+app.post("/api/auth/bootstrap", async (req, res) => {
+  const { username, fullName, email, password, secret, code, associate, recoveryKeyLength } = req.body || {};
+  if (!username || !fullName || !email || !password || !secret || !code) {
+    return res.status(400).json({ error: "Complete the administrator details and authenticator verification." });
+  }
+  const primaryLenCheck = normalizeRecoveryKeyLength(recoveryKeyLength, DEFAULT_RECOVERY_KEY_LENGTH);
+  if (!primaryLenCheck.valid) {
+    return res.status(400).json({ error: `Recovery key length must be between ${MIN_RECOVERY_KEY_LENGTH} and ${MAX_RECOVERY_KEY_LENGTH} characters.` });
+  }
+  const assocLenCheck = associate
+    ? normalizeRecoveryKeyLength(associate.recoveryKeyLength, primaryLenCheck.value)
+    : { provided: false, valid: true, value: primaryLenCheck.value };
+  if (!assocLenCheck.valid) {
+    return res.status(400).json({ error: `Associate recovery key length must be between ${MIN_RECOVERY_KEY_LENGTH} and ${MAX_RECOVERY_KEY_LENGTH} characters.` });
+  }
+  if (!isBootstrapRequestAllowed(req)) {
+    return res.status(403).json({ error: "Initial setup must be completed from the server itself or with SVMS_BOOTSTRAP_SECRET configured." });
+  }
+  if (!allowAuthenticationAttempt(req, res, "bootstrap")) return;
+  if (String(password).length < 8) {
+    return res.status(400).json({ error: "Use a password with at least 8 characters." });
+  }
+  if (associate !== undefined) {
+    if (!associate || !associate.fullName || !associate.username || !associate.email || !associate.password || !associate.secret || !associate.code) {
+      return res.status(400).json({ error: "Complete all associate Super Admin details and authenticator verification, or disable the associate option." });
+    }
+    if (String(associate.password).length < 8) {
+      return res.status(400).json({ error: "The associate password must have at least 8 characters." });
+    }
+    const primaryUsername = String(username).trim().toLowerCase();
+    const associateUsername = String(associate.username).trim().toLowerCase();
+    const primaryEmail = String(email).trim().toLowerCase();
+    const associateEmail = String(associate.email).trim().toLowerCase();
+    if (primaryUsername === associateUsername || primaryEmail === associateEmail) {
+      return res.status(400).json({ error: "The Super Admin and associate must use different usernames and email addresses." });
+    }
+  }
+  let primaryMatchedStep = 0;
+  let associateMatchedStep = 0;
+  try {
+    base32Decode(String(secret).trim().toUpperCase());
+    const pStep = matchTotpStep(String(secret).trim().toUpperCase(), String(code).trim());
+    if (pStep === null) {
+      return res.status(401).json({ error: "The authenticator code is invalid or expired." });
+    }
+    primaryMatchedStep = pStep;
+    if (associate) {
+      const aStep = matchTotpStep(String(associate.secret).trim().toUpperCase(), String(associate.code).trim());
+      if (aStep === null) {
+        return res.status(401).json({ error: "The associate authenticator code is invalid or expired." });
+      }
+      associateMatchedStep = aStep;
+    }
+  } catch {
+    return res.status(400).json({ error: "An authenticator setup key is invalid." });
+  }
+
+  try {
+    await runAsync("BEGIN IMMEDIATE");
+    const existingAccount = await getAsync("SELECT id FROM admin UNION ALL SELECT id FROM sub_admin LIMIT 1");
+    if (existingAccount) {
+      await runAsync("ROLLBACK");
+      return res.status(409).json({ error: "Initial setup is already complete." });
+    }
+    const hashedPassword = await hashPassword(String(password));
+    const result = await runAsync(
+      `INSERT INTO admin
         (employee_id, username, full_name, role, email, password, department, two_factor_enabled, totp_secret, last_totp_step, created_at)
        VALUES (?, ?, ?, 'Super Admin', ?, ?, NULL, 1, ?, ?, CURRENT_TIMESTAMP)`,
-        [`SA-${crypto.randomBytes(6).toString("hex").toUpperCase()}`, String(username).trim(), String(fullName).trim(),
-        String(email).trim().toLowerCase(), hashedPassword, encryptTotpSecret(String(secret).trim().toUpperCase()), primaryMatchedStep],
+      [`SA-${crypto.randomBytes(6).toString("hex").toUpperCase()}`, String(username).trim(), String(fullName).trim(),
+      String(email).trim().toLowerCase(), hashedPassword, encryptTotpSecret(String(secret).trim().toUpperCase()), primaryMatchedStep],
+    );
+    const account = { id: result.lastID };
+    if (primaryLenCheck.provided) {
+      await saveRecoveryKeyLengthForRole("admin", primaryLenCheck.value);
+    }
+    const recoveryCodes = createRecoveryCodes({ keyLength: primaryLenCheck.value });
+    for (const recoveryCode of recoveryCodes) {
+      await runAsync(
+        "INSERT INTO recovery_codes (account_type, account_id, code_hash) VALUES ('admin', ?, ?)",
+        [account.id, hashRecoveryCode(recoveryCode)],
       );
-      const account = { id: result.lastID };
-      if (primaryLenCheck.provided) {
-        await saveRecoveryKeyLengthForRole("admin", primaryLenCheck.value);
-      }
-      const recoveryCodes = createRecoveryCodes({ keyLength: primaryLenCheck.value });
-      for (const recoveryCode of recoveryCodes) {
-        await runAsync(
-          "INSERT INTO recovery_codes (account_type, account_id, code_hash) VALUES ('admin', ?, ?)",
-          [account.id, hashRecoveryCode(recoveryCode)],
-        );
-      }
-      let associateResult = null;
-      if (associate) {
-        const associatePassword = await hashPassword(String(associate.password));
-        associateResult = await runAsync(
-          `INSERT INTO admin
+    }
+    let associateResult = null;
+    if (associate) {
+      const associatePassword = await hashPassword(String(associate.password));
+      associateResult = await runAsync(
+        `INSERT INTO admin
           (employee_id, username, full_name, role, email, password, department, two_factor_enabled, totp_secret, last_totp_step, created_at)
          VALUES (?, ?, ?, 'Associate Super Admin', ?, ?, NULL, 1, ?, ?, CURRENT_TIMESTAMP)`,
-          [`ASSOC-SA-${crypto.randomBytes(6).toString("hex").toUpperCase()}`, String(associate.username).trim(),
-          String(associate.fullName).trim(), String(associate.email).trim().toLowerCase(), associatePassword,
-          encryptTotpSecret(String(associate.secret).trim().toUpperCase()), associateMatchedStep],
-        );
-        associate.recoveryCodes = createRecoveryCodes({ keyLength: assocLenCheck.value });
-        for (const recoveryCode of associate.recoveryCodes) {
-          await runAsync(
-            "INSERT INTO recovery_codes (account_type, account_id, code_hash) VALUES ('admin', ?, ?)",
-            [associateResult.lastID, hashRecoveryCode(recoveryCode)],
-          );
-        }
-      }
-      await runAsync("COMMIT");
-      await createAuthenticatedSession(res, "admin", account, false);
-      res.status(201).json({
-        role: "super_admin",
-        username: String(username).trim(),
-        department: null,
-        recoveryCodes,
-        associate: associate ? {
-          username: String(associate.username).trim(),
-          recoveryCodes: associate.recoveryCodes,
-        } : null,
-        requiresRecoveryAcknowledgement: true,
-      });
-    } catch (error) {
-      try { await runAsync("ROLLBACK"); } catch (rollbackError) {
-        console.error("Could not roll back bootstrap transaction:", rollbackError);
-      }
-      console.error("Initial Super Admin setup failed:", error);
-      res.status(500).json({ error: "Could not complete initial administrator setup." });
-    }
-  });
-
-  app.post("/api/auth/enroll", async (req, res) => {
-    const challengeToken = String(req.body?.challengeToken || "");
-    const code = String(req.body?.code || "").trim();
-    if (!challengeToken || !code) return res.status(400).json({ error: "Enter the authenticator code." });
-    if (!allowAuthenticationAttempt(req, res, challengeToken)) return;
-    try {
-      const challengeHash = crypto.createHash("sha256").update(challengeToken).digest("hex");
-      const challenge = await getAsync(
-        "SELECT * FROM auth_challenges WHERE challenge_hash = ? AND purpose = 'enrollment' AND datetime(expires_at) > datetime('now')",
-        [challengeHash],
+        [`ASSOC-SA-${crypto.randomBytes(6).toString("hex").toUpperCase()}`, String(associate.username).trim(),
+        String(associate.fullName).trim(), String(associate.email).trim().toLowerCase(), associatePassword,
+        encryptTotpSecret(String(associate.secret).trim().toUpperCase()), associateMatchedStep],
       );
-      const matchedStep = challenge ? matchTotpStep(challenge.secret, code) : null;
-      if (!challenge || matchedStep === null) {
-        return res.status(401).json({ error: "The setup code is invalid or this setup has expired." });
-      }
-      const tableName = challenge.account_type === "admin" ? "admin" : "sub_admin";
-      await runAsync(
-        `UPDATE ${tableName} SET two_factor_enabled = 1, totp_secret = ?, last_totp_step = ? WHERE id = ?`,
-        [encryptTotpSecret(challenge.secret), matchedStep, challenge.account_id],
-      );
-      await runAsync("DELETE FROM auth_challenges WHERE challenge_hash = ?", [challengeHash]);
-      await runAsync("DELETE FROM recovery_codes WHERE account_type = ? AND account_id = ?", [challenge.account_type, challenge.account_id]);
-      const roleLen = await getRecoveryKeyLengthForRole(challenge.account_type);
-      const enrollLenCheck = normalizeRecoveryKeyLength(req.body?.recoveryKeyLength ?? req.body?.keyLength, roleLen);
-      if (!enrollLenCheck.valid) {
-        return res.status(400).json({ error: `Recovery key length must be between ${MIN_RECOVERY_KEY_LENGTH} and ${MAX_RECOVERY_KEY_LENGTH} characters.` });
-      }
-      const recoveryCodes = createRecoveryCodes({ keyLength: enrollLenCheck.value });
-      for (const recoveryCode of recoveryCodes) {
+      associate.recoveryCodes = createRecoveryCodes({ keyLength: assocLenCheck.value });
+      for (const recoveryCode of associate.recoveryCodes) {
         await runAsync(
-          "INSERT INTO recovery_codes (account_type, account_id, code_hash) VALUES (?, ?, ?)",
-          [challenge.account_type, challenge.account_id, hashRecoveryCode(recoveryCode)],
+          "INSERT INTO recovery_codes (account_type, account_id, code_hash) VALUES ('admin', ?, ?)",
+          [associateResult.lastID, hashRecoveryCode(recoveryCode)],
         );
       }
-      const account = await getAsync(`SELECT id, username, full_name, department FROM ${tableName} WHERE id = ?`, [challenge.account_id]);
-      await createAuthenticatedSession(res, challenge.account_type, account, false, req);
-      await insertActivityLog(
-        challenge.account_type === "admin"
-          ? { adminId: account.id, ipAddress: getClientIp(req) }
-          : { subAdminId: account.id, ipAddress: getClientIp(req) },
-        "login",
-        `User: ${account.username}`,
-        "Completed authenticator 2FA enrollment and signed in",
-      );
-      res.json({
-        role: challenge.account_type === "admin" ? "super_admin" : "sub_admin",
-        username: account.username,
-        full_name: account.full_name || account.username || "",
-        department: account.department,
-        recoveryCodes,
-        requiresRecoveryAcknowledgement: true,
-      });
-    } catch (error) {
-      console.error("Authenticator enrollment failed:", error);
-      res.status(500).json({ error: "Could not complete authenticator enrollment." });
     }
-  });
+    await runAsync("COMMIT");
+    await createAuthenticatedSession(res, "admin", account, false);
+    res.status(201).json({
+      role: "super_admin",
+      username: String(username).trim(),
+      department: null,
+      recoveryCodes,
+      associate: associate ? {
+        username: String(associate.username).trim(),
+        recoveryCodes: associate.recoveryCodes,
+      } : null,
+      requiresRecoveryAcknowledgement: true,
+    });
+  } catch (error) {
+    try { await runAsync("ROLLBACK"); } catch (rollbackError) {
+      console.error("Could not roll back bootstrap transaction:", rollbackError);
+    }
+    console.error("Initial Super Admin setup failed:", error);
+    res.status(500).json({ error: "Could not complete initial administrator setup." });
+  }
+});
 
-  app.post("/api/auth/recovery/ack", async (req, res) => {
-    try {
-      await runAsync("UPDATE auth_sessions SET recovery_acknowledged = 1 WHERE session_hash = ?", [req.auth.sessionHash]);
+app.post("/api/auth/enroll", async (req, res) => {
+  const challengeToken = String(req.body?.challengeToken || "");
+  const code = String(req.body?.code || "").trim();
+  if (!challengeToken || !code) return res.status(400).json({ error: "Enter the authenticator code." });
+  if (!allowAuthenticationAttempt(req, res, challengeToken)) return;
+  try {
+    const challengeHash = crypto.createHash("sha256").update(challengeToken).digest("hex");
+    const challenge = await getAsync(
+      "SELECT * FROM auth_challenges WHERE challenge_hash = ? AND purpose = 'enrollment' AND datetime(expires_at) > datetime('now')",
+      [challengeHash],
+    );
+    const matchedStep = challenge ? matchTotpStep(challenge.secret, code) : null;
+    if (!challenge || matchedStep === null) {
+      return res.status(401).json({ error: "The setup code is invalid or this setup has expired." });
+    }
+    const tableName = challenge.account_type === "admin" ? "admin" : "sub_admin";
+    await runAsync(
+      `UPDATE ${tableName} SET two_factor_enabled = 1, totp_secret = ?, last_totp_step = ? WHERE id = ?`,
+      [encryptTotpSecret(challenge.secret), matchedStep, challenge.account_id],
+    );
+    await runAsync("DELETE FROM auth_challenges WHERE challenge_hash = ?", [challengeHash]);
+    await runAsync("DELETE FROM recovery_codes WHERE account_type = ? AND account_id = ?", [challenge.account_type, challenge.account_id]);
+    const roleLen = await getRecoveryKeyLengthForRole(challenge.account_type);
+    const enrollLenCheck = normalizeRecoveryKeyLength(req.body?.recoveryKeyLength ?? req.body?.keyLength, roleLen);
+    if (!enrollLenCheck.valid) {
+      return res.status(400).json({ error: `Recovery key length must be between ${MIN_RECOVERY_KEY_LENGTH} and ${MAX_RECOVERY_KEY_LENGTH} characters.` });
+    }
+    const recoveryCodes = createRecoveryCodes({ keyLength: enrollLenCheck.value });
+    for (const recoveryCode of recoveryCodes) {
+      await runAsync(
+        "INSERT INTO recovery_codes (account_type, account_id, code_hash) VALUES (?, ?, ?)",
+        [challenge.account_type, challenge.account_id, hashRecoveryCode(recoveryCode)],
+      );
+    }
+    const account = await getAsync(`SELECT id, username, full_name, department FROM ${tableName} WHERE id = ?`, [challenge.account_id]);
+    await createAuthenticatedSession(res, challenge.account_type, account, false, req);
+    await insertActivityLog(
+      challenge.account_type === "admin"
+        ? { adminId: account.id, ipAddress: getClientIp(req) }
+        : { subAdminId: account.id, ipAddress: getClientIp(req) },
+      "login",
+      `User: ${account.username}`,
+      "Completed authenticator 2FA enrollment and signed in",
+    );
+    res.json({
+      role: challenge.account_type === "admin" ? "super_admin" : "sub_admin",
+      username: account.username,
+      full_name: account.full_name || account.username || "",
+      department: account.department,
+      recoveryCodes,
+      requiresRecoveryAcknowledgement: true,
+    });
+  } catch (error) {
+    console.error("Authenticator enrollment failed:", error);
+    res.status(500).json({ error: "Could not complete authenticator enrollment." });
+  }
+});
+
+app.post("/api/auth/recovery/ack", async (req, res) => {
+  try {
+    await runAsync("UPDATE auth_sessions SET recovery_acknowledged = 1 WHERE session_hash = ?", [req.auth.sessionHash]);
+    await insertActivityLog(
+      getActor(req),
+      "edit",
+      `User: ${req.auth.username}`,
+      "Confirmed backup recovery key storage",
+    );
+    res.json({ ok: true });
+  } catch (error) {
+    console.error("Failed to acknowledge recovery-key storage:", error);
+    res.status(500).json({ error: "Could not complete recovery-key confirmation." });
+  }
+});
+
+app.post("/api/auth/recover", async (req, res) => {
+  const identifier = String(req.body?.email || req.body?.username || "").trim();
+  const password = String(req.body?.password || "");
+  const recoveryCode = String(req.body?.recoveryCode || "").trim();
+  if (!identifier || !password || !recoveryCode) {
+    return res.status(400).json({ error: "Enter your account credentials and one unused recovery key." });
+  }
+  try {
+    let accountType = "admin";
+    let account = await getAsync("SELECT id, username, email, department, password FROM admin WHERE is_active = 1 AND (LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?))", [identifier, identifier]);
+    if (!account) {
+      accountType = "sub_admin";
+      account = await getAsync("SELECT id, username, email, department, password FROM sub_admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)", [identifier, identifier]);
+    }
+    const rateKeys = buildLoginRateKeys(req, {
+      identifier,
+      accountType: account ? accountType : "",
+      accountId: account?.id ?? null,
+      scope: "recover",
+    });
+    if (!(await ensureLoginRateAllowed(res, rateKeys))) return;
+    if (!account || !(await verifyPassword(password, account.password))) {
+      return await sendLoginFailureResponse(res, rateKeys, "The account credentials or recovery key are invalid.");
+    }
+    if (!String(account.password).startsWith("scrypt$")) {
+      const upgradedPassword = await hashPassword(password);
+      const tableName = accountType === "admin" ? "admin" : "sub_admin";
+      await runAsync(`UPDATE ${tableName} SET password = ? WHERE id = ?`, [upgradedPassword, account.id]);
+    }
+    const recoveryRow = await getAsync(
+      "SELECT id FROM recovery_codes WHERE account_type = ? AND account_id = ? AND code_hash = ?",
+      [accountType, account.id, hashRecoveryCode(recoveryCode)],
+    );
+    if (!recoveryRow) {
+      return await sendLoginFailureResponse(res, rateKeys, "The account credentials or recovery key are invalid.");
+    }
+    await clearLoginFailures(rateKeys);
+
+    const replacementLength = await getReplacementRecoveryLength(accountType, recoveryCode);
+    const replacementCode = createRecoveryCodes({ count: 1, keyLength: replacementLength })[0];
+    const replaced = await runAsync(
+      "UPDATE recovery_codes SET code_hash = ?, created_at = CURRENT_TIMESTAMP WHERE id = ? AND code_hash = ?",
+      [hashRecoveryCode(replacementCode), recoveryRow.id, hashRecoveryCode(recoveryCode)],
+    );
+    if (!replaced.changes) return res.status(409).json({ error: "That recovery key was just used. Try the replacement key." });
+    const setup = makeTotpSetup(account.username);
+    const challengeToken = await createEnrollmentChallenge(accountType, account.id, setup.secret, "recovery");
+    res.json({
+      ...setup,
+      challengeToken,
+      replacementCode,
+      role: accountType === "admin" ? "super_admin" : "sub_admin",
+      username: account.username,
+      department: account.department || "",
+    });
+  } catch (error) {
+    console.error("Account recovery failed:", error);
+    res.status(500).json({ error: "Could not start account recovery." });
+  }
+});
+
+app.post("/api/auth/password-recover", async (req, res) => {
+  const identifier = String(req.body?.email || req.body?.username || "").trim();
+  const recoveryCode = String(req.body?.recoveryCode || "").trim();
+  const newPassword = String(req.body?.newPassword || "");
+  if (!identifier || !recoveryCode || !newPassword) {
+    return res.status(400).json({ error: "Enter your username or email, recovery key, and new password." });
+  }
+  if (newPassword.length < 8) {
+    return res.status(400).json({ error: "Use a password with at least 8 characters." });
+  }
+  if (!allowAuthenticationAttempt(req, res, `password-recovery:${identifier}`)) return;
+
+  try {
+    await runAsync("BEGIN IMMEDIATE");
+    let accountType = "admin";
+    let account = await getAsync(
+      "SELECT id, username FROM admin WHERE is_active = 1 AND (LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?))",
+      [identifier, identifier],
+    );
+    if (!account) {
+      accountType = "sub_admin";
+      account = await getAsync(
+        "SELECT id, username FROM sub_admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)",
+        [identifier, identifier],
+      );
+    }
+    if (!account) {
+      await runAsync("ROLLBACK");
+      return res.status(401).json({ error: "The account details or recovery key are invalid." });
+    }
+
+    const recoveryHash = hashRecoveryCode(recoveryCode);
+    const recoveryRow = await getAsync(
+      "SELECT id FROM recovery_codes WHERE account_type = ? AND account_id = ? AND code_hash = ?",
+      [accountType, account.id, recoveryHash],
+    );
+    if (!recoveryRow) {
+      await runAsync("ROLLBACK");
+      return res.status(401).json({ error: "The account details or recovery key are invalid." });
+    }
+
+    const replacementLength = await getReplacementRecoveryLength(accountType, recoveryCode);
+    const replacementCode = createRecoveryCodes({ count: 1, keyLength: replacementLength })[0];
+    const replacement = await runAsync(
+      "UPDATE recovery_codes SET code_hash = ?, created_at = CURRENT_TIMESTAMP WHERE id = ? AND code_hash = ?",
+      [hashRecoveryCode(replacementCode), recoveryRow.id, recoveryHash],
+    );
+    if (!replacement.changes) {
+      await runAsync("ROLLBACK");
+      return res.status(409).json({ error: "That recovery key was just used. Try one of your remaining keys." });
+    }
+
+    const tableName = accountType === "admin" ? "admin" : "sub_admin";
+    const hashedPassword = await hashPassword(newPassword);
+    await runAsync(`UPDATE ${tableName} SET password = ? WHERE id = ?`, [hashedPassword, account.id]);
+    await runAsync("DELETE FROM auth_sessions WHERE account_type = ? AND account_id = ?", [accountType, account.id]);
+    await runAsync("DELETE FROM auth_challenges WHERE account_type = ? AND account_id = ?", [accountType, account.id]);
+    await runAsync("COMMIT");
+
+    await insertActivityLog(
+      accountType === "admin"
+        ? { adminId: account.id, ipAddress: getClientIp(req) }
+        : { subAdminId: account.id, ipAddress: getClientIp(req) },
+      "edit",
+      `User: ${account.username}`,
+      "Reset account password using a backup recovery key",
+    );
+
+    res.json({
+      ok: true,
+      username: account.username,
+      role: accountType === "admin" ? "super_admin" : "sub_admin",
+      replacementCode,
+    });
+  } catch (error) {
+    try { await runAsync("ROLLBACK"); } catch (rollbackError) {
+      console.error("Could not roll back password recovery:", rollbackError);
+    }
+    console.error("Password recovery failed:", error);
+    res.status(500).json({ error: "Could not reset the account password." });
+  }
+});
+
+app.post("/api/auth/recovery/complete", async (req, res) => {
+  const challengeToken = String(req.body?.challengeToken || "");
+  const code = String(req.body?.code || "").trim();
+  if (!challengeToken || !code) return res.status(400).json({ error: "Enter the authenticator code." });
+  if (!allowAuthenticationAttempt(req, res, challengeToken)) return;
+  try {
+    const challengeHash = crypto.createHash("sha256").update(challengeToken).digest("hex");
+    const challenge = await getAsync(
+      "SELECT * FROM auth_challenges WHERE challenge_hash = ? AND purpose = 'recovery' AND datetime(expires_at) > datetime('now')",
+      [challengeHash],
+    );
+    const matchedRecoveryStep = challenge ? matchTotpStep(challenge.secret, code) : null;
+    if (!challenge || matchedRecoveryStep === null) {
+      return res.status(401).json({ error: "The authenticator code is invalid or this recovery setup has expired." });
+    }
+    const tableName = challenge.account_type === "admin" ? "admin" : "sub_admin";
+    await runAsync(
+      `UPDATE ${tableName} SET two_factor_enabled = 1, totp_secret = ?, last_totp_step = ? WHERE id = ?`,
+      [encryptTotpSecret(challenge.secret), matchedRecoveryStep, challenge.account_id],
+    );
+    await runAsync("DELETE FROM auth_challenges WHERE challenge_hash = ?", [challengeHash]);
+    await runAsync("DELETE FROM auth_sessions WHERE account_type = ? AND account_id = ?", [challenge.account_type, challenge.account_id]);
+    const account = await getAsync(`SELECT id, username, full_name, department FROM ${tableName} WHERE id = ?`, [challenge.account_id]);
+    await createAuthenticatedSession(res, challenge.account_type, account, false, req);
+    await insertActivityLog(
+      challenge.account_type === "admin"
+        ? { adminId: account.id, ipAddress: getClientIp(req) }
+        : { subAdminId: account.id, ipAddress: getClientIp(req) },
+      "login",
+      `User: ${account.username}`,
+      "Completed 2FA authenticator recovery and signed in",
+    );
+    res.json({
+      role: challenge.account_type === "admin" ? "super_admin" : "sub_admin",
+      username: account.username,
+      full_name: account.full_name || account.username || "",
+      department: account.department,
+      requiresRecoveryAcknowledgement: true,
+    });
+  } catch (error) {
+    console.error("Authenticator recovery completion failed:", error);
+    res.status(500).json({ error: "Could not complete authenticator recovery." });
+  }
+});
+
+app.post("/api/logout", async (req, res) => {
+  try {
+    if (req.auth?.sessionHash) {
+      await runAsync("DELETE FROM auth_sessions WHERE session_hash = ?", [req.auth.sessionHash]);
+      const tableName = req.auth.accountType === "admin" ? "admin" : "sub_admin";
+      await runAsync(`UPDATE ${tableName} SET last_logout = ? WHERE id = ?`, [new Date().toISOString(), req.auth.accountId]);
       await insertActivityLog(
         getActor(req),
-        "edit",
+        "logout",
         `User: ${req.auth.username}`,
-        "Confirmed backup recovery key storage",
+        "User logged out of the system",
       );
-      res.json({ ok: true });
-    } catch (error) {
-      console.error("Failed to acknowledge recovery-key storage:", error);
-      res.status(500).json({ error: "Could not complete recovery-key confirmation." });
     }
-  });
+    res.clearCookie("svms_session", getSessionCookieOptions(req));
+    res.json({ ok: true });
+  } catch (error) {
+    console.error("Authenticated logout failed:", error);
+    res.status(500).json({ error: "Failed to log out." });
+  }
+});
 
-  app.post("/api/auth/recover", async (req, res) => {
-    const identifier = String(req.body?.email || req.body?.username || "").trim();
-    const password = String(req.body?.password || "");
-    const recoveryCode = String(req.body?.recoveryCode || "").trim();
-    if (!identifier || !password || !recoveryCode) {
-      return res.status(400).json({ error: "Enter your account credentials and one unused recovery key." });
-    }
-    try {
-      let accountType = "admin";
-      let account = await getAsync("SELECT id, username, email, department, password FROM admin WHERE is_active = 1 AND (LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?))", [identifier, identifier]);
-      if (!account) {
-        accountType = "sub_admin";
-        account = await getAsync("SELECT id, username, email, department, password FROM sub_admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)", [identifier, identifier]);
-      }
-      const rateKeys = buildLoginRateKeys(req, {
-        identifier,
-        accountType: account ? accountType : "",
-        accountId: account?.id ?? null,
-        scope: "recover",
+app.get("/api/login/rate-status", async (req, res) => {
+  try {
+    const identifier = String(req.query?.identifier || "").trim().toLowerCase();
+    const rawScope = String(req.query?.scope || "login").trim();
+    const scope = ["login", "login-2fa", "recover"].includes(rawScope) ? rawScope : "login";
+    if (!identifier) {
+      return res.json({
+        locked: false,
+        failedAttempts: 0,
+        maxAttempts: MAX_CONSECUTIVE_LOGIN_FAILURES,
+        attemptsRemaining: MAX_CONSECUTIVE_LOGIN_FAILURES,
+        retryAfterSeconds: 0,
+        lockedUntil: 0,
       });
-      if (!(await ensureLoginRateAllowed(res, rateKeys))) return;
-      if (!account || !(await verifyPassword(password, account.password))) {
-        return await sendLoginFailureResponse(res, rateKeys, "The account credentials or recovery key are invalid.");
-      }
-      if (!String(account.password).startsWith("scrypt$")) {
-        const upgradedPassword = await hashPassword(password);
-        const tableName = accountType === "admin" ? "admin" : "sub_admin";
-        await runAsync(`UPDATE ${tableName} SET password = ? WHERE id = ?`, [upgradedPassword, account.id]);
-      }
-      const recoveryRow = await getAsync(
-        "SELECT id FROM recovery_codes WHERE account_type = ? AND account_id = ? AND code_hash = ?",
-        [accountType, account.id, hashRecoveryCode(recoveryCode)],
-      );
-      if (!recoveryRow) {
-        return await sendLoginFailureResponse(res, rateKeys, "The account credentials or recovery key are invalid.");
-      }
-      await clearLoginFailures(rateKeys);
-
-      const replacementLength = await getReplacementRecoveryLength(accountType, recoveryCode);
-      const replacementCode = createRecoveryCodes({ count: 1, keyLength: replacementLength })[0];
-      const replaced = await runAsync(
-        "UPDATE recovery_codes SET code_hash = ?, created_at = CURRENT_TIMESTAMP WHERE id = ? AND code_hash = ?",
-        [hashRecoveryCode(replacementCode), recoveryRow.id, hashRecoveryCode(recoveryCode)],
-      );
-      if (!replaced.changes) return res.status(409).json({ error: "That recovery key was just used. Try the replacement key." });
-      const setup = makeTotpSetup(account.username);
-      const challengeToken = await createEnrollmentChallenge(accountType, account.id, setup.secret, "recovery");
-      res.json({
-        ...setup,
-        challengeToken,
-        replacementCode,
-        role: accountType === "admin" ? "super_admin" : "sub_admin",
-        username: account.username,
-        department: account.department || "",
-      });
-    } catch (error) {
-      console.error("Account recovery failed:", error);
-      res.status(500).json({ error: "Could not start account recovery." });
     }
-  });
+    const keys = buildLoginRateKeys(req, { identifier, scope });
+    const status = await getLoginRateStatus(keys);
+    return res.json(status);
+  } catch (error) {
+    console.error("Failed to read login rate status:", error);
+    return res.status(500).json({ error: "Could not check login attempt status." });
+  }
+});
 
-  app.post("/api/auth/password-recover", async (req, res) => {
-    const identifier = String(req.body?.email || req.body?.username || "").trim();
-    const recoveryCode = String(req.body?.recoveryCode || "").trim();
-    const newPassword = String(req.body?.newPassword || "");
-    if (!identifier || !recoveryCode || !newPassword) {
-      return res.status(400).json({ error: "Enter your username or email, recovery key, and new password." });
-    }
-    if (newPassword.length < 8) {
-      return res.status(400).json({ error: "Use a password with at least 8 characters." });
-    }
-    if (!allowAuthenticationAttempt(req, res, `password-recovery:${identifier}`)) return;
-
-    try {
-      await runAsync("BEGIN IMMEDIATE");
-      let accountType = "admin";
-      let account = await getAsync(
-        "SELECT id, username FROM admin WHERE is_active = 1 AND (LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?))",
+app.post("/api/login", async (req, res) => {
+  const identifier = String(req.body?.email || req.body?.username || "").trim();
+  const password = String(req.body?.password || "");
+  if (!identifier || !password) return res.status(400).json({ error: "Enter your account email or username and password." });
+  try {
+    let accountType = "admin";
+    let account = await getAsync(
+      `SELECT id, username, email, department, password, last_login, two_factor_enabled, totp_secret
+       FROM admin WHERE is_active = 1 AND (LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?))`,
+      [identifier, identifier],
+    );
+    if (!account) {
+      accountType = "sub_admin";
+      account = await getAsync(
+        `SELECT id, username, email, department, password, last_login, two_factor_enabled, totp_secret
+         FROM sub_admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)`,
         [identifier, identifier],
       );
-      if (!account) {
-        accountType = "sub_admin";
-        account = await getAsync(
-          "SELECT id, username FROM sub_admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)",
-          [identifier, identifier],
-        );
-      }
-      if (!account) {
-        await runAsync("ROLLBACK");
-        return res.status(401).json({ error: "The account details or recovery key are invalid." });
-      }
-
-      const recoveryHash = hashRecoveryCode(recoveryCode);
-      const recoveryRow = await getAsync(
-        "SELECT id FROM recovery_codes WHERE account_type = ? AND account_id = ? AND code_hash = ?",
-        [accountType, account.id, recoveryHash],
-      );
-      if (!recoveryRow) {
-        await runAsync("ROLLBACK");
-        return res.status(401).json({ error: "The account details or recovery key are invalid." });
-      }
-
-      const replacementLength = await getReplacementRecoveryLength(accountType, recoveryCode);
-      const replacementCode = createRecoveryCodes({ count: 1, keyLength: replacementLength })[0];
-      const replacement = await runAsync(
-        "UPDATE recovery_codes SET code_hash = ?, created_at = CURRENT_TIMESTAMP WHERE id = ? AND code_hash = ?",
-        [hashRecoveryCode(replacementCode), recoveryRow.id, recoveryHash],
-      );
-      if (!replacement.changes) {
-        await runAsync("ROLLBACK");
-        return res.status(409).json({ error: "That recovery key was just used. Try one of your remaining keys." });
-      }
-
-      const tableName = accountType === "admin" ? "admin" : "sub_admin";
-      const hashedPassword = await hashPassword(newPassword);
-      await runAsync(`UPDATE ${tableName} SET password = ? WHERE id = ?`, [hashedPassword, account.id]);
-      await runAsync("DELETE FROM auth_sessions WHERE account_type = ? AND account_id = ?", [accountType, account.id]);
-      await runAsync("DELETE FROM auth_challenges WHERE account_type = ? AND account_id = ?", [accountType, account.id]);
-      await runAsync("COMMIT");
-
-      await insertActivityLog(
-        accountType === "admin"
-          ? { adminId: account.id, ipAddress: getClientIp(req) }
-          : { subAdminId: account.id, ipAddress: getClientIp(req) },
-        "edit",
-        `User: ${account.username}`,
-        "Reset account password using a backup recovery key",
-      );
-
-      res.json({
-        ok: true,
-        username: account.username,
-        role: accountType === "admin" ? "super_admin" : "sub_admin",
-        replacementCode,
-      });
-    } catch (error) {
-      try { await runAsync("ROLLBACK"); } catch (rollbackError) {
-        console.error("Could not roll back password recovery:", rollbackError);
-      }
-      console.error("Password recovery failed:", error);
-      res.status(500).json({ error: "Could not reset the account password." });
     }
-  });
+    const rateKeys = buildLoginRateKeys(req, {
+      identifier,
+      accountType: account ? accountType : "",
+      accountId: account?.id ?? null,
+      scope: "login",
+    });
+    if (!(await ensureLoginRateAllowed(res, rateKeys))) return;
 
-  app.post("/api/auth/recovery/complete", async (req, res) => {
-    const challengeToken = String(req.body?.challengeToken || "");
-    const code = String(req.body?.code || "").trim();
-    if (!challengeToken || !code) return res.status(400).json({ error: "Enter the authenticator code." });
-    if (!allowAuthenticationAttempt(req, res, challengeToken)) return;
-    try {
-      const challengeHash = crypto.createHash("sha256").update(challengeToken).digest("hex");
+    if (!account || !(await verifyPassword(password, account.password))) {
+      return await sendLoginFailureResponse(res, rateKeys, "Invalid account credentials.");
+    }
+    await clearLoginFailures(rateKeys);
+
+    if (!String(account.password).startsWith("scrypt$")) {
+      const upgradedPassword = await hashPassword(password);
+      const tableName = accountType === "admin" ? "admin" : "sub_admin";
+      await runAsync(`UPDATE ${tableName} SET password = ? WHERE id = ?`, [upgradedPassword, account.id]);
+    }
+
+    if (account.two_factor_enabled !== 1 || !account.totp_secret || !canDecryptTotpSecret(account.totp_secret)) {
+      const setup = makeTotpSetup(account.username);
+      const challengeToken = await createEnrollmentChallenge(accountType, account.id, setup.secret);
+      return res.json({
+        requiresEnrollment: true,
+        challengeToken,
+        ...setup,
+        role: accountType === "admin" ? "super_admin" : "sub_admin",
+        username: account.username,
+        department: account.department,
+      });
+    }
+    const challengeToken = await createEnrollmentChallenge(
+      accountType,
+      account.id,
+      "login-2fa",
+      "login_2fa",
+      5 * 60 * 1000,
+    );
+    if (!authoritativeUtcSynced) {
+      await Promise.race([
+        refreshAuthoritativeUtcOffset(false),
+        new Promise((r) => setTimeout(r, 900)),
+      ]);
+    }
+    res.json({
+      requiresTwoFactor: true,
+      challengeToken,
+      serverTimeMs: getAuthoritativeNowMs(),
+      utcSynced: authoritativeUtcSynced,
+      role: accountType === "admin" ? "super_admin" : "sub_admin",
+      username: account.username,
+      department: account.department,
+    });
+  } catch (error) {
+    console.error("Login failed:", error);
+    res.status(500).json({ error: "Could not authenticate this account." });
+  }
+});
+
+app.post("/api/login/verify-2fa", async (req, res) => {
+  const challengeToken = String(req.body?.challengeToken || "").trim();
+  const identifier = String(req.body?.email || req.body?.username || "").trim();
+  const password = String(req.body?.password || "");
+  const code = String(req.body?.code || "").trim();
+  if (!code || (!challengeToken && (!identifier || !password))) {
+    return res.status(400).json({ error: "Enter your account credentials and authenticator code." });
+  }
+  try {
+    let accountType = "admin";
+    let account = null;
+    let challengeHash = null;
+
+    if (challengeToken) {
+      challengeHash = crypto.createHash("sha256").update(challengeToken).digest("hex");
       const challenge = await getAsync(
-        "SELECT * FROM auth_challenges WHERE challenge_hash = ? AND purpose = 'recovery' AND datetime(expires_at) > datetime('now')",
+        "SELECT account_type, account_id FROM auth_challenges WHERE challenge_hash = ? AND purpose = 'login_2fa' AND datetime(expires_at) > datetime('now')",
         [challengeHash],
       );
-      const matchedRecoveryStep = challenge ? matchTotpStep(challenge.secret, code) : null;
-      if (!challenge || matchedRecoveryStep === null) {
-        return res.status(401).json({ error: "The authenticator code is invalid or this recovery setup has expired." });
-      }
-      const tableName = challenge.account_type === "admin" ? "admin" : "sub_admin";
-      await runAsync(
-        `UPDATE ${tableName} SET two_factor_enabled = 1, totp_secret = ?, last_totp_step = ? WHERE id = ?`,
-        [encryptTotpSecret(challenge.secret), matchedRecoveryStep, challenge.account_id],
-      );
-      await runAsync("DELETE FROM auth_challenges WHERE challenge_hash = ?", [challengeHash]);
-      await runAsync("DELETE FROM auth_sessions WHERE account_type = ? AND account_id = ?", [challenge.account_type, challenge.account_id]);
-      const account = await getAsync(`SELECT id, username, full_name, department FROM ${tableName} WHERE id = ?`, [challenge.account_id]);
-      await createAuthenticatedSession(res, challenge.account_type, account, false, req);
-      await insertActivityLog(
-        challenge.account_type === "admin"
-          ? { adminId: account.id, ipAddress: getClientIp(req) }
-          : { subAdminId: account.id, ipAddress: getClientIp(req) },
-        "login",
-        `User: ${account.username}`,
-        "Completed 2FA authenticator recovery and signed in",
-      );
-      res.json({
-        role: challenge.account_type === "admin" ? "super_admin" : "sub_admin",
-        username: account.username,
-        full_name: account.full_name || account.username || "",
-        department: account.department,
-        requiresRecoveryAcknowledgement: true,
-      });
-    } catch (error) {
-      console.error("Authenticator recovery completion failed:", error);
-      res.status(500).json({ error: "Could not complete authenticator recovery." });
-    }
-  });
-
-  app.post("/api/logout", async (req, res) => {
-    try {
-      if (req.auth?.sessionHash) {
-        await runAsync("DELETE FROM auth_sessions WHERE session_hash = ?", [req.auth.sessionHash]);
-        const tableName = req.auth.accountType === "admin" ? "admin" : "sub_admin";
-        await runAsync(`UPDATE ${tableName} SET last_logout = ? WHERE id = ?`, [new Date().toISOString(), req.auth.accountId]);
-        await insertActivityLog(
-          getActor(req),
-          "logout",
-          `User: ${req.auth.username}`,
-          "User logged out of the system",
-        );
-      }
-      res.clearCookie("svms_session", getSessionCookieOptions(req));
-      res.json({ ok: true });
-    } catch (error) {
-      console.error("Authenticated logout failed:", error);
-      res.status(500).json({ error: "Failed to log out." });
-    }
-  });
-
-  app.get("/api/login/rate-status", async (req, res) => {
-    try {
-      const identifier = String(req.query?.identifier || "").trim().toLowerCase();
-      const rawScope = String(req.query?.scope || "login").trim();
-      const scope = ["login", "login-2fa", "recover"].includes(rawScope) ? rawScope : "login";
-      if (!identifier) {
-        return res.json({
-          locked: false,
-          failedAttempts: 0,
-          maxAttempts: MAX_CONSECUTIVE_LOGIN_FAILURES,
-          attemptsRemaining: MAX_CONSECUTIVE_LOGIN_FAILURES,
-          retryAfterSeconds: 0,
-          lockedUntil: 0,
+      if (!challenge) {
+        return res.status(401).json({
+          error: "Your two-factor verification step expired. Please sign in again.",
+          challengeExpired: true,
         });
       }
-      const keys = buildLoginRateKeys(req, { identifier, scope });
-      const status = await getLoginRateStatus(keys);
-      return res.json(status);
-    } catch (error) {
-      console.error("Failed to read login rate status:", error);
-      return res.status(500).json({ error: "Could not check login attempt status." });
-    }
-  });
-
-  app.post("/api/login", async (req, res) => {
-    const identifier = String(req.body?.email || req.body?.username || "").trim();
-    const password = String(req.body?.password || "");
-    if (!identifier || !password) return res.status(400).json({ error: "Enter your account email or username and password." });
-    try {
-      let accountType = "admin";
-      let account = await getAsync(
-        `SELECT id, username, email, department, password, last_login, two_factor_enabled, totp_secret
-       FROM admin WHERE is_active = 1 AND (LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?))`,
+      accountType = challenge.account_type === "admin" ? "admin" : "sub_admin";
+      account = accountType === "admin"
+        ? await getAsync(
+          `SELECT id, username, full_name, email, department, totp_secret, two_factor_enabled, last_totp_step
+             FROM admin WHERE id = ? AND is_active = 1`,
+          [challenge.account_id],
+        )
+        : await getAsync(
+          `SELECT id, username, full_name, email, department, totp_secret, two_factor_enabled, last_totp_step
+             FROM sub_admin WHERE id = ?`,
+          [challenge.account_id],
+        );
+    } else {
+      account = await getAsync(
+        `SELECT id, username, full_name, email, department, password, totp_secret, two_factor_enabled, last_totp_step
+         FROM admin WHERE is_active = 1 AND (LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?))`,
         [identifier, identifier],
       );
       if (!account) {
         accountType = "sub_admin";
         account = await getAsync(
-          `SELECT id, username, email, department, password, last_login, two_factor_enabled, totp_secret
-         FROM sub_admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)`,
+          `SELECT id, username, full_name, email, department, password, totp_secret, two_factor_enabled, last_totp_step
+           FROM sub_admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)`,
           [identifier, identifier],
         );
       }
-      const rateKeys = buildLoginRateKeys(req, {
-        identifier,
-        accountType: account ? accountType : "",
-        accountId: account?.id ?? null,
-        scope: "login",
-      });
-      if (!(await ensureLoginRateAllowed(res, rateKeys))) return;
+    }
 
+    const twoFactorRateKeys = buildLoginRateKeys(req, {
+      identifier: identifier || account?.username || challengeToken.slice(0, 16),
+      accountType: account ? accountType : "",
+      accountId: account?.id ?? null,
+      scope: "login-2fa",
+    });
+    if (!(await ensureLoginRateAllowed(res, twoFactorRateKeys))) return;
+
+    if (!challengeToken) {
       if (!account || !(await verifyPassword(password, account.password))) {
-        return await sendLoginFailureResponse(res, rateKeys, "Invalid account credentials.");
+        return await sendLoginFailureResponse(res, twoFactorRateKeys, "The authenticator code or account credentials are invalid.");
       }
-      await clearLoginFailures(rateKeys);
-
       if (!String(account.password).startsWith("scrypt$")) {
         const upgradedPassword = await hashPassword(password);
         const tableName = accountType === "admin" ? "admin" : "sub_admin";
         await runAsync(`UPDATE ${tableName} SET password = ? WHERE id = ?`, [upgradedPassword, account.id]);
       }
+    }
 
-      if (account.two_factor_enabled !== 1 || !account.totp_secret || !canDecryptTotpSecret(account.totp_secret)) {
-        const setup = makeTotpSetup(account.username);
-        const challengeToken = await createEnrollmentChallenge(accountType, account.id, setup.secret);
-        return res.json({
-          requiresEnrollment: true,
-          challengeToken,
-          ...setup,
-          role: accountType === "admin" ? "super_admin" : "sub_admin",
-          username: account.username,
-          department: account.department,
+    if (!account || account.two_factor_enabled !== 1 || !account.totp_secret) {
+      return await sendLoginFailureResponse(res, twoFactorRateKeys, "The authenticator code or account credentials are invalid.");
+    }
+    if (!authoritativeUtcSynced) {
+      await Promise.race([
+        refreshAuthoritativeUtcOffset(false),
+        new Promise((r) => setTimeout(r, 600)),
+      ]);
+    }
+    const totpCheck = await verifyAndConsumeTotp(
+      accountType,
+      account.id,
+      account.totp_secret,
+      code,
+      account.last_totp_step,
+      { clockOffsetSec: req.body?.clockOffsetSec },
+    );
+    if (!totpCheck.valid) {
+      if (totpCheck.decryptError) {
+        return res.status(401).json({
+          error: totpCheck.error || "Authenticator key on this device cannot be decrypted. Please sign in again to re-pair 2FA.",
+          decryptError: true,
+          requiresReEnrollment: true,
         });
       }
-      const challengeToken = await createEnrollmentChallenge(
-        accountType,
-        account.id,
-        "login-2fa",
-        "login_2fa",
-        5 * 60 * 1000,
+      return await sendLoginFailureResponse(
+        res,
+        twoFactorRateKeys,
+        totpCheck.error || "The authenticator code is invalid or expired.",
       );
-      if (!authoritativeUtcSynced) {
-        await Promise.race([
-          refreshAuthoritativeUtcOffset(false),
-          new Promise((r) => setTimeout(r, 900)),
-        ]);
-      }
-      res.json({
-        requiresTwoFactor: true,
-        challengeToken,
-        serverTimeMs: getAuthoritativeNowMs(),
-        utcSynced: authoritativeUtcSynced,
-        role: accountType === "admin" ? "super_admin" : "sub_admin",
-        username: account.username,
-        department: account.department,
-      });
-    } catch (error) {
-      console.error("Login failed:", error);
-      res.status(500).json({ error: "Could not authenticate this account." });
     }
-  });
+    await clearLoginFailures(twoFactorRateKeys);
+    const tableName = accountType === "admin" ? "admin" : "sub_admin";
+    const now = new Date().toISOString();
+    await Promise.all([
+      runAsync(`UPDATE ${tableName} SET last_login = ? WHERE id = ?`, [now, account.id]),
+      createAuthenticatedSession(res, accountType, account, true, req),
+      challengeHash
+        ? runAsync(
+          "DELETE FROM auth_challenges WHERE challenge_hash = ? OR (account_type = ? AND account_id = ? AND purpose = 'login_2fa' AND datetime(expires_at) <= datetime('now'))",
+          [challengeHash, accountType, account.id],
+        )
+        : Promise.resolve(),
+    ]);
+    // Queue chained audit write asynchronously so auditLogChainMutex preserves hash-chain integrity without stalling login response.
+    void insertActivityLog(
+      accountType === "admin" ? { adminId: account.id, ipAddress: getClientIp(req) } : { subAdminId: account.id, ipAddress: getClientIp(req) },
+      "login",
+      `User: ${account.username}`,
+      "User signed in using authenticator-based two-factor authentication",
+    ).catch((logError) => {
+      console.error("Failed to record 2FA login audit entry:", logError);
+    });
+    res.json({
+      role: accountType === "admin" ? "super_admin" : "sub_admin",
+      username: account.username,
+      full_name: account.full_name || account.username || "",
+      department: account.department || null,
+      twoFactorEnabled: true,
+    });
+  } catch (error) {
+    console.error("Two-factor login failed:", error);
+    res.status(500).json({ error: "Could not verify the authenticator code." });
+  }
+});
 
-  app.post("/api/login/verify-2fa", async (req, res) => {
-    const challengeToken = String(req.body?.challengeToken || "").trim();
-    const identifier = String(req.body?.email || req.body?.username || "").trim();
-    const password = String(req.body?.password || "");
-    const code = String(req.body?.code || "").trim();
-    if (!code || (!challengeToken && (!identifier || !password))) {
-      return res.status(400).json({ error: "Enter your account credentials and authenticator code." });
-    }
-    try {
-      let accountType = "admin";
-      let account = null;
-      let challengeHash = null;
-
-      if (challengeToken) {
-        challengeHash = crypto.createHash("sha256").update(challengeToken).digest("hex");
-        const challenge = await getAsync(
-          "SELECT account_type, account_id FROM auth_challenges WHERE challenge_hash = ? AND purpose = 'login_2fa' AND datetime(expires_at) > datetime('now')",
-          [challengeHash],
-        );
-        if (!challenge) {
-          return res.status(401).json({
-            error: "Your two-factor verification step expired. Please sign in again.",
-            challengeExpired: true,
-          });
-        }
-        accountType = challenge.account_type === "admin" ? "admin" : "sub_admin";
-        account = accountType === "admin"
-          ? await getAsync(
-            `SELECT id, username, full_name, email, department, totp_secret, two_factor_enabled, last_totp_step
-             FROM admin WHERE id = ? AND is_active = 1`,
-            [challenge.account_id],
-          )
-          : await getAsync(
-            `SELECT id, username, full_name, email, department, totp_secret, two_factor_enabled, last_totp_step
-             FROM sub_admin WHERE id = ?`,
-            [challenge.account_id],
-          );
-      } else {
-        account = await getAsync(
-          `SELECT id, username, full_name, email, department, password, totp_secret, two_factor_enabled, last_totp_step
-         FROM admin WHERE is_active = 1 AND (LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?))`,
-          [identifier, identifier],
-        );
-        if (!account) {
-          accountType = "sub_admin";
-          account = await getAsync(
-            `SELECT id, username, full_name, email, department, password, totp_secret, two_factor_enabled, last_totp_step
-           FROM sub_admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)`,
-            [identifier, identifier],
-          );
-        }
-      }
-
-      const twoFactorRateKeys = buildLoginRateKeys(req, {
-        identifier: identifier || account?.username || challengeToken.slice(0, 16),
-        accountType: account ? accountType : "",
-        accountId: account?.id ?? null,
-        scope: "login-2fa",
-      });
-      if (!(await ensureLoginRateAllowed(res, twoFactorRateKeys))) return;
-
-      if (!challengeToken) {
-        if (!account || !(await verifyPassword(password, account.password))) {
-          return await sendLoginFailureResponse(res, twoFactorRateKeys, "The authenticator code or account credentials are invalid.");
-        }
-        if (!String(account.password).startsWith("scrypt$")) {
-          const upgradedPassword = await hashPassword(password);
-          const tableName = accountType === "admin" ? "admin" : "sub_admin";
-          await runAsync(`UPDATE ${tableName} SET password = ? WHERE id = ?`, [upgradedPassword, account.id]);
-        }
-      }
-
-      if (!account || account.two_factor_enabled !== 1 || !account.totp_secret) {
-        return await sendLoginFailureResponse(res, twoFactorRateKeys, "The authenticator code or account credentials are invalid.");
-      }
-      if (!authoritativeUtcSynced) {
-        await Promise.race([
-          refreshAuthoritativeUtcOffset(false),
-          new Promise((r) => setTimeout(r, 600)),
-        ]);
-      }
-      const totpCheck = await verifyAndConsumeTotp(
-        accountType,
-        account.id,
-        account.totp_secret,
-        code,
-        account.last_totp_step,
-        { clockOffsetSec: req.body?.clockOffsetSec },
-      );
-      if (!totpCheck.valid) {
-        if (totpCheck.decryptError) {
-          return res.status(401).json({
-            error: totpCheck.error || "Authenticator key on this device cannot be decrypted. Please sign in again to re-pair 2FA.",
-            decryptError: true,
-            requiresReEnrollment: true,
-          });
-        }
-        return await sendLoginFailureResponse(
-          res,
-          twoFactorRateKeys,
-          totpCheck.error || "The authenticator code is invalid or expired.",
-        );
-      }
-      await clearLoginFailures(twoFactorRateKeys);
-      const tableName = accountType === "admin" ? "admin" : "sub_admin";
-      const now = new Date().toISOString();
-      await Promise.all([
-        runAsync(`UPDATE ${tableName} SET last_login = ? WHERE id = ?`, [now, account.id]),
-        createAuthenticatedSession(res, accountType, account, true, req),
-        challengeHash
-          ? runAsync(
-            "DELETE FROM auth_challenges WHERE challenge_hash = ? OR (account_type = ? AND account_id = ? AND purpose = 'login_2fa' AND datetime(expires_at) <= datetime('now'))",
-            [challengeHash, accountType, account.id],
-          )
-          : Promise.resolve(),
-      ]);
-      // Queue chained audit write asynchronously so auditLogChainMutex preserves hash-chain integrity without stalling login response.
-      void insertActivityLog(
-        accountType === "admin" ? { adminId: account.id, ipAddress: getClientIp(req) } : { subAdminId: account.id, ipAddress: getClientIp(req) },
-        "login",
-        `User: ${account.username}`,
-        "User signed in using authenticator-based two-factor authentication",
-      ).catch((logError) => {
-        console.error("Failed to record 2FA login audit entry:", logError);
-      });
-      res.json({
-        role: accountType === "admin" ? "super_admin" : "sub_admin",
-        username: account.username,
-        full_name: account.full_name || account.username || "",
-        department: account.department || null,
-        twoFactorEnabled: true,
-      });
-    } catch (error) {
-      console.error("Two-factor login failed:", error);
-      res.status(500).json({ error: "Could not verify the authenticator code." });
-    }
-  });
-
-  app.get("/api/super-admins", async (req, res) => {
-    try {
-      const associates = await allAsync(`
+app.get("/api/super-admins", async (req, res) => {
+  try {
+    const associates = await allAsync(`
       SELECT id, username, full_name, email, created_at,
              CASE WHEN two_factor_enabled = 1 OR (totp_secret IS NOT NULL AND TRIM(totp_secret) != '') THEN 1 ELSE 0 END AS two_factor_enabled,
              is_active, permanently_disabled
@@ -4841,461 +4841,461 @@ const departmentGroup = (value) => {
       WHERE role = 'Associate Super Admin'
       ORDER BY id DESC
     `);
-      const actor = await getAsync("SELECT role FROM admin WHERE id = ?", [req.auth.accountId]);
-      const primaryAccount = await getAsync(`
+    const actor = await getAsync("SELECT role FROM admin WHERE id = ?", [req.auth.accountId]);
+    const primaryAccount = await getAsync(`
       SELECT id, username, full_name, email, role,
              CASE WHEN two_factor_enabled = 1 OR (totp_secret IS NOT NULL AND TRIM(totp_secret) != '') THEN 1 ELSE 0 END AS two_factor_enabled
       FROM admin
       WHERE role = 'Super Admin' AND is_active = 1
       ORDER BY id LIMIT 1
     `);
-      const canManageAccess = req.auth.accountType === "admin"
-        && String(actor?.role || "").trim().toLowerCase() === "super admin";
-      res.json({
-        accounts: associates,
-        primaryAccount,
-        canManageAccess,
-        canTransferPrimary: canManageAccess && Boolean(primaryAccount),
-      });
-    } catch (error) {
-      console.error("/api/super-admins failed:", error);
-      res.status(500).json({ error: "Failed to load associate Super Admin accounts." });
+    const canManageAccess = req.auth.accountType === "admin"
+      && String(actor?.role || "").trim().toLowerCase() === "super admin";
+    res.json({
+      accounts: associates,
+      primaryAccount,
+      canManageAccess,
+      canTransferPrimary: canManageAccess && Boolean(primaryAccount),
+    });
+  } catch (error) {
+    console.error("/api/super-admins failed:", error);
+    res.status(500).json({ error: "Failed to load associate Super Admin accounts." });
+  }
+});
+
+app.patch("/api/super-admins/:id/access", async (req, res) => {
+  try {
+    if (req.auth.accountType !== "admin") {
+      return res.status(403).json({ error: "Only the primary Super Admin can manage associate access." });
     }
-  });
+    const actor = await getAsync("SELECT role FROM admin WHERE id = ?", [req.auth.accountId]);
+    if (String(actor?.role || "").trim().toLowerCase() !== "super admin") {
+      return res.status(403).json({ error: "Only the primary Super Admin can manage associate access." });
+    }
 
-  app.patch("/api/super-admins/:id/access", async (req, res) => {
-    try {
-      if (req.auth.accountType !== "admin") {
-        return res.status(403).json({ error: "Only the primary Super Admin can manage associate access." });
-      }
-      const actor = await getAsync("SELECT role FROM admin WHERE id = ?", [req.auth.accountId]);
-      if (String(actor?.role || "").trim().toLowerCase() !== "super admin") {
-        return res.status(403).json({ error: "Only the primary Super Admin can manage associate access." });
-      }
+    if (!/^\d+$/.test(req.params.id) || typeof req.body?.active !== "boolean") {
+      return res.status(400).json({ error: "Choose a valid associate account and access state." });
+    }
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      return res.status(400).json({ error: "Choose a valid associate account and access state." });
+    }
+    const associate = await getAsync(
+      "SELECT id, username, full_name, is_active, permanently_disabled FROM admin WHERE id = ? AND role = 'Associate Super Admin'",
+      [id],
+    );
+    if (!associate) return res.status(404).json({ error: "Associate Super Admin account not found." });
+    const wasRevoked = Boolean(associate.permanently_disabled);
+    if (wasRevoked && !req.body.active) {
+      return res.status(409).json({ error: "This associate account is already revoked." });
+    }
 
-      if (!/^\d+$/.test(req.params.id) || typeof req.body?.active !== "boolean") {
-        return res.status(400).json({ error: "Choose a valid associate account and access state." });
-      }
-      const id = Number(req.params.id);
-      if (!Number.isSafeInteger(id) || id <= 0) {
-        return res.status(400).json({ error: "Choose a valid associate account and access state." });
-      }
-      const associate = await getAsync(
-        "SELECT id, username, full_name, is_active, permanently_disabled FROM admin WHERE id = ? AND role = 'Associate Super Admin'",
+    const nextActive = req.body.active ? 1 : 0;
+    const nextPermanentlyDisabled = req.body.active ? 0 : Number(Boolean(associate.permanently_disabled));
+
+    await runAsync("BEGIN IMMEDIATE");
+    const updated = await runAsync(
+      "UPDATE admin SET is_active = ?, permanently_disabled = ? WHERE id = ? AND role = 'Associate Super Admin'",
+      [nextActive, nextPermanentlyDisabled, id],
+    );
+    if (!updated.changes) {
+      await runAsync("ROLLBACK");
+      return res.status(404).json({ error: "Associate Super Admin account not found." });
+    }
+    await runAsync("DELETE FROM auth_sessions WHERE account_type = 'admin' AND account_id = ?", [id]);
+    await runAsync("DELETE FROM auth_challenges WHERE account_type = 'admin' AND account_id = ?", [id]);
+    let recoveryCodes = [];
+    if (req.body.active) {
+      const existingRecovery = await getAsync(
+        "SELECT COUNT(*) AS count FROM recovery_codes WHERE account_type = 'admin' AND account_id = ?",
         [id],
       );
-      if (!associate) return res.status(404).json({ error: "Associate Super Admin account not found." });
-      const wasRevoked = Boolean(associate.permanently_disabled);
-      if (wasRevoked && !req.body.active) {
-        return res.status(409).json({ error: "This associate account is already revoked." });
-      }
-
-      const nextActive = req.body.active ? 1 : 0;
-      const nextPermanentlyDisabled = req.body.active ? 0 : Number(Boolean(associate.permanently_disabled));
-
-      await runAsync("BEGIN IMMEDIATE");
-      const updated = await runAsync(
-        "UPDATE admin SET is_active = ?, permanently_disabled = ? WHERE id = ? AND role = 'Associate Super Admin'",
-        [nextActive, nextPermanentlyDisabled, id],
-      );
-      if (!updated.changes) {
-        await runAsync("ROLLBACK");
-        return res.status(404).json({ error: "Associate Super Admin account not found." });
-      }
-      await runAsync("DELETE FROM auth_sessions WHERE account_type = 'admin' AND account_id = ?", [id]);
-      await runAsync("DELETE FROM auth_challenges WHERE account_type = 'admin' AND account_id = ?", [id]);
-      let recoveryCodes = [];
-      if (req.body.active) {
-        const existingRecovery = await getAsync(
-          "SELECT COUNT(*) AS count FROM recovery_codes WHERE account_type = 'admin' AND account_id = ?",
-          [id],
-        );
-        if (!existingRecovery?.count) {
-          const roleLen = await getRecoveryKeyLengthForRole("admin");
-          recoveryCodes = createRecoveryCodes({ keyLength: roleLen });
-          for (const recoveryCode of recoveryCodes) {
-            await runAsync(
-              "INSERT INTO recovery_codes (account_type, account_id, code_hash) VALUES ('admin', ?, ?)",
-              [id, hashRecoveryCode(recoveryCode)],
-            );
-          }
+      if (!existingRecovery?.count) {
+        const roleLen = await getRecoveryKeyLengthForRole("admin");
+        recoveryCodes = createRecoveryCodes({ keyLength: roleLen });
+        for (const recoveryCode of recoveryCodes) {
+          await runAsync(
+            "INSERT INTO recovery_codes (account_type, account_id, code_hash) VALUES ('admin', ?, ?)",
+            [id, hashRecoveryCode(recoveryCode)],
+          );
         }
       }
-      await insertActivityLog(
-        { adminId: req.auth.accountId },
-        "update",
-        `Associate Super Admin: ${associate.full_name} (${associate.username})`,
-        req.body.active
-          ? wasRevoked
-            ? "Restored revoked associate Super Admin sign-in access"
-            : "Restored associate Super Admin sign-in access"
-          : "Suspended associate Super Admin sign-in access",
-      );
-      await runAsync("COMMIT");
-      res.json({
-        id,
-        is_active: nextActive,
-        permanently_disabled: nextPermanentlyDisabled,
-        ...(recoveryCodes.length > 0 ? { recoveryCodes } : {}),
-      });
-    } catch (error) {
-      try { await runAsync("ROLLBACK"); } catch (rollbackError) {
-        console.error("Could not roll back associate access update:", rollbackError);
-      }
-      console.error("/api/super-admins/:id/access failed:", error);
-      res.status(500).json({ error: "Could not update associate Super Admin access." });
     }
-  });
+    await insertActivityLog(
+      { adminId: req.auth.accountId },
+      "update",
+      `Associate Super Admin: ${associate.full_name} (${associate.username})`,
+      req.body.active
+        ? wasRevoked
+          ? "Restored revoked associate Super Admin sign-in access"
+          : "Restored associate Super Admin sign-in access"
+        : "Suspended associate Super Admin sign-in access",
+    );
+    await runAsync("COMMIT");
+    res.json({
+      id,
+      is_active: nextActive,
+      permanently_disabled: nextPermanentlyDisabled,
+      ...(recoveryCodes.length > 0 ? { recoveryCodes } : {}),
+    });
+  } catch (error) {
+    try { await runAsync("ROLLBACK"); } catch (rollbackError) {
+      console.error("Could not roll back associate access update:", rollbackError);
+    }
+    console.error("/api/super-admins/:id/access failed:", error);
+    res.status(500).json({ error: "Could not update associate Super Admin access." });
+  }
+});
 
-  app.post("/api/super-admins/:id/transfer-primary", async (req, res) => {
-    const idText = String(req.params.id);
-    if (req.auth.accountType !== "admin" || !/^\d+$/.test(idText)) {
+app.post("/api/super-admins/:id/transfer-primary", async (req, res) => {
+  const idText = String(req.params.id);
+  if (req.auth.accountType !== "admin" || !/^\d+$/.test(idText)) {
+    return res.status(403).json({ error: "Only the primary Super Admin can transfer primary privileges." });
+  }
+  const successorId = Number(idText);
+  if (!Number.isSafeInteger(successorId) || successorId <= 0 || successorId === req.auth.accountId) {
+    return res.status(400).json({ error: "Choose a valid associate Super Admin account." });
+  }
+  const password = String(req.body?.password || "");
+  const totpCode = String(req.body?.totpCode || "").trim();
+  if (!password || !totpCode) {
+    return res.status(400).json({ error: "Your current password and 6-digit authenticator code are required to transfer primary authority." });
+  }
+
+  try {
+    await runAsync("BEGIN IMMEDIATE");
+    const actor = await getAsync(
+      "SELECT id, username, full_name, role, password, two_factor_enabled, totp_secret, last_totp_step FROM admin WHERE id = ? AND is_active = 1",
+      [req.auth.accountId],
+    );
+    if (String(actor?.role || "").trim().toLowerCase() !== "super admin") {
+      await runAsync("ROLLBACK");
       return res.status(403).json({ error: "Only the primary Super Admin can transfer primary privileges." });
     }
-    const successorId = Number(idText);
-    if (!Number.isSafeInteger(successorId) || successorId <= 0 || successorId === req.auth.accountId) {
-      return res.status(400).json({ error: "Choose a valid associate Super Admin account." });
+    if (!actor.password || !(await verifyPassword(password, actor.password))) {
+      await runAsync("ROLLBACK");
+      return res.status(401).json({ error: "Current password does not match." });
     }
-    const password = String(req.body?.password || "");
-    const totpCode = String(req.body?.totpCode || "").trim();
-    if (!password || !totpCode) {
-      return res.status(400).json({ error: "Your current password and 6-digit authenticator code are required to transfer primary authority." });
+    const totpCheck = actor.two_factor_enabled && actor.totp_secret
+      ? await verifyAndConsumeTotp("admin", actor.id, actor.totp_secret, totpCode, actor.last_totp_step)
+      : { valid: false };
+    if (!totpCheck.valid) {
+      await runAsync("ROLLBACK");
+      return res.status(401).json({ error: totpCheck.error || "Invalid or expired 6-digit authenticator code." });
     }
 
-    try {
-      await runAsync("BEGIN IMMEDIATE");
-      const actor = await getAsync(
-        "SELECT id, username, full_name, role, password, two_factor_enabled, totp_secret, last_totp_step FROM admin WHERE id = ? AND is_active = 1",
-        [req.auth.accountId],
-      );
-      if (String(actor?.role || "").trim().toLowerCase() !== "super admin") {
-        await runAsync("ROLLBACK");
-        return res.status(403).json({ error: "Only the primary Super Admin can transfer primary privileges." });
-      }
-      if (!actor.password || !(await verifyPassword(password, actor.password))) {
-        await runAsync("ROLLBACK");
-        return res.status(401).json({ error: "Current password does not match." });
-      }
-      const totpCheck = actor.two_factor_enabled && actor.totp_secret
-        ? await verifyAndConsumeTotp("admin", actor.id, actor.totp_secret, totpCode, actor.last_totp_step)
-        : { valid: false };
-      if (!totpCheck.valid) {
-        await runAsync("ROLLBACK");
-        return res.status(401).json({ error: totpCheck.error || "Invalid or expired 6-digit authenticator code." });
-      }
-
-      const successor = await getAsync(
-        `SELECT id, username, full_name, email, role, is_active, permanently_disabled,
+    const successor = await getAsync(
+      `SELECT id, username, full_name, email, role, is_active, permanently_disabled,
               two_factor_enabled, totp_secret
        FROM admin WHERE id = ?`,
-        [successorId],
-      );
-      if (!successor || successor.role !== "Associate Super Admin") {
-        await runAsync("ROLLBACK");
-        return res.status(404).json({ error: "Associate Super Admin account not found." });
-      }
-      if (!successor.is_active || successor.permanently_disabled) {
-        await runAsync("ROLLBACK");
-        return res.status(409).json({ error: "Only an active associate account can become the primary Super Admin." });
-      }
-      if (!successor.two_factor_enabled || !successor.totp_secret) {
-        await runAsync("ROLLBACK");
-        return res.status(409).json({ error: "The successor must have an enrolled authenticator before primary privileges can be transferred." });
-      }
-
-      const actorUpdated = await runAsync(
-        "UPDATE admin SET role = 'Associate Super Admin' WHERE id = ? AND role = 'Super Admin'",
-        [actor.id],
-      );
-      const successorUpdated = await runAsync(
-        "UPDATE admin SET role = 'Super Admin' WHERE id = ? AND role = 'Associate Super Admin' AND is_active = 1 AND permanently_disabled = 0 AND two_factor_enabled = 1 AND totp_secret IS NOT NULL",
-        [successorId],
-      );
-      if (!actorUpdated.changes || !successorUpdated.changes) {
-        await runAsync("ROLLBACK");
-        return res.status(409).json({ error: "The primary account changed before the transfer completed. Refresh and try again." });
-      }
-
-      for (const accountId of [actor.id, successorId]) {
-        await runAsync("DELETE FROM auth_sessions WHERE account_type = 'admin' AND account_id = ?", [accountId]);
-        await runAsync("DELETE FROM auth_challenges WHERE account_type = 'admin' AND account_id = ?", [accountId]);
-      }
-      await insertActivityLog(
-        { adminId: actor.id },
-        "update",
-        `Primary Super Admin: ${actor.full_name || actor.username}`,
-        `Transferred primary Super Admin privileges to ${successor.full_name || successor.username} (${successor.username}); prior primary was demoted and both accounts' sessions were ended`,
-      );
-      await runAsync("COMMIT");
-      res.clearCookie("svms_session", getSessionCookieOptions(req));
-      res.json({ success: true, primary: { id: successor.id, username: successor.username, full_name: successor.full_name, email: successor.email } });
-    } catch (error) {
-      try { await runAsync("ROLLBACK"); } catch (rollbackError) {
-        console.error("Could not roll back primary Super Admin transfer:", rollbackError);
-      }
-      console.error("/api/super-admins/:id/transfer-primary failed:", error);
-      res.status(500).json({ error: "Could not transfer primary Super Admin privileges." });
+      [successorId],
+    );
+    if (!successor || successor.role !== "Associate Super Admin") {
+      await runAsync("ROLLBACK");
+      return res.status(404).json({ error: "Associate Super Admin account not found." });
     }
-  });
-
-  app.post("/api/super-admins/:id/permanent-disable", async (req, res) => {
-    try {
-      if (req.auth.accountType !== "admin") {
-        return res.status(403).json({ error: "Only the primary Super Admin can permanently disable an associate." });
-      }
-      const actor = await getAsync("SELECT role FROM admin WHERE id = ?", [req.auth.accountId]);
-      if (String(actor?.role || "").trim().toLowerCase() !== "super admin") {
-        return res.status(403).json({ error: "Only the primary Super Admin can permanently disable an associate." });
-      }
-      if (!/^\d+$/.test(req.params.id)) {
-        return res.status(400).json({ error: "Choose a valid associate account." });
-      }
-      const id = Number(req.params.id);
-      if (!Number.isSafeInteger(id) || id <= 0 || id === req.auth.accountId) {
-        return res.status(400).json({ error: "Choose a valid associate account." });
-      }
-
-      await runAsync("BEGIN IMMEDIATE");
-      const associate = await getAsync(
-        "SELECT id, username, full_name, email, permanently_disabled FROM admin WHERE id = ? AND role = 'Associate Super Admin'",
-        [id],
-      );
-      if (!associate) {
-        await runAsync("ROLLBACK");
-        return res.status(404).json({ error: "Associate Super Admin account not found." });
-      }
-      if (associate.permanently_disabled) {
-        await runAsync("ROLLBACK");
-        return res.status(409).json({ error: "This associate account is already permanently disabled." });
-      }
-
-      await runAsync(
-        "UPDATE admin SET is_active = 0, permanently_disabled = 1 WHERE id = ? AND role = 'Associate Super Admin'",
-        [id],
-      );
-      await runAsync("DELETE FROM auth_sessions WHERE account_type = 'admin' AND account_id = ?", [id]);
-      await runAsync("DELETE FROM auth_challenges WHERE account_type = 'admin' AND account_id = ?", [id]);
-      await runAsync("DELETE FROM recovery_codes WHERE account_type = 'admin' AND account_id = ?", [id]);
-      await insertActivityLog(
-        { adminId: req.auth.accountId },
-        "delete",
-        `Associate Super Admin: ${associate.full_name || associate.username} (${associate.email})`,
-        "Permanently disabled associate sign-in and removed recovery credentials; account retained for audit history",
-      );
-      await runAsync("COMMIT");
-      res.json({ id, is_active: 0, permanently_disabled: 1 });
-    } catch (error) {
-      try { await runAsync("ROLLBACK"); } catch (rollbackError) {
-        console.error("Could not roll back permanent associate disable:", rollbackError);
-      }
-      console.error("/api/super-admins/:id/permanent-disable failed:", error);
-      res.status(500).json({ error: "Could not permanently disable the associate account." });
+    if (!successor.is_active || successor.permanently_disabled) {
+      await runAsync("ROLLBACK");
+      return res.status(409).json({ error: "Only an active associate account can become the primary Super Admin." });
     }
-  });
-
-  app.delete("/api/super-admins/:id", async (req, res) => {
-    try {
-      if (req.auth.accountType !== "admin") {
-        return res.status(403).json({ error: "Only the primary Super Admin can delete a permanently disabled associate." });
-      }
-      const actor = await getAsync("SELECT role FROM admin WHERE id = ?", [req.auth.accountId]);
-      if (String(actor?.role || "").trim().toLowerCase() !== "super admin") {
-        return res.status(403).json({ error: "Only the primary Super Admin can delete a permanently disabled associate." });
-      }
-      if (!/^\d+$/.test(req.params.id)) {
-        return res.status(400).json({ error: "Choose a valid associate account." });
-      }
-      const id = Number(req.params.id);
-      if (!Number.isSafeInteger(id) || id <= 0 || id === req.auth.accountId) {
-        return res.status(400).json({ error: "Choose a valid associate account." });
-      }
-
-      await runAsync("BEGIN IMMEDIATE");
-      const associate = await getAsync(
-        "SELECT id, username, full_name, email, permanently_disabled FROM admin WHERE id = ? AND role = 'Associate Super Admin'",
-        [id],
-      );
-      if (!associate) {
-        await runAsync("ROLLBACK");
-        return res.status(404).json({ error: "Associate Super Admin account not found." });
-      }
-      if (!associate.permanently_disabled) {
-        await runAsync("ROLLBACK");
-        return res.status(409).json({ error: "Permanently disable this associate before deleting the account." });
-      }
-
-      await runAsync("DELETE FROM auth_sessions WHERE account_type = 'admin' AND account_id = ?", [id]);
-      await runAsync("DELETE FROM auth_challenges WHERE account_type = 'admin' AND account_id = ?", [id]);
-      await runAsync("DELETE FROM recovery_codes WHERE account_type = 'admin' AND account_id = ?", [id]);
-      // Historical activity_logs retain admin_id to preserve SHA-256 hash-chain continuity
-      const deleted = await runAsync(
-        "DELETE FROM admin WHERE id = ? AND role = 'Associate Super Admin' AND permanently_disabled = 1",
-        [id],
-      );
-      if (!deleted.changes) {
-        await runAsync("ROLLBACK");
-        return res.status(409).json({ error: "The associate account changed before it could be deleted. Refresh and try again." });
-      }
-      await insertActivityLog(
-        { adminId: req.auth.accountId },
-        "delete",
-        `Associate Super Admin: ${associate.full_name || associate.username} (${associate.email})`,
-        "Permanently deleted a previously disabled associate account; existing audit history was retained",
-      );
-      await runAsync("COMMIT");
-      res.json({ success: true, id });
-    } catch (error) {
-      try { await runAsync("ROLLBACK"); } catch (rollbackError) {
-        console.error("Could not roll back associate account deletion:", rollbackError);
-      }
-      console.error("/api/super-admins/:id delete failed:", error);
-      res.status(500).json({ error: "Could not delete the permanently disabled associate account." });
+    if (!successor.two_factor_enabled || !successor.totp_secret) {
+      await runAsync("ROLLBACK");
+      return res.status(409).json({ error: "The successor must have an enrolled authenticator before primary privileges can be transferred." });
     }
-  });
 
-  app.post("/api/super-admins/setup", async (req, res) => {
-    try {
-      const username = String(req.body.username || "").trim();
-      const email = String(req.body.email || "").trim().toLowerCase();
-      if (req.auth.accountType !== "admin") return res.status(403).json({ error: "Only a Super Admin can add an associate." });
-      const actor = await getAsync("SELECT role FROM admin WHERE id = ?", [req.auth.accountId]);
-      if (String(actor?.role || "").trim().toLowerCase() !== "super admin") {
-        return res.status(403).json({ error: "Only the primary Super Admin can add an associate." });
-      }
-      if (!username || !email) return res.status(400).json({ error: "Enter the associate username and email." });
-      if (username.length < 3 || /\s/.test(username)) {
-        return res.status(400).json({ error: "Username must be at least 3 characters and cannot contain spaces." });
-      }
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-        return res.status(400).json({ error: "Enter a valid institutional email address." });
-      }
-
-      const duplicate = await getAsync(
-        "SELECT username, email FROM admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)",
-        [username, email],
-      );
-      const duplicateSubAdmin = await getAsync(
-        "SELECT username, email FROM sub_admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)",
-        [username, email],
-      );
-      const conflict = duplicate || duplicateSubAdmin;
-      if (conflict) {
-        const sameUser = String(conflict.username || "").toLowerCase() === username.toLowerCase();
-        return res.status(409).json({
-          error: sameUser
-            ? `Username "${username}" is already assigned to another account.`
-            : `Email "${email}" is already assigned to another account.`,
-        });
-      }
-
-      res.json(makeTotpSetup(username));
-    } catch (error) {
-      console.error("Failed to prepare associate Super Admin authenticator:", error);
-      res.status(500).json({ error: "Could not prepare authenticator setup." });
+    const actorUpdated = await runAsync(
+      "UPDATE admin SET role = 'Associate Super Admin' WHERE id = ? AND role = 'Super Admin'",
+      [actor.id],
+    );
+    const successorUpdated = await runAsync(
+      "UPDATE admin SET role = 'Super Admin' WHERE id = ? AND role = 'Associate Super Admin' AND is_active = 1 AND permanently_disabled = 0 AND two_factor_enabled = 1 AND totp_secret IS NOT NULL",
+      [successorId],
+    );
+    if (!actorUpdated.changes || !successorUpdated.changes) {
+      await runAsync("ROLLBACK");
+      return res.status(409).json({ error: "The primary account changed before the transfer completed. Refresh and try again." });
     }
-  });
 
-  app.post("/api/super-admins", async (req, res) => {
+    for (const accountId of [actor.id, successorId]) {
+      await runAsync("DELETE FROM auth_sessions WHERE account_type = 'admin' AND account_id = ?", [accountId]);
+      await runAsync("DELETE FROM auth_challenges WHERE account_type = 'admin' AND account_id = ?", [accountId]);
+    }
+    await insertActivityLog(
+      { adminId: actor.id },
+      "update",
+      `Primary Super Admin: ${actor.full_name || actor.username}`,
+      `Transferred primary Super Admin privileges to ${successor.full_name || successor.username} (${successor.username}); prior primary was demoted and both accounts' sessions were ended`,
+    );
+    await runAsync("COMMIT");
+    res.clearCookie("svms_session", getSessionCookieOptions(req));
+    res.json({ success: true, primary: { id: successor.id, username: successor.username, full_name: successor.full_name, email: successor.email } });
+  } catch (error) {
+    try { await runAsync("ROLLBACK"); } catch (rollbackError) {
+      console.error("Could not roll back primary Super Admin transfer:", rollbackError);
+    }
+    console.error("/api/super-admins/:id/transfer-primary failed:", error);
+    res.status(500).json({ error: "Could not transfer primary Super Admin privileges." });
+  }
+});
+
+app.post("/api/super-admins/:id/permanent-disable", async (req, res) => {
+  try {
+    if (req.auth.accountType !== "admin") {
+      return res.status(403).json({ error: "Only the primary Super Admin can permanently disable an associate." });
+    }
+    const actor = await getAsync("SELECT role FROM admin WHERE id = ?", [req.auth.accountId]);
+    if (String(actor?.role || "").trim().toLowerCase() !== "super admin") {
+      return res.status(403).json({ error: "Only the primary Super Admin can permanently disable an associate." });
+    }
+    if (!/^\d+$/.test(req.params.id)) {
+      return res.status(400).json({ error: "Choose a valid associate account." });
+    }
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0 || id === req.auth.accountId) {
+      return res.status(400).json({ error: "Choose a valid associate account." });
+    }
+
+    await runAsync("BEGIN IMMEDIATE");
+    const associate = await getAsync(
+      "SELECT id, username, full_name, email, permanently_disabled FROM admin WHERE id = ? AND role = 'Associate Super Admin'",
+      [id],
+    );
+    if (!associate) {
+      await runAsync("ROLLBACK");
+      return res.status(404).json({ error: "Associate Super Admin account not found." });
+    }
+    if (associate.permanently_disabled) {
+      await runAsync("ROLLBACK");
+      return res.status(409).json({ error: "This associate account is already permanently disabled." });
+    }
+
+    await runAsync(
+      "UPDATE admin SET is_active = 0, permanently_disabled = 1 WHERE id = ? AND role = 'Associate Super Admin'",
+      [id],
+    );
+    await runAsync("DELETE FROM auth_sessions WHERE account_type = 'admin' AND account_id = ?", [id]);
+    await runAsync("DELETE FROM auth_challenges WHERE account_type = 'admin' AND account_id = ?", [id]);
+    await runAsync("DELETE FROM recovery_codes WHERE account_type = 'admin' AND account_id = ?", [id]);
+    await insertActivityLog(
+      { adminId: req.auth.accountId },
+      "delete",
+      `Associate Super Admin: ${associate.full_name || associate.username} (${associate.email})`,
+      "Permanently disabled associate sign-in and removed recovery credentials; account retained for audit history",
+    );
+    await runAsync("COMMIT");
+    res.json({ id, is_active: 0, permanently_disabled: 1 });
+  } catch (error) {
+    try { await runAsync("ROLLBACK"); } catch (rollbackError) {
+      console.error("Could not roll back permanent associate disable:", rollbackError);
+    }
+    console.error("/api/super-admins/:id/permanent-disable failed:", error);
+    res.status(500).json({ error: "Could not permanently disable the associate account." });
+  }
+});
+
+app.delete("/api/super-admins/:id", async (req, res) => {
+  try {
+    if (req.auth.accountType !== "admin") {
+      return res.status(403).json({ error: "Only the primary Super Admin can delete a permanently disabled associate." });
+    }
+    const actor = await getAsync("SELECT role FROM admin WHERE id = ?", [req.auth.accountId]);
+    if (String(actor?.role || "").trim().toLowerCase() !== "super admin") {
+      return res.status(403).json({ error: "Only the primary Super Admin can delete a permanently disabled associate." });
+    }
+    if (!/^\d+$/.test(req.params.id)) {
+      return res.status(400).json({ error: "Choose a valid associate account." });
+    }
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0 || id === req.auth.accountId) {
+      return res.status(400).json({ error: "Choose a valid associate account." });
+    }
+
+    await runAsync("BEGIN IMMEDIATE");
+    const associate = await getAsync(
+      "SELECT id, username, full_name, email, permanently_disabled FROM admin WHERE id = ? AND role = 'Associate Super Admin'",
+      [id],
+    );
+    if (!associate) {
+      await runAsync("ROLLBACK");
+      return res.status(404).json({ error: "Associate Super Admin account not found." });
+    }
+    if (!associate.permanently_disabled) {
+      await runAsync("ROLLBACK");
+      return res.status(409).json({ error: "Permanently disable this associate before deleting the account." });
+    }
+
+    await runAsync("DELETE FROM auth_sessions WHERE account_type = 'admin' AND account_id = ?", [id]);
+    await runAsync("DELETE FROM auth_challenges WHERE account_type = 'admin' AND account_id = ?", [id]);
+    await runAsync("DELETE FROM recovery_codes WHERE account_type = 'admin' AND account_id = ?", [id]);
+    // Historical activity_logs retain admin_id to preserve SHA-256 hash-chain continuity
+    const deleted = await runAsync(
+      "DELETE FROM admin WHERE id = ? AND role = 'Associate Super Admin' AND permanently_disabled = 1",
+      [id],
+    );
+    if (!deleted.changes) {
+      await runAsync("ROLLBACK");
+      return res.status(409).json({ error: "The associate account changed before it could be deleted. Refresh and try again." });
+    }
+    await insertActivityLog(
+      { adminId: req.auth.accountId },
+      "delete",
+      `Associate Super Admin: ${associate.full_name || associate.username} (${associate.email})`,
+      "Permanently deleted a previously disabled associate account; existing audit history was retained",
+    );
+    await runAsync("COMMIT");
+    res.json({ success: true, id });
+  } catch (error) {
+    try { await runAsync("ROLLBACK"); } catch (rollbackError) {
+      console.error("Could not roll back associate account deletion:", rollbackError);
+    }
+    console.error("/api/super-admins/:id delete failed:", error);
+    res.status(500).json({ error: "Could not delete the permanently disabled associate account." });
+  }
+});
+
+app.post("/api/super-admins/setup", async (req, res) => {
+  try {
+    const username = String(req.body.username || "").trim();
+    const email = String(req.body.email || "").trim().toLowerCase();
+    if (req.auth.accountType !== "admin") return res.status(403).json({ error: "Only a Super Admin can add an associate." });
+    const actor = await getAsync("SELECT role FROM admin WHERE id = ?", [req.auth.accountId]);
+    if (String(actor?.role || "").trim().toLowerCase() !== "super admin") {
+      return res.status(403).json({ error: "Only the primary Super Admin can add an associate." });
+    }
+    if (!username || !email) return res.status(400).json({ error: "Enter the associate username and email." });
+    if (username.length < 3 || /\s/.test(username)) {
+      return res.status(400).json({ error: "Username must be at least 3 characters and cannot contain spaces." });
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ error: "Enter a valid institutional email address." });
+    }
+
+    const duplicate = await getAsync(
+      "SELECT username, email FROM admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)",
+      [username, email],
+    );
+    const duplicateSubAdmin = await getAsync(
+      "SELECT username, email FROM sub_admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)",
+      [username, email],
+    );
+    const conflict = duplicate || duplicateSubAdmin;
+    if (conflict) {
+      const sameUser = String(conflict.username || "").toLowerCase() === username.toLowerCase();
+      return res.status(409).json({
+        error: sameUser
+          ? `Username "${username}" is already assigned to another account.`
+          : `Email "${email}" is already assigned to another account.`,
+      });
+    }
+
+    res.json(makeTotpSetup(username));
+  } catch (error) {
+    console.error("Failed to prepare associate Super Admin authenticator:", error);
+    res.status(500).json({ error: "Could not prepare authenticator setup." });
+  }
+});
+
+app.post("/api/super-admins", async (req, res) => {
+  try {
+    const fullName = String(req.body.fullName || "").trim();
+    const username = String(req.body.username || "").trim();
+    const email = String(req.body.email || "").trim();
+    const password = String(req.body?.password || "");
+    const totpSecret = String(req.body.totpSecret || "").trim().toUpperCase();
+    const verificationCode = String(req.body.verificationCode || "").trim();
+    const defaultAssocLen = await getRecoveryKeyLengthForRole("admin");
+    const assocLenCheck = normalizeRecoveryKeyLength(req.body?.recoveryKeyLength ?? req.body?.keyLength, defaultAssocLen);
+    if (!assocLenCheck.valid) {
+      return res.status(400).json({ error: `Recovery key length must be between ${MIN_RECOVERY_KEY_LENGTH} and ${MAX_RECOVERY_KEY_LENGTH} characters.` });
+    }
+
+    if (req.auth.accountType !== "admin") return res.status(403).json({ error: "Only a Super Admin can add an associate." });
+    const actor = await getAsync("SELECT role FROM admin WHERE id = ?", [req.auth.accountId]);
+    if (String(actor?.role || "").trim().toLowerCase() !== "super admin") {
+      return res.status(403).json({ error: "Only the primary Super Admin can add an associate." });
+    }
+    if (!fullName || !username || !email || !password || !totpSecret || !verificationCode) {
+      return res.status(400).json({ error: "Complete all account fields and verify the authenticator code." });
+    }
+    if (password.length < 8) {
+      return res.status(400).json({ error: "The associate account password must be at least 8 characters." });
+    }
     try {
-      const fullName = String(req.body.fullName || "").trim();
-      const username = String(req.body.username || "").trim();
-      const email = String(req.body.email || "").trim();
-      const password = String(req.body?.password || "");
-      const totpSecret = String(req.body.totpSecret || "").trim().toUpperCase();
-      const verificationCode = String(req.body.verificationCode || "").trim();
-      const defaultAssocLen = await getRecoveryKeyLengthForRole("admin");
-      const assocLenCheck = normalizeRecoveryKeyLength(req.body?.recoveryKeyLength ?? req.body?.keyLength, defaultAssocLen);
-      if (!assocLenCheck.valid) {
-        return res.status(400).json({ error: `Recovery key length must be between ${MIN_RECOVERY_KEY_LENGTH} and ${MAX_RECOVERY_KEY_LENGTH} characters.` });
-      }
+      base32Decode(totpSecret);
+    } catch {
+      return res.status(400).json({ error: "The authenticator setup key is invalid. Restart the setup." });
+    }
+    const matchedAssociateStep = matchTotpStep(totpSecret, verificationCode);
+    if (matchedAssociateStep === null) {
+      return res.status(401).json({ error: "That authenticator code is not valid. Check the app code and try again." });
+    }
 
-      if (req.auth.accountType !== "admin") return res.status(403).json({ error: "Only a Super Admin can add an associate." });
-      const actor = await getAsync("SELECT role FROM admin WHERE id = ?", [req.auth.accountId]);
-      if (String(actor?.role || "").trim().toLowerCase() !== "super admin") {
-        return res.status(403).json({ error: "Only the primary Super Admin can add an associate." });
-      }
-      if (!fullName || !username || !email || !password || !totpSecret || !verificationCode) {
-        return res.status(400).json({ error: "Complete all account fields and verify the authenticator code." });
-      }
-      if (password.length < 8) {
-        return res.status(400).json({ error: "The associate account password must be at least 8 characters." });
-      }
-      try {
-        base32Decode(totpSecret);
-      } catch {
-        return res.status(400).json({ error: "The authenticator setup key is invalid. Restart the setup." });
-      }
-      const matchedAssociateStep = matchTotpStep(totpSecret, verificationCode);
-      if (matchedAssociateStep === null) {
-        return res.status(401).json({ error: "That authenticator code is not valid. Check the app code and try again." });
-      }
+    const duplicate = await getAsync(
+      "SELECT id FROM admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)",
+      [username, email],
+    );
+    const duplicateSubAdmin = await getAsync(
+      "SELECT id FROM sub_admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)",
+      [username, email],
+    );
+    if (duplicate || duplicateSubAdmin) {
+      return res.status(409).json({ error: "The username or email is already assigned to an account." });
+    }
 
-      const duplicate = await getAsync(
-        "SELECT id FROM admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)",
-        [username, email],
-      );
-      const duplicateSubAdmin = await getAsync(
-        "SELECT id FROM sub_admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)",
-        [username, email],
-      );
-      if (duplicate || duplicateSubAdmin) {
-        return res.status(409).json({ error: "The username or email is already assigned to an account." });
-      }
-
-      const generatedEmployeeId = `ASSOC-SA-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
-      const hashedPassword = await hashPassword(password);
-      const result = await runAsync(
-        `INSERT INTO admin (
+    const generatedEmployeeId = `ASSOC-SA-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+    const hashedPassword = await hashPassword(password);
+    const result = await runAsync(
+      `INSERT INTO admin (
         employee_id, username, full_name, role, email, password, department,
         two_factor_enabled, totp_secret, last_totp_step, created_at
       ) VALUES (?, ?, ?, 'Associate Super Admin', ?, ?, 'Super Admin', 1, ?, ?, CURRENT_TIMESTAMP)`,
-        [generatedEmployeeId, username, fullName, email.toLowerCase(), hashedPassword, encryptTotpSecret(totpSecret), matchedAssociateStep],
+      [generatedEmployeeId, username, fullName, email.toLowerCase(), hashedPassword, encryptTotpSecret(totpSecret), matchedAssociateStep],
+    );
+    const recoveryCodes = createRecoveryCodes({ keyLength: assocLenCheck.value });
+    for (const recoveryCode of recoveryCodes) {
+      await runAsync(
+        "INSERT INTO recovery_codes (account_type, account_id, code_hash) VALUES ('admin', ?, ?)",
+        [result.lastID, hashRecoveryCode(recoveryCode)],
       );
-      const recoveryCodes = createRecoveryCodes({ keyLength: assocLenCheck.value });
-      for (const recoveryCode of recoveryCodes) {
-        await runAsync(
-          "INSERT INTO recovery_codes (account_type, account_id, code_hash) VALUES ('admin', ?, ?)",
-          [result.lastID, hashRecoveryCode(recoveryCode)],
-        );
-      }
-      await insertActivityLog(
-        { adminId: req.auth.accountId },
-        "add",
-        `Associate Super Admin: ${fullName} (${email})`,
-        `Created an associate Super Admin account for ${username} with authenticator-based 2FA (${assocLenCheck.value}-char recovery keys)`,
-      );
-
-      res.status(201).json({
-        id: result.lastID,
-        username,
-        full_name: fullName,
-        email: email.toLowerCase(),
-        role: "Associate Super Admin",
-        two_factor_enabled: true,
-        recoveryKeyLength: assocLenCheck.value,
-        recoveryCodes,
-      });
-    } catch (error) {
-      console.error("/api/super-admins POST failed:", error);
-      res.status(500).json({ error: "Failed to create associate Super Admin account." });
     }
-  });
+    await insertActivityLog(
+      { adminId: req.auth.accountId },
+      "add",
+      `Associate Super Admin: ${fullName} (${email})`,
+      `Created an associate Super Admin account for ${username} with authenticator-based 2FA (${assocLenCheck.value}-char recovery keys)`,
+    );
 
-  const formatPublicSubAdminEmployeeId = (value) => {
-    const trimmed = String(value || "").trim();
-    if (!trimmed || trimmed.startsWith("INTERNAL-SUBADMIN-")) return null;
-    return trimmed;
-  };
+    res.status(201).json({
+      id: result.lastID,
+      username,
+      full_name: fullName,
+      email: email.toLowerCase(),
+      role: "Associate Super Admin",
+      two_factor_enabled: true,
+      recoveryKeyLength: assocLenCheck.value,
+      recoveryCodes,
+    });
+  } catch (error) {
+    console.error("/api/super-admins POST failed:", error);
+    res.status(500).json({ error: "Failed to create associate Super Admin account." });
+  }
+});
 
-  const sanitizeSubAdminAccountRow = (row) => (
-    row
-      ? { ...row, employee_id: formatPublicSubAdminEmployeeId(row.employee_id) }
-      : row
-  );
+const formatPublicSubAdminEmployeeId = (value) => {
+  const trimmed = String(value || "").trim();
+  if (!trimmed || trimmed.startsWith("INTERNAL-SUBADMIN-")) return null;
+  return trimmed;
+};
 
-  app.get("/api/admin-users", async (req, res) => {
-    try {
-      const users = await allAsync(`
+const sanitizeSubAdminAccountRow = (row) => (
+  row
+    ? { ...row, employee_id: formatPublicSubAdminEmployeeId(row.employee_id) }
+    : row
+);
+
+app.get("/api/admin-users", async (req, res) => {
+  try {
+    const users = await allAsync(`
       SELECT
         id,
         employee_id,
@@ -5313,390 +5313,390 @@ const departmentGroup = (value) => {
       ORDER BY department, id
     `);
 
-      const actor = req.auth.accountType === "admin"
-        ? await getAsync("SELECT role FROM admin WHERE id = ?", [req.auth.accountId])
-        : null;
-      res.json({
-        accounts: users.map(sanitizeSubAdminAccountRow),
-        canTransfer: String(actor?.role || "").trim().toLowerCase() === "super admin",
-      });
-    } catch (error) {
-      console.error("/api/admin-users failed:", error);
+    const actor = req.auth.accountType === "admin"
+      ? await getAsync("SELECT role FROM admin WHERE id = ?", [req.auth.accountId])
+      : null;
+    res.json({
+      accounts: users.map(sanitizeSubAdminAccountRow),
+      canTransfer: String(actor?.role || "").trim().toLowerCase() === "super admin",
+    });
+  } catch (error) {
+    console.error("/api/admin-users failed:", error);
 
-      res.status(500).json({
-        error:
-          error instanceof Error
-            ? error.message
-            : "Failed to load sub admin users.",
-      });
-    }
-  });
+    res.status(500).json({
+      error:
+        error instanceof Error
+          ? error.message
+          : "Failed to load sub admin users.",
+    });
+  }
+});
 
-  app.post("/api/admin-users/setup", async (req, res) => {
-    if (req.auth.accountType !== "admin") {
-      return res.status(403).json({ error: "Only a Super Admin can enroll Sub Admin accounts." });
+app.post("/api/admin-users/setup", async (req, res) => {
+  if (req.auth.accountType !== "admin") {
+    return res.status(403).json({ error: "Only a Super Admin can enroll Sub Admin accounts." });
+  }
+  const employeeId = String(req.body?.employee_id || "").trim();
+  const username = String(req.body?.username || "").trim();
+  const email = String(req.body?.email || "").trim().toLowerCase();
+  const normalizedDepartment = normalizeDepartmentValue(req.body?.department);
+  const departmentValues = getDepartmentFilterValues(normalizedDepartment);
+  if (!username || !email || !departmentValues.length) {
+    return res.status(400).json({ error: "Enter the username, email, and a supported department." });
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({ error: "Enter a valid email address." });
+  }
+  if (!allowAuthenticationAttempt(req, res, `sub-admin-enrollment:${username}`)) return;
+
+  try {
+    const actor = await getAsync("SELECT role FROM admin WHERE id = ?", [req.auth.accountId]);
+    if (!actor) return res.status(403).json({ error: "The Super Admin account is not available." });
+    const occupied = await getAsync(
+      `SELECT id FROM sub_admin WHERE department IN (${departmentValues.map(() => "?").join(", ")}) LIMIT 1`,
+      departmentValues,
+    );
+    if (occupied) return res.status(409).json({ error: "There is already a Sub Admin assigned to this department." });
+    const duplicate = employeeId
+      ? await getAsync(
+        `SELECT id FROM admin WHERE employee_id = ? OR LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)
+           UNION ALL
+           SELECT id FROM sub_admin WHERE employee_id = ? OR LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)
+           LIMIT 1`,
+        [employeeId, username, email, employeeId, username, email],
+      )
+      : await getAsync(
+        `SELECT id FROM admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)
+           UNION ALL
+           SELECT id FROM sub_admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)
+           LIMIT 1`,
+        [username, email, username, email],
+      );
+    if (duplicate) return res.status(409).json({ error: "That username or email is already assigned to an account." });
+    res.json(makeTotpSetup(username));
+  } catch (error) {
+    console.error("/api/admin-users/setup failed:", error);
+    res.status(500).json({ error: "Could not prepare Sub Admin authenticator setup." });
+  }
+});
+
+app.post("/api/admin-users", async (req, res) => {
+  try {
+    if (req.auth.accountType !== "admin") return res.status(403).json({ error: "Only a Super Admin can manage Sub Admin accounts." });
+    const { employee_id, username, full_name, role, contact, address, profile, email, department } = req.body || {};
+    const password = String(req.body?.password || "");
+    const totpSecret = String(req.body?.totpSecret || "").trim().toUpperCase();
+    const verificationCode = String(req.body?.verificationCode || "").trim();
+    const defaultSubLen = await getRecoveryKeyLengthForRole("sub_admin");
+    const subLenCheck = normalizeRecoveryKeyLength(req.body?.recoveryKeyLength ?? req.body?.keyLength, defaultSubLen);
+    if (!subLenCheck.valid) {
+      return res.status(400).json({ error: `Recovery key length must be between ${MIN_RECOVERY_KEY_LENGTH} and ${MAX_RECOVERY_KEY_LENGTH} characters.` });
     }
-    const employeeId = String(req.body?.employee_id || "").trim();
-    const username = String(req.body?.username || "").trim();
-    const email = String(req.body?.email || "").trim().toLowerCase();
-    const normalizedDepartment = normalizeDepartmentValue(req.body?.department);
-    const departmentValues = getDepartmentFilterValues(normalizedDepartment);
-    if (!username || !email || !departmentValues.length) {
-      return res.status(400).json({ error: "Enter the username, email, and a supported department." });
+    const employeeId = String(employee_id || "").trim();
+    const normalizedUsername = String(username || "").trim();
+    const normalizedFullName = String(full_name || "").trim();
+    const normalizedEmail = String(email || "").trim().toLowerCase();
+    if (!normalizedUsername || !normalizedFullName || !normalizedEmail || !department || !password || !totpSecret || !verificationCode) {
+      return res.status(400).json({ error: "Complete the account details, authenticator setup, and 6-digit code verification." });
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    if (password.length < 8) {
+      return res.status(400).json({ error: "Use a password with at least 8 characters." });
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
       return res.status(400).json({ error: "Enter a valid email address." });
     }
-    if (!allowAuthenticationAttempt(req, res, `sub-admin-enrollment:${username}`)) return;
-
+    const normalizedDepartment = normalizeDepartmentValue(department);
+    const departmentValues = getDepartmentFilterValues(normalizedDepartment);
+    if (!departmentValues.length) return res.status(400).json({ error: "Choose one of the four supported departments." });
+    if (!allowAuthenticationAttempt(req, res, `sub-admin-create:${normalizedUsername}`)) return;
     try {
-      const actor = await getAsync("SELECT role FROM admin WHERE id = ?", [req.auth.accountId]);
-      if (!actor) return res.status(403).json({ error: "The Super Admin account is not available." });
-      const occupied = await getAsync(
-        `SELECT id FROM sub_admin WHERE department IN (${departmentValues.map(() => "?").join(", ")}) LIMIT 1`,
-        departmentValues,
-      );
-      if (occupied) return res.status(409).json({ error: "There is already a Sub Admin assigned to this department." });
-      const duplicate = employeeId
-        ? await getAsync(
-          `SELECT id FROM admin WHERE employee_id = ? OR LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)
-           UNION ALL
-           SELECT id FROM sub_admin WHERE employee_id = ? OR LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)
-           LIMIT 1`,
-          [employeeId, username, email, employeeId, username, email],
-        )
-        : await getAsync(
-          `SELECT id FROM admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)
-           UNION ALL
-           SELECT id FROM sub_admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)
-           LIMIT 1`,
-          [username, email, username, email],
-        );
-      if (duplicate) return res.status(409).json({ error: "That username or email is already assigned to an account." });
-      res.json(makeTotpSetup(username));
-    } catch (error) {
-      console.error("/api/admin-users/setup failed:", error);
-      res.status(500).json({ error: "Could not prepare Sub Admin authenticator setup." });
+      base32Decode(totpSecret);
+    } catch {
+      return res.status(400).json({ error: "The authenticator setup key is invalid. Restart enrollment." });
     }
-  });
+    const matchedSubAdminStep = matchTotpStep(totpSecret, verificationCode);
+    if (matchedSubAdminStep === null) {
+      return res.status(401).json({ error: "The authenticator code is invalid or expired. Check the code and try again." });
+    }
 
-  app.post("/api/admin-users", async (req, res) => {
-    try {
-      if (req.auth.accountType !== "admin") return res.status(403).json({ error: "Only a Super Admin can manage Sub Admin accounts." });
-      const { employee_id, username, full_name, role, contact, address, profile, email, department } = req.body || {};
-      const password = String(req.body?.password || "");
-      const totpSecret = String(req.body?.totpSecret || "").trim().toUpperCase();
-      const verificationCode = String(req.body?.verificationCode || "").trim();
-      const defaultSubLen = await getRecoveryKeyLengthForRole("sub_admin");
-      const subLenCheck = normalizeRecoveryKeyLength(req.body?.recoveryKeyLength ?? req.body?.keyLength, defaultSubLen);
-      if (!subLenCheck.valid) {
-        return res.status(400).json({ error: `Recovery key length must be between ${MIN_RECOVERY_KEY_LENGTH} and ${MAX_RECOVERY_KEY_LENGTH} characters.` });
-      }
-      const employeeId = String(employee_id || "").trim();
-      const normalizedUsername = String(username || "").trim();
-      const normalizedFullName = String(full_name || "").trim();
-      const normalizedEmail = String(email || "").trim().toLowerCase();
-      if (!normalizedUsername || !normalizedFullName || !normalizedEmail || !department || !password || !totpSecret || !verificationCode) {
-        return res.status(400).json({ error: "Complete the account details, authenticator setup, and 6-digit code verification." });
-      }
-      if (password.length < 8) {
-        return res.status(400).json({ error: "Use a password with at least 8 characters." });
-      }
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
-        return res.status(400).json({ error: "Enter a valid email address." });
-      }
-      const normalizedDepartment = normalizeDepartmentValue(department);
-      const departmentValues = getDepartmentFilterValues(normalizedDepartment);
-      if (!departmentValues.length) return res.status(400).json({ error: "Choose one of the four supported departments." });
-      if (!allowAuthenticationAttempt(req, res, `sub-admin-create:${normalizedUsername}`)) return;
-      try {
-        base32Decode(totpSecret);
-      } catch {
-        return res.status(400).json({ error: "The authenticator setup key is invalid. Restart enrollment." });
-      }
-      const matchedSubAdminStep = matchTotpStep(totpSecret, verificationCode);
-      if (matchedSubAdminStep === null) {
-        return res.status(401).json({ error: "The authenticator code is invalid or expired. Check the code and try again." });
-      }
-
-      const hashedPassword = await hashPassword(password);
-      await runAsync("BEGIN IMMEDIATE");
-      const occupied = await getAsync(
-        `SELECT id FROM sub_admin WHERE department IN (${departmentValues.map(() => "?").join(", ")}) LIMIT 1`,
-        departmentValues,
-      );
-      if (occupied) {
-        await runAsync("ROLLBACK");
-        return res.status(409).json({ error: "There is already a Sub Admin assigned to this department." });
-      }
-      const duplicate = employeeId
-        ? await getAsync(
-          `SELECT id FROM admin WHERE employee_id = ? OR LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)
+    const hashedPassword = await hashPassword(password);
+    await runAsync("BEGIN IMMEDIATE");
+    const occupied = await getAsync(
+      `SELECT id FROM sub_admin WHERE department IN (${departmentValues.map(() => "?").join(", ")}) LIMIT 1`,
+      departmentValues,
+    );
+    if (occupied) {
+      await runAsync("ROLLBACK");
+      return res.status(409).json({ error: "There is already a Sub Admin assigned to this department." });
+    }
+    const duplicate = employeeId
+      ? await getAsync(
+        `SELECT id FROM admin WHERE employee_id = ? OR LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)
            UNION ALL
            SELECT id FROM sub_admin WHERE employee_id = ? OR LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)
            LIMIT 1`,
-          [employeeId, normalizedUsername, normalizedEmail, employeeId, normalizedUsername, normalizedEmail],
-        )
-        : await getAsync(
-          `SELECT id FROM admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)
+        [employeeId, normalizedUsername, normalizedEmail, employeeId, normalizedUsername, normalizedEmail],
+      )
+      : await getAsync(
+        `SELECT id FROM admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)
            UNION ALL
            SELECT id FROM sub_admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)
            LIMIT 1`,
-          [normalizedUsername, normalizedEmail, normalizedUsername, normalizedEmail],
-        );
-      if (duplicate) {
-        await runAsync("ROLLBACK");
-        return res.status(409).json({ error: "That username or email is already assigned to an account." });
-      }
-      const storedEmployeeId = employeeId || `INTERNAL-SUBADMIN-${Date.now()}-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
-      const { lastID } = await runAsync(
-        `INSERT INTO sub_admin (
+        [normalizedUsername, normalizedEmail, normalizedUsername, normalizedEmail],
+      );
+    if (duplicate) {
+      await runAsync("ROLLBACK");
+      return res.status(409).json({ error: "That username or email is already assigned to an account." });
+    }
+    const storedEmployeeId = employeeId || `INTERNAL-SUBADMIN-${Date.now()}-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
+    const { lastID } = await runAsync(
+      `INSERT INTO sub_admin (
         employee_id, username, full_name, position, contact, address, profile, email, password,
         department, two_factor_enabled, totp_secret, last_totp_step
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-        [storedEmployeeId, normalizedUsername, normalizedFullName, String(role || "").trim(),
-          String(contact || "").trim(), String(address || "").trim(), String(profile || "").trim(), normalizedEmail, hashedPassword,
-          normalizedDepartment, encryptTotpSecret(totpSecret), matchedSubAdminStep],
+      [storedEmployeeId, normalizedUsername, normalizedFullName, String(role || "").trim(),
+        String(contact || "").trim(), String(address || "").trim(), String(profile || "").trim(), normalizedEmail, hashedPassword,
+        normalizedDepartment, encryptTotpSecret(totpSecret), matchedSubAdminStep],
+    );
+    const recoveryCodes = createRecoveryCodes({ keyLength: subLenCheck.value });
+    for (const recoveryCode of recoveryCodes) {
+      await runAsync(
+        "INSERT INTO recovery_codes (account_type, account_id, code_hash) VALUES ('sub_admin', ?, ?)",
+        [lastID, hashRecoveryCode(recoveryCode)],
       );
-      const recoveryCodes = createRecoveryCodes({ keyLength: subLenCheck.value });
-      for (const recoveryCode of recoveryCodes) {
-        await runAsync(
-          "INSERT INTO recovery_codes (account_type, account_id, code_hash) VALUES ('sub_admin', ?, ?)",
-          [lastID, hashRecoveryCode(recoveryCode)],
-        );
-      }
-      await insertActivityLog(
-        { adminId: req.auth.accountId },
-        "add",
-        `Sub Admin: ${normalizedFullName} (${normalizedEmail}) — ${normalizedDepartment}`,
-        `Created a Sub Admin account with authenticator-based 2FA for ${normalizedUsername} (${subLenCheck.value}-char recovery keys)`,
-      );
-      await runAsync("COMMIT");
+    }
+    await insertActivityLog(
+      { adminId: req.auth.accountId },
+      "add",
+      `Sub Admin: ${normalizedFullName} (${normalizedEmail}) — ${normalizedDepartment}`,
+      `Created a Sub Admin account with authenticator-based 2FA for ${normalizedUsername} (${subLenCheck.value}-char recovery keys)`,
+    );
+    await runAsync("COMMIT");
 
-      const account = sanitizeSubAdminAccountRow(await getAsync(
-        `SELECT id, employee_id, username, full_name, position, contact, address, profile, email,
+    const account = sanitizeSubAdminAccountRow(await getAsync(
+      `SELECT id, employee_id, username, full_name, position, contact, address, profile, email,
               department, last_login, two_factor_enabled
        FROM sub_admin WHERE id = ?`,
-        [lastID],
-      ));
-      res.status(201).json({ ...account, recoveryKeyLength: subLenCheck.value, recoveryCodes });
-    } catch (error) {
-      try { await runAsync("ROLLBACK"); } catch (rollbackError) {
-        console.error("Could not roll back Sub Admin account creation:", rollbackError);
-      }
-      console.error("/api/admin-users POST failed:", error);
-      res.status(500).json({ error: error instanceof Error ? error.message : "Failed to create admin user." });
+      [lastID],
+    ));
+    res.status(201).json({ ...account, recoveryKeyLength: subLenCheck.value, recoveryCodes });
+  } catch (error) {
+    try { await runAsync("ROLLBACK"); } catch (rollbackError) {
+      console.error("Could not roll back Sub Admin account creation:", rollbackError);
     }
-  });
+    console.error("/api/admin-users POST failed:", error);
+    res.status(500).json({ error: error instanceof Error ? error.message : "Failed to create admin user." });
+  }
+});
 
-  app.put("/api/admin-users/:id", async (req, res) => {
-    try {
-      const id = parseInt(req.params.id, 10);
-      if (Number.isNaN(id)) {
-        return res.status(400).json({ error: "Invalid user ID." });
-      }
+app.put("/api/admin-users/:id", async (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    if (Number.isNaN(id)) {
+      return res.status(400).json({ error: "Invalid user ID." });
+    }
 
-      const { username, full_name, role, contact, address, profile, email } = req.body;
-      const normalizedContact = normalizeContactNumberInput(contact);
-      if (!normalizedContact.valid) {
-        return res.status(400).json({
-          error: `Contact number must contain up to ${CONTACT_NUMBER_MAX_DIGITS} digits only.`,
-        });
-      }
-      const sql = `
+    const { username, full_name, role, contact, address, profile, email } = req.body;
+    const normalizedContact = normalizeContactNumberInput(contact);
+    if (!normalizedContact.valid) {
+      return res.status(400).json({
+        error: `Contact number must contain up to ${CONTACT_NUMBER_MAX_DIGITS} digits only.`,
+      });
+    }
+    const sql = `
       UPDATE sub_admin
       SET username = ?, full_name = ?, position = ?, contact = ?, address = ?, profile = ?, email = ?
       WHERE id = ?
     `;
 
-      const { changes } = await runAsync(sql, [
-        username,
-        full_name,
-        role || "",
-        normalizedContact.value || "",
-        address || "",
-        profile || "",
-        String(email).trim().toLowerCase(),
-        id,
-      ]);
+    const { changes } = await runAsync(sql, [
+      username,
+      full_name,
+      role || "",
+      normalizedContact.value || "",
+      address || "",
+      profile || "",
+      String(email).trim().toLowerCase(),
+      id,
+    ]);
 
-      if (changes === 0) {
-        return res.status(404).json({ error: "Admin user not found." });
-      }
-
-      const rows = await allAsync(
-        `SELECT id, employee_id, username, full_name, position, contact, address, profile, email, department, last_login, two_factor_enabled
-       FROM sub_admin WHERE id = ?`,
-        [id],
-      );
-      const updatedUser = sanitizeSubAdminAccountRow(rows[0]);
-      await insertActivityLog(
-        getActor(req),
-        "edit",
-        `Sub Admin: ${updatedUser?.full_name || updatedUser?.username || id} (${updatedUser?.department || "Unassigned"})`,
-        `Updated department Sub-Admin account (${updatedUser?.username || id})`,
-      );
-      res.json({ ...updatedUser, account: updatedUser });
-    } catch (error) {
-      console.error("/api/admin-users PUT failed:", error);
-      res.status(500).json({ error: error instanceof Error ? error.message : "Failed to update admin user." });
+    if (changes === 0) {
+      return res.status(404).json({ error: "Admin user not found." });
     }
-  });
 
-  app.post("/api/admin-users/:id/transfer", async (req, res) => {
-    const idText = String(req.params.id);
-    const username = String(req.body?.username || "").trim();
-    const fullName = String(req.body?.full_name || "").trim();
-    const position = String(req.body?.role || "").trim();
-    const email = String(req.body?.email || "").trim().toLowerCase();
-    const password = String(req.body?.password || "");
-    if (req.auth.accountType !== "admin") {
+    const rows = await allAsync(
+      `SELECT id, employee_id, username, full_name, position, contact, address, profile, email, department, last_login, two_factor_enabled
+       FROM sub_admin WHERE id = ?`,
+      [id],
+    );
+    const updatedUser = sanitizeSubAdminAccountRow(rows[0]);
+    await insertActivityLog(
+      getActor(req),
+      "edit",
+      `Sub Admin: ${updatedUser?.full_name || updatedUser?.username || id} (${updatedUser?.department || "Unassigned"})`,
+      `Updated department Sub-Admin account (${updatedUser?.username || id})`,
+    );
+    res.json({ ...updatedUser, account: updatedUser });
+  } catch (error) {
+    console.error("/api/admin-users PUT failed:", error);
+    res.status(500).json({ error: error instanceof Error ? error.message : "Failed to update admin user." });
+  }
+});
+
+app.post("/api/admin-users/:id/transfer", async (req, res) => {
+  const idText = String(req.params.id);
+  const username = String(req.body?.username || "").trim();
+  const fullName = String(req.body?.full_name || "").trim();
+  const position = String(req.body?.role || "").trim();
+  const email = String(req.body?.email || "").trim().toLowerCase();
+  const password = String(req.body?.password || "");
+  if (req.auth.accountType !== "admin") {
+    return res.status(403).json({ error: "Only the primary Super Admin can transfer a Sub Admin account." });
+  }
+  if (!/^\d+$/.test(idText) || !username || !fullName || !email || password.length < 8) {
+    return res.status(400).json({ error: "Enter the successor's name, username, email, and an initial password of at least 8 characters." });
+  }
+  const id = Number(idText);
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    return res.status(400).json({ error: "Choose a valid Sub Admin account." });
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({ error: "Enter a valid successor email address." });
+  }
+  if (!allowAuthenticationAttempt(req, res, `account-transfer:${id}`)) return;
+
+  try {
+    const actor = await getAsync("SELECT role FROM admin WHERE id = ?", [req.auth.accountId]);
+    if (String(actor?.role || "").trim().toLowerCase() !== "super admin") {
       return res.status(403).json({ error: "Only the primary Super Admin can transfer a Sub Admin account." });
     }
-    if (!/^\d+$/.test(idText) || !username || !fullName || !email || password.length < 8) {
-      return res.status(400).json({ error: "Enter the successor's name, username, email, and an initial password of at least 8 characters." });
+    const passwordHash = await hashPassword(password);
+    await runAsync("BEGIN IMMEDIATE");
+    const previousAccount = await getAsync(
+      "SELECT id, full_name, username, department FROM sub_admin WHERE id = ?",
+      [id],
+    );
+    if (!previousAccount) {
+      await runAsync("ROLLBACK");
+      return res.status(404).json({ error: "Sub Admin account not found." });
     }
-    const id = Number(idText);
-    if (!Number.isSafeInteger(id) || id <= 0) {
-      return res.status(400).json({ error: "Choose a valid Sub Admin account." });
-    }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      return res.status(400).json({ error: "Enter a valid successor email address." });
-    }
-    if (!allowAuthenticationAttempt(req, res, `account-transfer:${id}`)) return;
-
-    try {
-      const actor = await getAsync("SELECT role FROM admin WHERE id = ?", [req.auth.accountId]);
-      if (String(actor?.role || "").trim().toLowerCase() !== "super admin") {
-        return res.status(403).json({ error: "Only the primary Super Admin can transfer a Sub Admin account." });
-      }
-      const passwordHash = await hashPassword(password);
-      await runAsync("BEGIN IMMEDIATE");
-      const previousAccount = await getAsync(
-        "SELECT id, full_name, username, department FROM sub_admin WHERE id = ?",
-        [id],
-      );
-      if (!previousAccount) {
-        await runAsync("ROLLBACK");
-        return res.status(404).json({ error: "Sub Admin account not found." });
-      }
-      const duplicate = await getAsync(
-        `SELECT id FROM admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)
+    const duplicate = await getAsync(
+      `SELECT id FROM admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)
        UNION ALL
        SELECT id FROM sub_admin WHERE id != ? AND (LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?))
        LIMIT 1`,
-        [username, email, id, username, email],
-      );
-      if (duplicate) {
-        await runAsync("ROLLBACK");
-        return res.status(409).json({ error: "That username or email is already assigned to another account." });
-      }
+      [username, email, id, username, email],
+    );
+    if (duplicate) {
+      await runAsync("ROLLBACK");
+      return res.status(409).json({ error: "That username or email is already assigned to another account." });
+    }
 
-      const updated = await runAsync(
-        `UPDATE sub_admin
+    const updated = await runAsync(
+      `UPDATE sub_admin
        SET username = ?, full_name = ?, position = ?, email = ?, password = ?,
            two_factor_enabled = 0, totp_secret = NULL
        WHERE id = ?`,
-        [username, fullName, position, email, passwordHash, id],
-      );
-      if (!updated.changes) {
-        await runAsync("ROLLBACK");
-        return res.status(404).json({ error: "Sub Admin account not found." });
-      }
-      await runAsync("DELETE FROM recovery_codes WHERE account_type = 'sub_admin' AND account_id = ?", [id]);
-      await runAsync("DELETE FROM auth_sessions WHERE account_type = 'sub_admin' AND account_id = ?", [id]);
-      await runAsync("DELETE FROM auth_challenges WHERE account_type = 'sub_admin' AND account_id = ?", [id]);
-      await insertActivityLog(
-        { adminId: req.auth.accountId },
-        "update",
-        `Sub Admin account: ${previousAccount.department}`,
-        `Transferred department account from ${previousAccount.full_name || previousAccount.username} to ${fullName} (${username}); revoked prior sessions and reset authenticator enrollment`,
-      );
-      await runAsync("COMMIT");
+      [username, fullName, position, email, passwordHash, id],
+    );
+    if (!updated.changes) {
+      await runAsync("ROLLBACK");
+      return res.status(404).json({ error: "Sub Admin account not found." });
+    }
+    await runAsync("DELETE FROM recovery_codes WHERE account_type = 'sub_admin' AND account_id = ?", [id]);
+    await runAsync("DELETE FROM auth_sessions WHERE account_type = 'sub_admin' AND account_id = ?", [id]);
+    await runAsync("DELETE FROM auth_challenges WHERE account_type = 'sub_admin' AND account_id = ?", [id]);
+    await insertActivityLog(
+      { adminId: req.auth.accountId },
+      "update",
+      `Sub Admin account: ${previousAccount.department}`,
+      `Transferred department account from ${previousAccount.full_name || previousAccount.username} to ${fullName} (${username}); revoked prior sessions and reset authenticator enrollment`,
+    );
+    await runAsync("COMMIT");
 
-      const successor = await getAsync(
-        `SELECT id, employee_id, username, full_name, position, contact, address, profile, email,
+    const successor = await getAsync(
+      `SELECT id, employee_id, username, full_name, position, contact, address, profile, email,
               department, last_login, two_factor_enabled
        FROM sub_admin WHERE id = ?`,
-        [id],
-      );
-      res.json({ account: sanitizeSubAdminAccountRow(successor), previousAccessRevoked: true, requiresAuthenticatorEnrollment: true });
-    } catch (error) {
-      try { await runAsync("ROLLBACK"); } catch (rollbackError) {
-        console.error("Could not roll back Sub Admin account transfer:", rollbackError);
-      }
-      console.error("/api/admin-users/:id/transfer failed:", error);
-      res.status(500).json({ error: "Could not transfer the Sub Admin account." });
+      [id],
+    );
+    res.json({ account: sanitizeSubAdminAccountRow(successor), previousAccessRevoked: true, requiresAuthenticatorEnrollment: true });
+  } catch (error) {
+    try { await runAsync("ROLLBACK"); } catch (rollbackError) {
+      console.error("Could not roll back Sub Admin account transfer:", rollbackError);
     }
-  });
+    console.error("/api/admin-users/:id/transfer failed:", error);
+    res.status(500).json({ error: "Could not transfer the Sub Admin account." });
+  }
+});
 
-  app.delete("/api/admin-users/:id", async (req, res) => {
-    try {
-      if (req.auth?.accountType !== "admin") {
-        return res.status(403).json({ error: "Only a Super Admin can remove Sub Admin accounts." });
-      }
-      const id = parseInt(req.params.id, 10);
-      if (Number.isNaN(id) || id <= 0) {
-        return res.status(400).json({ error: "Invalid user ID." });
-      }
-
-      await runAsync("BEGIN IMMEDIATE");
-      const existingUser = await getAsync(
-        `SELECT id, username, full_name, department FROM sub_admin WHERE id = ?`,
-        [id],
-      );
-      if (!existingUser) {
-        await runAsync("ROLLBACK");
-        return res.status(404).json({ error: "Admin user not found." });
-      }
-
-      await runAsync("DELETE FROM auth_sessions WHERE account_type = 'sub_admin' AND account_id = ?", [id]);
-      await runAsync("DELETE FROM auth_challenges WHERE account_type = 'sub_admin' AND account_id = ?", [id]);
-      await runAsync("DELETE FROM recovery_codes WHERE account_type = 'sub_admin' AND account_id = ?", [id]);
-
-      const { changes } = await runAsync(`DELETE FROM sub_admin WHERE id = ?`, [id]);
-      if (changes === 0) {
-        await runAsync("ROLLBACK");
-        return res.status(404).json({ error: "Admin user not found." });
-      }
-
-      await insertActivityLog(
-        getActor(req),
-        "delete",
-        `Sub Admin: ${existingUser.full_name || existingUser.username} (${existingUser.department || "Unassigned"})`,
-        `Removed department Sub-Admin account (${existingUser.username}); revoked sessions and retained audit history`,
-      );
-      await runAsync("COMMIT");
-
-      res.json({ success: true, id });
-    } catch (error) {
-      try {
-        await runAsync("ROLLBACK");
-      } catch {
-        // Ignore rollback error if transaction was not active
-      }
-      console.error("/api/admin-users DELETE failed:", error);
-      res.status(500).json({ error: error instanceof Error ? error.message : "Failed to delete admin user." });
-    }
-  });
-
-  // Debug endpoint to see all sub_admin records
-  app.get("/api/debug/sub-admin-all", async (req, res) => {
+app.delete("/api/admin-users/:id", async (req, res) => {
+  try {
     if (req.auth?.accountType !== "admin") {
-      return res.status(403).json({ error: "Super Admin privileges required." });
+      return res.status(403).json({ error: "Only a Super Admin can remove Sub Admin accounts." });
     }
+    const id = parseInt(req.params.id, 10);
+    if (Number.isNaN(id) || id <= 0) {
+      return res.status(400).json({ error: "Invalid user ID." });
+    }
+
+    await runAsync("BEGIN IMMEDIATE");
+    const existingUser = await getAsync(
+      `SELECT id, username, full_name, department FROM sub_admin WHERE id = ?`,
+      [id],
+    );
+    if (!existingUser) {
+      await runAsync("ROLLBACK");
+      return res.status(404).json({ error: "Admin user not found." });
+    }
+
+    await runAsync("DELETE FROM auth_sessions WHERE account_type = 'sub_admin' AND account_id = ?", [id]);
+    await runAsync("DELETE FROM auth_challenges WHERE account_type = 'sub_admin' AND account_id = ?", [id]);
+    await runAsync("DELETE FROM recovery_codes WHERE account_type = 'sub_admin' AND account_id = ?", [id]);
+
+    const { changes } = await runAsync(`DELETE FROM sub_admin WHERE id = ?`, [id]);
+    if (changes === 0) {
+      await runAsync("ROLLBACK");
+      return res.status(404).json({ error: "Admin user not found." });
+    }
+
+    await insertActivityLog(
+      getActor(req),
+      "delete",
+      `Sub Admin: ${existingUser.full_name || existingUser.username} (${existingUser.department || "Unassigned"})`,
+      `Removed department Sub-Admin account (${existingUser.username}); revoked sessions and retained audit history`,
+    );
+    await runAsync("COMMIT");
+
+    res.json({ success: true, id });
+  } catch (error) {
     try {
-      const users = await allAsync(`
+      await runAsync("ROLLBACK");
+    } catch {
+      // Ignore rollback error if transaction was not active
+    }
+    console.error("/api/admin-users DELETE failed:", error);
+    res.status(500).json({ error: error instanceof Error ? error.message : "Failed to delete admin user." });
+  }
+});
+
+// Debug endpoint to see all sub_admin records
+app.get("/api/debug/sub-admin-all", async (req, res) => {
+  if (req.auth?.accountType !== "admin") {
+    return res.status(403).json({ error: "Super Admin privileges required." });
+  }
+  try {
+    const users = await allAsync(`
       SELECT id, employee_id, username, full_name, position, department FROM sub_admin ORDER BY id
     `);
-      res.json({ count: users.length, records: users });
-    } catch (error) {
-      console.error("/api/debug/sub-admin-all failed:", error);
-      res.status(500).json({ error: error instanceof Error ? error.message : "Failed to load debug data." });
-    }
-  });
+    res.json({ count: users.length, records: users });
+  } catch (error) {
+    console.error("/api/debug/sub-admin-all failed:", error);
+    res.status(500).json({ error: error instanceof Error ? error.message : "Failed to load debug data." });
+  }
+});
 
-  const buildActiveUnresolvedViolationClause = (alias = "v") => `(
+const buildActiveUnresolvedViolationClause = (alias = "v") => `(
   LOWER(TRIM(COALESCE(${alias}.status, ''))) NOT IN ('resolved', 'closed', 'dismissed', 'completed')
   AND NULLIF(TRIM(COALESCE(${alias}.date_resolved, '')), '') IS NULL
   AND NOT EXISTS (
@@ -5710,9 +5710,9 @@ const departmentGroup = (value) => {
   )
 )`;
 
-  app.get("/api/students", async (req, res) => {
-    try {
-      return await sendCachedOrComputeJson("students", req, res, async () => {
+app.get("/api/students", async (req, res) => {
+  try {
+    return await sendCachedOrComputeJson("students", req, res, async () => {
       const activeSchoolYear = await getActiveSchoolYearSetting();
       const activeYearCtx = {
         activeSchoolYear,
@@ -5917,228 +5917,228 @@ const departmentGroup = (value) => {
         ? enrichedAll.filter((r) => (includeResolved ? r.violations_count + r.resolved_violations_count > 0 : r.violations_count > 0))
         : enrichedAll;
       return enriched;
+    });
+  } catch (error) {
+    console.error("/api/students failed:", error);
+    res.status(500).json({
+      error: error instanceof Error ? error.message : "Failed to load student records.",
+    });
+  }
+});
+
+const sqliteImportUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 50 * 1024 * 1024, files: 1 },
+});
+
+app.post("/api/students/parse-sqlite", sqliteImportUpload.single("file"), async (req, res) => {
+  if (req.auth?.accountType !== "admin") {
+    return res.status(403).json({ error: "Only the Super Admin can import student databases." });
+  }
+  if (!req.file || !req.file.buffer) {
+    return res.status(400).json({ error: "No SQLite database file uploaded." });
+  }
+  const header = req.file.buffer.subarray(0, 16).toString("utf8");
+  if (header !== "SQLite format 3\0") {
+    return res.status(400).json({ error: "Uploaded file is not a valid SQLite 3 database." });
+  }
+
+  const tmpFile = path.join(
+    os.tmpdir(),
+    `svms-import-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.sqlite`,
+  );
+  try {
+    fs.writeFileSync(tmpFile, req.file.buffer);
+    const parsedData = await new Promise((resolve, reject) => {
+      const tempDb = openPlaintextReadonlySqlite(tmpFile, (openErr) => {
+        if (openErr) return reject(openErr);
+        tempDb.all(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY CASE WHEN LOWER(name) LIKE '%student%' THEN 0 ELSE 1 END, name",
+          [],
+          (tblErr, tables) => {
+            if (tblErr) {
+              tempDb.close();
+              return reject(tblErr);
+            }
+            if (!tables || tables.length === 0) {
+              tempDb.close();
+              return reject(new Error("No tables found in the uploaded SQLite database."));
+            }
+            const targetTable = String(tables[0].name).replace(/"/g, '""');
+            tempDb.all(`SELECT * FROM "${targetTable}" LIMIT 10000`, [], (rowErr, rows) => {
+              tempDb.close();
+              if (rowErr) return reject(rowErr);
+              resolve({ tableName: tables[0].name, rows: rows || [] });
+            });
+          },
+        );
       });
-    } catch (error) {
-      console.error("/api/students failed:", error);
-      res.status(500).json({
-        error: error instanceof Error ? error.message : "Failed to load student records.",
-      });
-    }
-  });
+    });
+    res.json(parsedData);
+  } catch (err) {
+    console.error("/api/students/parse-sqlite failed:", err);
+    res.status(500).json({
+      error: err instanceof Error ? err.message : "Failed to parse SQLite database file.",
+    });
+  } finally {
+    try {
+      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+    } catch { }
+  }
+});
 
-  const sqliteImportUpload = multer({
-    storage: multer.memoryStorage(),
-    limits: { fileSize: 50 * 1024 * 1024, files: 1 },
-  });
+app.post("/api/students/bulk-import", async (req, res) => {
+  if (req.auth?.accountType !== "admin") {
+    return res.status(403).json({ error: "Only the Super Admin can upload and import student database lists." });
+  }
 
-  app.post("/api/students/parse-sqlite", sqliteImportUpload.single("file"), async (req, res) => {
-    if (req.auth?.accountType !== "admin") {
-      return res.status(403).json({ error: "Only the Super Admin can import student databases." });
-    }
-    if (!req.file || !req.file.buffer) {
-      return res.status(400).json({ error: "No SQLite database file uploaded." });
-    }
-    const header = req.file.buffer.subarray(0, 16).toString("utf8");
-    if (header !== "SQLite format 3\0") {
-      return res.status(400).json({ error: "Uploaded file is not a valid SQLite 3 database." });
-    }
+  const rawList = Array.isArray(req.body?.students) ? req.body.students : [];
+  const mode = req.body?.mode === "insert_only" ? "insert_only" : "upsert";
+  const rolloverActionRaw = String(req.body?.rolloverAction || "none").trim().toLowerCase();
+  const rolloverAction =
+    rolloverActionRaw === "mark_graduated_seniors" || rolloverActionRaw === "mark_missing_inactive"
+      ? rolloverActionRaw
+      : "none";
+  const fallbackDepartment = normalizeDepartmentValue(req.body?.defaultDepartment) || "";
 
-    const tmpFile = path.join(
-      os.tmpdir(),
-      `svms-import-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.sqlite`,
+  if (rawList.length === 0) {
+    return res.status(400).json({ error: "No valid student records found to import." });
+  }
+  if (rawList.length > 15000) {
+    return res.status(400).json({ error: "Maximum of 15,000 student rows per import batch." });
+  }
+
+  let insertedCount = 0;
+  let updatedCount = 0;
+  let skippedCount = 0;
+  let archivedCount = 0;
+  const touchedStudentIds = new Set();
+  const importedDepartments = new Set();
+  const nowIso = new Date().toISOString().slice(0, 10);
+
+  try {
+    await runAsync("BEGIN IMMEDIATE");
+
+    const existingStudents = await allAsync(
+      "SELECT student_id, student_number, full_name, department, year_level, COALESCE(NULLIF(TRIM(enrollment_status), ''), 'Active') AS enrollment_status FROM students",
     );
-    try {
-      fs.writeFileSync(tmpFile, req.file.buffer);
-      const parsedData = await new Promise((resolve, reject) => {
-        const tempDb = openPlaintextReadonlySqlite(tmpFile, (openErr) => {
-          if (openErr) return reject(openErr);
-          tempDb.all(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY CASE WHEN LOWER(name) LIKE '%student%' THEN 0 ELSE 1 END, name",
-            [],
-            (tblErr, tables) => {
-              if (tblErr) {
-                tempDb.close();
-                return reject(tblErr);
-              }
-              if (!tables || tables.length === 0) {
-                tempDb.close();
-                return reject(new Error("No tables found in the uploaded SQLite database."));
-              }
-              const targetTable = String(tables[0].name).replace(/"/g, '""');
-              tempDb.all(`SELECT * FROM "${targetTable}" LIMIT 10000`, [], (rowErr, rows) => {
-                tempDb.close();
-                if (rowErr) return reject(rowErr);
-                resolve({ tableName: tables[0].name, rows: rows || [] });
-              });
-            },
-          );
-        });
-      });
-      res.json(parsedData);
-    } catch (err) {
-      console.error("/api/students/parse-sqlite failed:", err);
-      res.status(500).json({
-        error: err instanceof Error ? err.message : "Failed to parse SQLite database file.",
-      });
-    } finally {
-      try {
-        if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
-      } catch { }
-    }
-  });
-
-  app.post("/api/students/bulk-import", async (req, res) => {
-    if (req.auth?.accountType !== "admin") {
-      return res.status(403).json({ error: "Only the Super Admin can upload and import student database lists." });
-    }
-
-    const rawList = Array.isArray(req.body?.students) ? req.body.students : [];
-    const mode = req.body?.mode === "insert_only" ? "insert_only" : "upsert";
-    const rolloverActionRaw = String(req.body?.rolloverAction || "none").trim().toLowerCase();
-    const rolloverAction =
-      rolloverActionRaw === "mark_graduated_seniors" || rolloverActionRaw === "mark_missing_inactive"
-        ? rolloverActionRaw
-        : "none";
-    const fallbackDepartment = normalizeDepartmentValue(req.body?.defaultDepartment) || "";
-
-    if (rawList.length === 0) {
-      return res.status(400).json({ error: "No valid student records found to import." });
-    }
-    if (rawList.length > 15000) {
-      return res.status(400).json({ error: "Maximum of 15,000 student rows per import batch." });
-    }
-
-    let insertedCount = 0;
-    let updatedCount = 0;
-    let skippedCount = 0;
-    let archivedCount = 0;
-    const touchedStudentIds = new Set();
-    const importedDepartments = new Set();
-    const nowIso = new Date().toISOString().slice(0, 10);
-
-    try {
-      await runAsync("BEGIN IMMEDIATE");
-
-      const existingStudents = await allAsync(
-        "SELECT student_id, student_number, full_name, department, year_level, COALESCE(NULLIF(TRIM(enrollment_status), ''), 'Active') AS enrollment_status FROM students",
-      );
-      const byStudentNumber = new Map();
-      const byNameAndDept = new Map();
-      const byNameOnly = new Map();
-      const indexStudentInMemory = (row) => {
-        if (!row) return;
-        const numKey = String(row.student_number || "").trim().toLowerCase();
-        if (numKey) {
-          byStudentNumber.set(numKey, row);
+    const byStudentNumber = new Map();
+    const byNameAndDept = new Map();
+    const byNameOnly = new Map();
+    const indexStudentInMemory = (row) => {
+      if (!row) return;
+      const numKey = String(row.student_number || "").trim().toLowerCase();
+      if (numKey) {
+        byStudentNumber.set(numKey, row);
+      }
+      const nameKey = String(row.full_name || "").trim().toLowerCase();
+      const deptKey = String(row.department || "").trim().toLowerCase();
+      if (nameKey) {
+        byNameAndDept.set(`${nameKey}||${deptKey}`, row);
+        if (!byNameOnly.has(nameKey)) {
+          byNameOnly.set(nameKey, row);
         }
-        const nameKey = String(row.full_name || "").trim().toLowerCase();
-        const deptKey = String(row.department || "").trim().toLowerCase();
-        if (nameKey) {
-          byNameAndDept.set(`${nameKey}||${deptKey}`, row);
-          if (!byNameOnly.has(nameKey)) {
-            byNameOnly.set(nameKey, row);
-          }
-        }
-      };
-      for (const s of existingStudents) {
-        indexStudentInMemory(s);
+      }
+    };
+    for (const s of existingStudents) {
+      indexStudentInMemory(s);
+    }
+
+    for (const item of rawList) {
+      const fullName = String(item?.full_name || item?.name || "")
+        .trim()
+        .replace(/\s+/g, " ");
+      const studentNumberRaw = String(item?.student_number || item?.studentNumber || "")
+        .trim();
+      const studentNumber = studentNumberRaw || null;
+
+      if (!fullName) {
+        skippedCount += 1;
+        continue;
       }
 
-      for (const item of rawList) {
-        const fullName = String(item?.full_name || item?.name || "")
-          .trim()
-          .replace(/\s+/g, " ");
-        const studentNumberRaw = String(item?.student_number || item?.studentNumber || "")
-          .trim();
-        const studentNumber = studentNumberRaw || null;
+      const rawGender = String(item?.gender || item?.sex || "").trim().toLowerCase();
+      const gender =
+        rawGender === "m" || rawGender === "male" || rawGender === "boy" || rawGender === "lalaki"
+          ? "Male"
+          : rawGender === "f" || rawGender === "female" || rawGender === "girl" || rawGender === "babae"
+            ? "Female"
+            : String(item?.gender || item?.sex || "").trim();
 
-        if (!fullName) {
-          skippedCount += 1;
-          continue;
-        }
+      const yearLevel = String(item?.year_level || item?.yearLevel || "").trim();
+      let department =
+        normalizeDepartmentValue(item?.department) ||
+        fallbackDepartment;
 
-        const rawGender = String(item?.gender || item?.sex || "").trim().toLowerCase();
-        const gender =
-          rawGender === "m" || rawGender === "male" || rawGender === "boy" || rawGender === "lalaki"
-            ? "Male"
-            : rawGender === "f" || rawGender === "female" || rawGender === "girl" || rawGender === "babae"
-              ? "Female"
-              : String(item?.gender || item?.sex || "").trim();
+      if (!department && yearLevel) {
+        const ylLower = yearLevel.toLowerCase();
+        if (/grade\s*[1-6]\b/.test(ylLower)) department = "Elementary";
+        else if (/grade\s*(7|8|9|10)\b/.test(ylLower)) department = "Junior High School";
+        else if (/grade\s*(11|12)\b/.test(ylLower)) department = "Senior High School";
+        else if (/(1st|2nd|3rd|4th|year|college)/i.test(ylLower)) department = "College";
+      }
 
-        const yearLevel = String(item?.year_level || item?.yearLevel || "").trim();
-        let department =
-          normalizeDepartmentValue(item?.department) ||
-          fallbackDepartment;
+      const section = String(item?.section || "").trim();
+      const strand = normalizeDepartmentValue(department || "") === "Senior High School"
+        ? normalizeShsStrandValue(item?.strand || item?.track || item?.shs_strand || "", section)
+        : "";
+      const contactNo = String(item?.contactNo || item?.contact_no || item?.contactNumber || "")
+        .replace(/\D/g, "")
+        .slice(0, CONTACT_NUMBER_MAX_DIGITS);
+      const email = String(item?.email || "").trim();
+      const guardianName = String(item?.guardian_name || item?.guardianName || "").trim();
+      const address = String(item?.address || "").trim();
 
-        if (!department && yearLevel) {
-          const ylLower = yearLevel.toLowerCase();
-          if (/grade\s*[1-6]\b/.test(ylLower)) department = "Elementary";
-          else if (/grade\s*(7|8|9|10)\b/.test(ylLower)) department = "Junior High School";
-          else if (/grade\s*(11|12)\b/.test(ylLower)) department = "Senior High School";
-          else if (/(1st|2nd|3rd|4th|year|college)/i.test(ylLower)) department = "College";
-        }
-
-        const section = String(item?.section || "").trim();
-        const strand = normalizeDepartmentValue(department || "") === "Senior High School"
-          ? normalizeShsStrandValue(item?.strand || item?.track || item?.shs_strand || "", section)
-          : "";
-        const contactNo = String(item?.contactNo || item?.contact_no || item?.contactNumber || "")
-          .replace(/\D/g, "")
-          .slice(0, CONTACT_NUMBER_MAX_DIGITS);
-        const email = String(item?.email || "").trim();
-        const guardianName = String(item?.guardian_name || item?.guardianName || "").trim();
-        const address = String(item?.address || "").trim();
-
-        let normalizedStudentNumber = studentNumber;
-        if (normalizedStudentNumber) {
-          if (isDepEdDepartment(department || "College")) {
-            const rawDigits = String(normalizedStudentNumber).replace(/\D/g, "");
-            if (!isValidDepEdLrn(rawDigits)) {
-              skippedCount += 1;
-              continue;
-            }
-            normalizedStudentNumber = rawDigits;
-          } else if (isCollegeDepartment(department || "College")) {
-            const sanitizedCol = sanitizeCollegeStudentId(normalizedStudentNumber);
-            if (!isValidCollegeStudentId(sanitizedCol)) {
-              skippedCount += 1;
-              continue;
-            }
-            normalizedStudentNumber = sanitizedCol;
-          }
-        }
-
-        const normNum = normalizedStudentNumber ? normalizedStudentNumber.toLowerCase() : "";
-        const normName = fullName.toLowerCase();
-        const normDept = (department || "").trim().toLowerCase();
-
-        let existing = normNum ? byStudentNumber.get(normNum) || null : null;
-        if (!existing && normName) {
-          existing = normDept
-            ? byNameAndDept.get(`${normName}||${normDept}`) || null
-            : byNameOnly.get(normName) || null;
-        }
-
-        const rawStatus = String(item?.enrollment_status || item?.enrollmentStatus || "").trim().toLowerCase();
-        const enrollmentStatus =
-          rawStatus === "graduated"
-            ? "Graduated"
-            : rawStatus === "inactive"
-              ? "Inactive"
-              : "Active";
-
-        if (department) {
-          importedDepartments.add(department.toLowerCase());
-        }
-
-        if (existing) {
-          touchedStudentIds.add(Number(existing.student_id));
-          if (mode === "insert_only") {
+      let normalizedStudentNumber = studentNumber;
+      if (normalizedStudentNumber) {
+        if (isDepEdDepartment(department || "College")) {
+          const rawDigits = String(normalizedStudentNumber).replace(/\D/g, "");
+          if (!isValidDepEdLrn(rawDigits)) {
             skippedCount += 1;
             continue;
           }
-          await runAsync(
-            `UPDATE students
+          normalizedStudentNumber = rawDigits;
+        } else if (isCollegeDepartment(department || "College")) {
+          const sanitizedCol = sanitizeCollegeStudentId(normalizedStudentNumber);
+          if (!isValidCollegeStudentId(sanitizedCol)) {
+            skippedCount += 1;
+            continue;
+          }
+          normalizedStudentNumber = sanitizedCol;
+        }
+      }
+
+      const normNum = normalizedStudentNumber ? normalizedStudentNumber.toLowerCase() : "";
+      const normName = fullName.toLowerCase();
+      const normDept = (department || "").trim().toLowerCase();
+
+      let existing = normNum ? byStudentNumber.get(normNum) || null : null;
+      if (!existing && normName) {
+        existing = normDept
+          ? byNameAndDept.get(`${normName}||${normDept}`) || null
+          : byNameOnly.get(normName) || null;
+      }
+
+      const rawStatus = String(item?.enrollment_status || item?.enrollmentStatus || "").trim().toLowerCase();
+      const enrollmentStatus =
+        rawStatus === "graduated"
+          ? "Graduated"
+          : rawStatus === "inactive"
+            ? "Inactive"
+            : "Active";
+
+      if (department) {
+        importedDepartments.add(department.toLowerCase());
+      }
+
+      if (existing) {
+        touchedStudentIds.add(Number(existing.student_id));
+        if (mode === "insert_only") {
+          skippedCount += 1;
+          continue;
+        }
+        await runAsync(
+          `UPDATE students
            SET student_number = COALESCE(NULLIF(?, ''), student_number),
                full_name = COALESCE(NULLIF(?, ''), full_name),
                gender = COALESCE(NULLIF(?, ''), gender),
@@ -6152,260 +6152,260 @@ const departmentGroup = (value) => {
                address = COALESCE(NULLIF(?, ''), address),
                enrollment_status = ?
            WHERE student_id = ?`,
-            [
-              normalizedStudentNumber || "",
-              fullName,
-              gender,
-              department || "",
-              yearLevel,
-              strand,
-              section,
-              contactNo,
-              email,
-              guardianName,
-              address,
-              enrollmentStatus,
-              existing.student_id,
-            ],
-          );
-          indexStudentInMemory({
-            student_id: existing.student_id,
-            student_number: normalizedStudentNumber || existing.student_number,
-            full_name: fullName || existing.full_name,
-            department: department || existing.department,
-          });
-          updatedCount += 1;
-        } else {
-          const insertRes = await runAsync(
-            `INSERT INTO students (
+          [
+            normalizedStudentNumber || "",
+            fullName,
+            gender,
+            department || "",
+            yearLevel,
+            strand,
+            section,
+            contactNo,
+            email,
+            guardianName,
+            address,
+            enrollmentStatus,
+            existing.student_id,
+          ],
+        );
+        indexStudentInMemory({
+          student_id: existing.student_id,
+          student_number: normalizedStudentNumber || existing.student_number,
+          full_name: fullName || existing.full_name,
+          department: department || existing.department,
+        });
+        updatedCount += 1;
+      } else {
+        const insertRes = await runAsync(
+          `INSERT INTO students (
              student_number, full_name, gender, department, year_level, strand,
              section, contactNo, email, guardian_name, address, enrollment_status, created_at
            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-              normalizedStudentNumber,
-              fullName,
-              gender || "",
-              department || "College",
-              yearLevel || "",
-              strand || "",
-              section || "",
-              contactNo || "",
-              email || "",
-              guardianName || "",
-              address || "",
-              enrollmentStatus,
-              nowIso,
-            ],
-          );
-          touchedStudentIds.add(Number(insertRes.lastID));
-          indexStudentInMemory({
-            student_id: insertRes.lastID,
-            student_number: normalizedStudentNumber,
-            full_name: fullName,
-            department: department || "College",
-          });
-          insertedCount += 1;
-        }
+          [
+            normalizedStudentNumber,
+            fullName,
+            gender || "",
+            department || "College",
+            yearLevel || "",
+            strand || "",
+            section || "",
+            contactNo || "",
+            email || "",
+            guardianName || "",
+            address || "",
+            enrollmentStatus,
+            nowIso,
+          ],
+        );
+        touchedStudentIds.add(Number(insertRes.lastID));
+        indexStudentInMemory({
+          student_id: insertRes.lastID,
+          student_number: normalizedStudentNumber,
+          full_name: fullName,
+          department: department || "College",
+        });
+        insertedCount += 1;
       }
+    }
 
-      if (rolloverAction !== "none") {
-        const targetDepts = fallbackDepartment
-          ? new Set([fallbackDepartment.toLowerCase()])
-          : importedDepartments;
-        const terminalLevelRegex = /^(grade\s*(6|10|12)\b|4th\s*year\b|fourth\s*year\b)/i;
-        for (const existingRow of existingStudents) {
-          if (touchedStudentIds.has(Number(existingRow.student_id))) continue;
-          if (String(existingRow.student_number || "").toUpperCase().startsWith("OFFICER-")) continue;
-          const rowDept = String(existingRow.department || "").trim().toLowerCase();
-          if (targetDepts.size > 0 && !targetDepts.has(rowDept)) continue;
-          if (String(existingRow.enrollment_status || "Active").toLowerCase() !== "active") continue;
+    if (rolloverAction !== "none") {
+      const targetDepts = fallbackDepartment
+        ? new Set([fallbackDepartment.toLowerCase()])
+        : importedDepartments;
+      const terminalLevelRegex = /^(grade\s*(6|10|12)\b|4th\s*year\b|fourth\s*year\b)/i;
+      for (const existingRow of existingStudents) {
+        if (touchedStudentIds.has(Number(existingRow.student_id))) continue;
+        if (String(existingRow.student_number || "").toUpperCase().startsWith("OFFICER-")) continue;
+        const rowDept = String(existingRow.department || "").trim().toLowerCase();
+        if (targetDepts.size > 0 && !targetDepts.has(rowDept)) continue;
+        if (String(existingRow.enrollment_status || "Active").toLowerCase() !== "active") continue;
 
-          if (rolloverAction === "mark_graduated_seniors") {
-            if (terminalLevelRegex.test(String(existingRow.year_level || "").trim())) {
-              await runAsync("UPDATE students SET enrollment_status = 'Graduated' WHERE student_id = ?", [
-                existingRow.student_id,
-              ]);
-              archivedCount += 1;
-            }
-          } else if (rolloverAction === "mark_missing_inactive") {
-            await runAsync("UPDATE students SET enrollment_status = 'Inactive' WHERE student_id = ?", [
+        if (rolloverAction === "mark_graduated_seniors") {
+          if (terminalLevelRegex.test(String(existingRow.year_level || "").trim())) {
+            await runAsync("UPDATE students SET enrollment_status = 'Graduated' WHERE student_id = ?", [
               existingRow.student_id,
             ]);
             archivedCount += 1;
           }
+        } else if (rolloverAction === "mark_missing_inactive") {
+          await runAsync("UPDATE students SET enrollment_status = 'Inactive' WHERE student_id = ?", [
+            existingRow.student_id,
+          ]);
+          archivedCount += 1;
         }
       }
-
-      await insertActivityLog(
-        { adminId: req.auth.accountId },
-        "add",
-        "Student Database Masterlist Import",
-        `Imported student database (${insertedCount} added, ${updatedCount} updated, ${skippedCount} skipped${archivedCount > 0 ? `, ${archivedCount} transitioned via ${rolloverAction}` : ""} out of ${rawList.length} records)`,
-      );
-
-      await runAsync("COMMIT");
-
-      res.status(200).json({
-        success: true,
-        insertedCount,
-        updatedCount,
-        skippedCount,
-        archivedCount,
-        rolloverAction,
-        totalProcessed: rawList.length,
-      });
-    } catch (error) {
-      try {
-        await runAsync("ROLLBACK");
-      } catch { }
-      console.error("/api/students/bulk-import failed:", error);
-      res.status(500).json({
-        error: error instanceof Error ? error.message : "Failed to import student database records.",
-      });
     }
-  });
 
-  app.get("/api/assigned-officers", async (req, res) => {
+    await insertActivityLog(
+      { adminId: req.auth.accountId },
+      "add",
+      "Student Database Masterlist Import",
+      `Imported student database (${insertedCount} added, ${updatedCount} updated, ${skippedCount} skipped${archivedCount > 0 ? `, ${archivedCount} transitioned via ${rolloverAction}` : ""} out of ${rawList.length} records)`,
+    );
+
+    await runAsync("COMMIT");
+
+    res.status(200).json({
+      success: true,
+      insertedCount,
+      updatedCount,
+      skippedCount,
+      archivedCount,
+      rolloverAction,
+      totalProcessed: rawList.length,
+    });
+  } catch (error) {
     try {
-      const departmentParam = req.auth.accountType === "sub_admin"
-        ? req.auth.department
-        : req.query.department?.toString();
-      const departmentFilters = getDepartmentFilterValues(departmentParam);
-      const whereClause = departmentFilters.length
-        ? `WHERE s.department IN (${departmentFilters.map(() => "?").join(", ")})`
-        : "";
+      await runAsync("ROLLBACK");
+    } catch { }
+    console.error("/api/students/bulk-import failed:", error);
+    res.status(500).json({
+      error: error instanceof Error ? error.message : "Failed to import student database records.",
+    });
+  }
+});
 
-      const officers = await allAsync(
-        `SELECT ao.officer_id, ao.student_id, ao.date_assigned,
+app.get("/api/assigned-officers", async (req, res) => {
+  try {
+    const departmentParam = req.auth.accountType === "sub_admin"
+      ? req.auth.department
+      : req.query.department?.toString();
+    const departmentFilters = getDepartmentFilterValues(departmentParam);
+    const whereClause = departmentFilters.length
+      ? `WHERE s.department IN (${departmentFilters.map(() => "?").join(", ")})`
+      : "";
+
+    const officers = await allAsync(
+      `SELECT ao.officer_id, ao.student_id, ao.date_assigned,
               COALESCE(s.full_name, ao.officer_name) AS officer_name,
               COALESCE(s.department, ao.department, '') AS department
        FROM assigned_officers AS ao
        LEFT JOIN students AS s ON s.student_id = ao.student_id
        ${whereClause}
        ORDER BY officer_name COLLATE NOCASE`,
-        departmentFilters,
-      );
-      res.json(officers);
-    } catch (error) {
-      console.error("/api/assigned-officers failed:", error);
-      res.status(500).json({ error: error instanceof Error ? error.message : "Failed to load assigned officers." });
+      departmentFilters,
+    );
+    res.json(officers);
+  } catch (error) {
+    console.error("/api/assigned-officers failed:", error);
+    res.status(500).json({ error: error instanceof Error ? error.message : "Failed to load assigned officers." });
+  }
+});
+
+app.post("/api/assigned-officers", async (req, res) => {
+  try {
+    const studentId = Number(req.body?.student_id);
+    if (!Number.isInteger(studentId) || studentId <= 0) {
+      return res.status(400).json({ error: "A valid student_id is required." });
     }
-  });
 
-  app.post("/api/assigned-officers", async (req, res) => {
-    try {
-      const studentId = Number(req.body?.student_id);
-      if (!Number.isInteger(studentId) || studentId <= 0) {
-        return res.status(400).json({ error: "A valid student_id is required." });
-      }
+    const student = (await allAsync(
+      `SELECT student_id, full_name, department FROM students WHERE student_id = ? LIMIT 1`,
+      [studentId],
+    ))[0];
+    if (!student) {
+      return res.status(404).json({ error: "Student not found." });
+    }
+    if (req.auth.accountType === "sub_admin"
+      && departmentGroup(student.department) !== departmentGroup(req.auth.department)) {
+      return res.status(403).json({ error: "You can only assign officers in your department." });
+    }
 
-      const student = (await allAsync(
-        `SELECT student_id, full_name, department FROM students WHERE student_id = ? LIMIT 1`,
-        [studentId],
-      ))[0];
-      if (!student) {
-        return res.status(404).json({ error: "Student not found." });
-      }
-      if (req.auth.accountType === "sub_admin"
-        && departmentGroup(student.department) !== departmentGroup(req.auth.department)) {
-        return res.status(403).json({ error: "You can only assign officers in your department." });
-      }
-
-      await runAsync(
-        `INSERT INTO assigned_officers (student_id, officer_name, department, date_assigned)
+    await runAsync(
+      `INSERT INTO assigned_officers (student_id, officer_name, department, date_assigned)
        VALUES (?, ?, ?, ?)
        ON CONFLICT(student_id) DO UPDATE SET
          officer_name = excluded.officer_name,
          department = excluded.department`,
-        [student.student_id, student.full_name, student.department || "", new Date().toISOString()],
-      );
+      [student.student_id, student.full_name, student.department || "", new Date().toISOString()],
+    );
 
-      const officer = (await allAsync(
-        `SELECT officer_id, student_id, officer_name, department, date_assigned
+    const officer = (await allAsync(
+      `SELECT officer_id, student_id, officer_name, department, date_assigned
        FROM assigned_officers WHERE student_id = ?`,
-        [student.student_id],
-      ))[0];
-      await insertActivityLog(
-        getActor(req),
-        "add",
-        `Officer: ${officer?.officer_name || student.full_name}`,
-        `Assigned officer — ${officer?.officer_name || student.full_name} (${officer?.department || student.department || "Unassigned"})`,
-      );
-      res.status(201).json(officer);
-    } catch (error) {
-      console.error("/api/assigned-officers POST failed:", error);
-      res.status(500).json({ error: error instanceof Error ? error.message : "Failed to save assigned officer." });
+      [student.student_id],
+    ))[0];
+    await insertActivityLog(
+      getActor(req),
+      "add",
+      `Officer: ${officer?.officer_name || student.full_name}`,
+      `Assigned officer — ${officer?.officer_name || student.full_name} (${officer?.department || student.department || "Unassigned"})`,
+    );
+    res.status(201).json(officer);
+  } catch (error) {
+    console.error("/api/assigned-officers POST failed:", error);
+    res.status(500).json({ error: error instanceof Error ? error.message : "Failed to save assigned officer." });
+  }
+});
+
+app.post("/api/students", async (req, res) => {
+  console.log("POST /api/students body:", req.body);
+  try {
+    const {
+      student_number,
+      full_name,
+      gender,
+      department,
+      year_level,
+      section,
+      created_at,
+      violation_type,
+      specific_violation,
+      contactNo,
+      sanction,
+      status,
+      evidence,
+      complaint_id,
+    } = req.body;
+
+    if (
+      !student_number ||
+      !full_name ||
+      !gender ||
+      !department ||
+      !year_level ||
+      !section ||
+      !created_at ||
+      !violation_type
+    ) {
+      return res.status(400).json({ error: "Missing required fields." });
     }
-  });
 
-  app.post("/api/students", async (req, res) => {
-    console.log("POST /api/students body:", req.body);
-    try {
-      const {
-        student_number,
-        full_name,
-        gender,
-        department,
-        year_level,
-        section,
-        created_at,
-        violation_type,
-        specific_violation,
-        contactNo,
-        sanction,
-        status,
-        evidence,
-        complaint_id,
-      } = req.body;
+    const normalizedDepartment = normalizeDepartmentValue(department);
+    if (!normalizedDepartment) {
+      return res.status(400).json({ error: "Invalid department value." });
+    }
 
-      if (
-        !student_number ||
-        !full_name ||
-        !gender ||
-        !department ||
-        !year_level ||
-        !section ||
-        !created_at ||
-        !violation_type
-      ) {
-        return res.status(400).json({ error: "Missing required fields." });
-      }
+    const normalizedContact = normalizeContactNumberInput(contactNo);
+    if (!normalizedContact.valid) {
+      return res.status(400).json({
+        error: `Contact number must contain up to ${CONTACT_NUMBER_MAX_DIGITS} digits only.`,
+      });
+    }
+    const sanitizedContactNo = normalizedContact.value || "";
 
-      const normalizedDepartment = normalizeDepartmentValue(department);
-      if (!normalizedDepartment) {
-        return res.status(400).json({ error: "Invalid department value." });
-      }
+    const sanitizedId = isDepEdDepartment(normalizedDepartment)
+      ? String(student_number).replace(/\D/g, "")
+      : sanitizeCollegeStudentId(student_number);
+    if (isDepEdDepartment(normalizedDepartment) && !isValidDepEdLrn(sanitizedId)) {
+      return res.status(400).json({
+        error:
+          "DepEd Learner Reference Number (LRN) for Elementary to Senior High School must be exactly 12 digits.",
+      });
+    }
+    if (isCollegeDepartment(normalizedDepartment) && !isValidCollegeStudentId(sanitizedId)) {
+      return res.status(400).json({
+        error:
+          "College Student ID No. must be 5–20 alphanumeric/hyphen characters (e.g., 2026-00101 or 2026001001).",
+      });
+    }
+    const resolvedStrand = normalizedDepartment === "Senior High School"
+      ? normalizeShsStrandValue(req.body?.strand || "", section)
+      : "";
 
-      const normalizedContact = normalizeContactNumberInput(contactNo);
-      if (!normalizedContact.valid) {
-        return res.status(400).json({
-          error: `Contact number must contain up to ${CONTACT_NUMBER_MAX_DIGITS} digits only.`,
-        });
-      }
-      const sanitizedContactNo = normalizedContact.value || "";
-
-      const sanitizedId = isDepEdDepartment(normalizedDepartment)
-        ? String(student_number).replace(/\D/g, "")
-        : sanitizeCollegeStudentId(student_number);
-      if (isDepEdDepartment(normalizedDepartment) && !isValidDepEdLrn(sanitizedId)) {
-        return res.status(400).json({
-          error:
-            "DepEd Learner Reference Number (LRN) for Elementary to Senior High School must be exactly 12 digits.",
-        });
-      }
-      if (isCollegeDepartment(normalizedDepartment) && !isValidCollegeStudentId(sanitizedId)) {
-        return res.status(400).json({
-          error:
-            "College Student ID No. must be 5–20 alphanumeric/hyphen characters (e.g., 2026-00101 or 2026001001).",
-        });
-      }
-      const resolvedStrand = normalizedDepartment === "Senior High School"
-        ? normalizeShsStrandValue(req.body?.strand || "", section)
-        : "";
-
-      if (["Senior High School", "College"].includes(normalizedDepartment)) {
-        const duplicateCase = await getAsync(
-          `SELECT violation_id
+    if (["Senior High School", "College"].includes(normalizedDepartment)) {
+      const duplicateCase = await getAsync(
+        `SELECT violation_id
          FROM violations
          WHERE complaint_id IS NULL
            AND lower(trim(COALESCE(student_number, ''))) = lower(trim(?))
@@ -6414,63 +6414,63 @@ const departmentGroup = (value) => {
            AND lower(trim(COALESCE(specific_violation, ''))) = lower(trim(?))
            AND date(date_of_incident) = date(?)
          LIMIT 1`,
-          [sanitizedId, normalizedDepartment, violation_type, specific_violation || "", created_at],
-        );
-        if (duplicateCase) {
-          return res.status(409).json({
-            error: "This student already has the same violation recorded for that date.",
-          });
-        }
-      }
-
-      const existingStudentWithNumber = await getAsync(
-        "SELECT full_name, department FROM students WHERE LOWER(TRIM(student_number)) = LOWER(TRIM(?)) LIMIT 1",
-        [sanitizedId],
+        [sanitizedId, normalizedDepartment, violation_type, specific_violation || "", created_at],
       );
-      if (req.auth.accountType === "sub_admin" && existingStudentWithNumber
-        && departmentGroup(existingStudentWithNumber.department) !== departmentGroup(req.auth.department)) {
-        return res.status(403).json({ error: "You can only update students in your assigned department." });
-      }
-      if (
-        existingStudentWithNumber &&
-        String(existingStudentWithNumber.full_name || "").trim().replace(/\s+/g, " ").toLowerCase() !==
-        String(full_name || "").trim().replace(/\s+/g, " ").toLowerCase()
-      ) {
+      if (duplicateCase) {
         return res.status(409).json({
-          error: "That student number already belongs to a different student name.",
+          error: "This student already has the same violation recorded for that date.",
         });
       }
+    }
 
-      let studentId;
-      let insertedStudent;
-      try {
-        await runAsync(
-          `INSERT OR IGNORE INTO students (student_number, full_name, gender, department, year_level, strand, section, contactNo, enrollment_status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?)`,
-          [sanitizedId, full_name, gender, normalizedDepartment, year_level, resolvedStrand, section, sanitizedContactNo, created_at]
-        );
+    const existingStudentWithNumber = await getAsync(
+      "SELECT full_name, department FROM students WHERE LOWER(TRIM(student_number)) = LOWER(TRIM(?)) LIMIT 1",
+      [sanitizedId],
+    );
+    if (req.auth.accountType === "sub_admin" && existingStudentWithNumber
+      && departmentGroup(existingStudentWithNumber.department) !== departmentGroup(req.auth.department)) {
+      return res.status(403).json({ error: "You can only update students in your assigned department." });
+    }
+    if (
+      existingStudentWithNumber &&
+      String(existingStudentWithNumber.full_name || "").trim().replace(/\s+/g, " ").toLowerCase() !==
+      String(full_name || "").trim().replace(/\s+/g, " ").toLowerCase()
+    ) {
+      return res.status(409).json({
+        error: "That student number already belongs to a different student name.",
+      });
+    }
 
-        const rows = await allAsync(`SELECT * FROM students WHERE LOWER(TRIM(student_number)) = LOWER(TRIM(?))`, [sanitizedId]);
-        if (!rows || rows.length === 0) {
-          return res.status(500).json({ error: "Failed to retrieve saved student record." });
-        }
+    let studentId;
+    let insertedStudent;
+    try {
+      await runAsync(
+        `INSERT OR IGNORE INTO students (student_number, full_name, gender, department, year_level, strand, section, contactNo, enrollment_status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?)`,
+        [sanitizedId, full_name, gender, normalizedDepartment, year_level, resolvedStrand, section, sanitizedContactNo, created_at]
+      );
 
-        studentId = rows[0].student_id;
-        insertedStudent = rows[0];
-
-        await runAsync(
-          `UPDATE students SET full_name = ?, gender = ?, department = ?, year_level = ?, strand = COALESCE(NULLIF(?, ''), strand), section = ?, contactNo = COALESCE(NULLIF(?, ''), contactNo), enrollment_status = 'Active', created_at = ? WHERE student_id = ?`,
-          [full_name, gender, normalizedDepartment, year_level, resolvedStrand, section, sanitizedContactNo, created_at, studentId]
-        );
-
-        const refreshed = await allAsync(`SELECT * FROM students WHERE student_id = ?`, [studentId]);
-        insertedStudent = refreshed[0];
-      } catch (e) {
-        console.error("Error resolving student record", e);
-        return res.status(500).json({ error: "Failed to save or find student record." });
+      const rows = await allAsync(`SELECT * FROM students WHERE LOWER(TRIM(student_number)) = LOWER(TRIM(?))`, [sanitizedId]);
+      if (!rows || rows.length === 0) {
+        return res.status(500).json({ error: "Failed to retrieve saved student record." });
       }
 
-      const activeSchoolYear = await getActiveSchoolYearSetting();
-      const violationInsertSql = `
+      studentId = rows[0].student_id;
+      insertedStudent = rows[0];
+
+      await runAsync(
+        `UPDATE students SET full_name = ?, gender = ?, department = ?, year_level = ?, strand = COALESCE(NULLIF(?, ''), strand), section = ?, contactNo = COALESCE(NULLIF(?, ''), contactNo), enrollment_status = 'Active', created_at = ? WHERE student_id = ?`,
+        [full_name, gender, normalizedDepartment, year_level, resolvedStrand, section, sanitizedContactNo, created_at, studentId]
+      );
+
+      const refreshed = await allAsync(`SELECT * FROM students WHERE student_id = ?`, [studentId]);
+      insertedStudent = refreshed[0];
+    } catch (e) {
+      console.error("Error resolving student record", e);
+      return res.status(500).json({ error: "Failed to save or find student record." });
+    }
+
+    const activeSchoolYear = await getActiveSchoolYearSetting();
+    const violationInsertSql = `
       INSERT INTO violations (
         student_id,
         complaint_id,
@@ -6491,151 +6491,151 @@ const departmentGroup = (value) => {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `;
 
-      const result = await runAsync(violationInsertSql, [
-        studentId,
-        complaint_id || null,
-        full_name,
-        sanitizedId,
-        gender,
-        year_level,
-        section,
-        normalizedDepartment,
-        sanitizedContactNo,
-        violation_type,
-        specific_violation || "",
-        sanction || "",
-        status || "Pending",
-        created_at,
-        created_at,
-        activeSchoolYear,
-      ]);
+    const result = await runAsync(violationInsertSql, [
+      studentId,
+      complaint_id || null,
+      full_name,
+      sanitizedId,
+      gender,
+      year_level,
+      section,
+      normalizedDepartment,
+      sanitizedContactNo,
+      violation_type,
+      specific_violation || "",
+      sanction || "",
+      status || "Pending",
+      created_at,
+      created_at,
+      activeSchoolYear,
+    ]);
 
-      const insertedViolationRows = await allAsync(`SELECT * FROM violations WHERE violation_id = ?`, [result.lastID]);
-      const insertedViolation = insertedViolationRows[0];
+    const insertedViolationRows = await allAsync(`SELECT * FROM violations WHERE violation_id = ?`, [result.lastID]);
+    const insertedViolation = insertedViolationRows[0];
 
-      await insertActivityLog(
-        getActor(req),
-        "add",
-        `Student: ${insertedStudent.full_name} (${insertedStudent.student_number}) — ${normalizedDepartment}`,
-        `Recorded student violation #${result.lastID} — ${normalizedDepartment} | ${violation_type}${specific_violation ? ` (${specific_violation})` : ""}`,
-      );
+    await insertActivityLog(
+      getActor(req),
+      "add",
+      `Student: ${insertedStudent.full_name} (${insertedStudent.student_number}) — ${normalizedDepartment}`,
+      `Recorded student violation #${result.lastID} — ${normalizedDepartment} | ${violation_type}${specific_violation ? ` (${specific_violation})` : ""}`,
+    );
 
-      return res.status(201).json({ student: insertedStudent, violation: insertedViolation });
-    } catch (error) {
-      console.error("/api/students POST failed:", error && error.stack ? error.stack : error);
+    return res.status(201).json({ student: insertedStudent, violation: insertedViolation });
+  } catch (error) {
+    console.error("/api/students POST failed:", error && error.stack ? error.stack : error);
 
-      if (error && error.message && error.message.includes('UNIQUE constraint failed')) {
-        if (error.message.includes("idx_manual_department_case_once")) {
-          return res.status(409).json({
-            error: "This student already has the same violation recorded for that date.",
-          });
-        }
-
-        try {
-          const tableInfo = await allAsync("PRAGMA table_info(students)");
-          const indexes = await allAsync("PRAGMA index_list(students)");
-          const indexDetails = [];
-          for (const idx of indexes) {
-            const info = await allAsync(`PRAGMA index_info(${idx.name})`);
-            indexDetails.push({ name: idx.name, unique: idx.unique, origin: idx.origin, info });
-          }
-
-          console.error("Students table schema:", tableInfo);
-          console.error("Students indexes:", indexDetails);
-
-          return res.status(409).json({
-            error: "UNIQUE constraint failed when saving student.",
-            message: error.message,
-            diagnostics: { tableInfo, indexDetails },
-          });
-        } catch (diagErr) {
-          console.error("Failed to gather diagnostics:", diagErr);
-        }
+    if (error && error.message && error.message.includes('UNIQUE constraint failed')) {
+      if (error.message.includes("idx_manual_department_case_once")) {
+        return res.status(409).json({
+          error: "This student already has the same violation recorded for that date.",
+        });
       }
 
-      res.status(500).json({
-        error: error instanceof Error ? error.message : "Failed to save student record.",
-      });
+      try {
+        const tableInfo = await allAsync("PRAGMA table_info(students)");
+        const indexes = await allAsync("PRAGMA index_list(students)");
+        const indexDetails = [];
+        for (const idx of indexes) {
+          const info = await allAsync(`PRAGMA index_info(${idx.name})`);
+          indexDetails.push({ name: idx.name, unique: idx.unique, origin: idx.origin, info });
+        }
+
+        console.error("Students table schema:", tableInfo);
+        console.error("Students indexes:", indexDetails);
+
+        return res.status(409).json({
+          error: "UNIQUE constraint failed when saving student.",
+          message: error.message,
+          diagnostics: { tableInfo, indexDetails },
+        });
+      } catch (diagErr) {
+        console.error("Failed to gather diagnostics:", diagErr);
+      }
     }
-  });
 
-  app.get("/api/students/:studentId/details", async (req, res) => {
-    try {
-      const studentId = parseInt(req.params.studentId, 10);
-      if (Number.isNaN(studentId)) {
-        return res.status(400).json({ error: "Invalid student ID." });
-      }
+    res.status(500).json({
+      error: error instanceof Error ? error.message : "Failed to save student record.",
+    });
+  }
+});
 
-      const studentRows = await allAsync(`SELECT * FROM students WHERE student_id = ?`, [studentId]);
-      if (!studentRows.length) {
-        return res.status(404).json({ error: "Student not found." });
-      }
+app.get("/api/students/:studentId/details", async (req, res) => {
+  try {
+    const studentId = parseInt(req.params.studentId, 10);
+    if (Number.isNaN(studentId)) {
+      return res.status(400).json({ error: "Invalid student ID." });
+    }
 
-      const student = studentRows[0];
-      if (req.auth.accountType === "sub_admin"
-        && departmentGroup(student.department) !== departmentGroup(req.auth.department)) {
-        return res.status(403).json({ error: "You can only access students in your assigned department." });
-      }
-      const violationColumns = await getTableColumnsCached("violations");
-      const hasViolationStudentId = violationColumns.some((col) => col.name === "student_id");
-      const violationStudentNumberColumn = violationColumns.some((col) => col.name === "student_number")
-        ? "student_number"
-        : violationColumns.some((col) => col.name === "studentNumber")
-          ? "studentNumber"
-          : null;
-      const hasViolationDateIncident = violationColumns.some((col) => col.name === "date_incident");
-      const hasViolationDateOfIncident = violationColumns.some((col) => col.name === "dateOfIncident") || violationColumns.some((col) => col.name === "date_of_incident");
+    const studentRows = await allAsync(`SELECT * FROM students WHERE student_id = ?`, [studentId]);
+    if (!studentRows.length) {
+      return res.status(404).json({ error: "Student not found." });
+    }
 
-      const violationDateColumn = hasViolationDateIncident
-        ? "date_incident"
-        : hasViolationDateOfIncident
-          ? violationColumns.some((col) => col.name === "date_of_incident") ? "date_of_incident" : "dateOfIncident"
-          : null;
+    const student = studentRows[0];
+    if (req.auth.accountType === "sub_admin"
+      && departmentGroup(student.department) !== departmentGroup(req.auth.department)) {
+      return res.status(403).json({ error: "You can only access students in your assigned department." });
+    }
+    const violationColumns = await getTableColumnsCached("violations");
+    const hasViolationStudentId = violationColumns.some((col) => col.name === "student_id");
+    const violationStudentNumberColumn = violationColumns.some((col) => col.name === "student_number")
+      ? "student_number"
+      : violationColumns.some((col) => col.name === "studentNumber")
+        ? "studentNumber"
+        : null;
+    const hasViolationDateIncident = violationColumns.some((col) => col.name === "date_incident");
+    const hasViolationDateOfIncident = violationColumns.some((col) => col.name === "dateOfIncident") || violationColumns.some((col) => col.name === "date_of_incident");
 
-      const trimmedStudentNumber = String(student.student_number || "").trim();
-      const violationConditions = [];
-      const violationParams = [];
-      if (hasViolationStudentId) {
-        violationConditions.push("student_id = ?");
-        violationParams.push(studentId);
-      }
-      if (violationStudentNumberColumn && trimmedStudentNumber) {
-        violationConditions.push(`LOWER(TRIM(COALESCE(${violationStudentNumberColumn}, ''))) = LOWER(TRIM(?))`);
-        violationParams.push(trimmedStudentNumber);
-      }
-
-      const violationQuery = violationConditions.length > 0
-        ? `SELECT * FROM violations WHERE (${violationConditions.join(" OR ")})${violationDateColumn ? ` ORDER BY datetime(${violationDateColumn}) DESC` : ""
-        }`
+    const violationDateColumn = hasViolationDateIncident
+      ? "date_incident"
+      : hasViolationDateOfIncident
+        ? violationColumns.some((col) => col.name === "date_of_incident") ? "date_of_incident" : "dateOfIncident"
         : null;
 
-      const violations = violationQuery
-        ? await allAsync(violationQuery, violationParams)
-        : [];
+    const trimmedStudentNumber = String(student.student_number || "").trim();
+    const violationConditions = [];
+    const violationParams = [];
+    if (hasViolationStudentId) {
+      violationConditions.push("student_id = ?");
+      violationParams.push(studentId);
+    }
+    if (violationStudentNumberColumn && trimmedStudentNumber) {
+      violationConditions.push(`LOWER(TRIM(COALESCE(${violationStudentNumberColumn}, ''))) = LOWER(TRIM(?))`);
+      violationParams.push(trimmedStudentNumber);
+    }
 
-      const normalizedViolations = violations.map((violation) => ({
-        ...violation,
-        date_incident: violation.date_incident || violation.dateOfIncident || violation.date_of_incident || null,
-        place_incident: violation.place_incident || violation.placeOfIncident || null,
-        violation_type: violation.violation_type || violation.violation || null,
-        violation_attempt: violation.violation_attempt || violation.violationAttempt || null,
-        encoded_by: violation.encoded_by || violation.encodedBy || null,
-      }));
+    const violationQuery = violationConditions.length > 0
+      ? `SELECT * FROM violations WHERE (${violationConditions.join(" OR ")})${violationDateColumn ? ` ORDER BY datetime(${violationDateColumn}) DESC` : ""
+      }`
+      : null;
 
-      const complaintNumberCond = trimmedStudentNumber
-        ? `OR LOWER(TRIM(COALESCE(c.complainant_student_number, ''))) = LOWER(TRIM(?))`
-        : "";
-      const violationNumberCond = violationStudentNumberColumn && trimmedStudentNumber
-        ? ` OR LOWER(TRIM(COALESCE(v.${violationStudentNumberColumn}, ''))) = LOWER(TRIM(?))`
-        : "";
+    const violations = violationQuery
+      ? await allAsync(violationQuery, violationParams)
+      : [];
 
-      const complaintParams = [studentId];
-      if (trimmedStudentNumber) complaintParams.push(trimmedStudentNumber);
-      complaintParams.push(studentId, studentId);
-      if (violationStudentNumberColumn && trimmedStudentNumber) complaintParams.push(trimmedStudentNumber);
+    const normalizedViolations = violations.map((violation) => ({
+      ...violation,
+      date_incident: violation.date_incident || violation.dateOfIncident || violation.date_of_incident || null,
+      place_incident: violation.place_incident || violation.placeOfIncident || null,
+      violation_type: violation.violation_type || violation.violation || null,
+      violation_attempt: violation.violation_attempt || violation.violationAttempt || null,
+      encoded_by: violation.encoded_by || violation.encodedBy || null,
+    }));
 
-      const complaintRows = await allAsync(
-        `SELECT c.complaint_id, c.student_id, c.assigned_officer_student_id,
+    const complaintNumberCond = trimmedStudentNumber
+      ? `OR LOWER(TRIM(COALESCE(c.complainant_student_number, ''))) = LOWER(TRIM(?))`
+      : "";
+    const violationNumberCond = violationStudentNumberColumn && trimmedStudentNumber
+      ? ` OR LOWER(TRIM(COALESCE(v.${violationStudentNumberColumn}, ''))) = LOWER(TRIM(?))`
+      : "";
+
+    const complaintParams = [studentId];
+    if (trimmedStudentNumber) complaintParams.push(trimmedStudentNumber);
+    complaintParams.push(studentId, studentId);
+    if (violationStudentNumberColumn && trimmedStudentNumber) complaintParams.push(trimmedStudentNumber);
+
+    const complaintRows = await allAsync(
+      `SELECT c.complaint_id, c.student_id, c.assigned_officer_student_id,
             assigned_officer.full_name AS assigned_officer,
             assigned_officer.full_name AS assigned_officer_name,
             assigned_officer.student_number AS assigned_officer_student_number,
@@ -6662,17 +6662,17 @@ const departmentGroup = (value) => {
                  AND (v.student_id = ?${violationNumberCond})
              )
        ORDER BY datetime(c.date_filed) DESC`,
-        complaintParams,
-      );
+      complaintParams,
+    );
 
-      const invParams = [studentId];
-      if (trimmedStudentNumber) invParams.push(trimmedStudentNumber);
-      invParams.push(studentId, studentId);
-      if (violationStudentNumberColumn && trimmedStudentNumber) invParams.push(trimmedStudentNumber);
-      invParams.push(studentId);
+    const invParams = [studentId];
+    if (trimmedStudentNumber) invParams.push(trimmedStudentNumber);
+    invParams.push(studentId, studentId);
+    if (violationStudentNumberColumn && trimmedStudentNumber) invParams.push(trimmedStudentNumber);
+    invParams.push(studentId);
 
-      const investigationRows = await allAsync(
-        `SELECT i.investigation_id, i.complaint_id, i.student_id, i.email,
+    const investigationRows = await allAsync(
+      `SELECT i.investigation_id, i.complaint_id, i.student_id, i.email,
               i.personinvolved_name, i.personinvolved_role, i.personinvolved_contact,
               i.summary_respondent, i.summary_complainant, i.summary_evidence_witness,
               i.current_status, i.recommended_action, i.action_matrix, i.case_note,
@@ -6692,35 +6692,35 @@ const departmentGroup = (value) => {
                WHERE cv.complaint_id = i.complaint_id AND cv.student_id = ?
              )
        ORDER BY datetime(i.date_filed) DESC, i.investigation_id DESC`,
-        invParams,
-      );
+      invParams,
+    );
 
-      const detailComplaintIds = [
-        ...new Set(
-          [
-            ...complaintRows.map((c) => c.complaint_id),
-            ...investigationRows.map((i) => i.complaint_id),
-          ].filter(Boolean),
-        ),
-      ];
-      const victimsByComplaint = new Map();
-      const witnessesByComplaint = new Map();
-      const respondentsByComplaint = new Map();
-      const evidenceByComplaint = new Map();
+    const detailComplaintIds = [
+      ...new Set(
+        [
+          ...complaintRows.map((c) => c.complaint_id),
+          ...investigationRows.map((i) => i.complaint_id),
+        ].filter(Boolean),
+      ),
+    ];
+    const victimsByComplaint = new Map();
+    const witnessesByComplaint = new Map();
+    const respondentsByComplaint = new Map();
+    const evidenceByComplaint = new Map();
 
-      if (detailComplaintIds.length > 0) {
-        const inPlaceholders = detailComplaintIds.map(() => "?").join(", ");
-        const [allVictims, allWitnesses, allRespondents, allEvidence] = await Promise.all([
-          allAsync(
-            `SELECT cv.complaint_id, s.full_name AS name, s.student_number, s.gender, s.department,
+    if (detailComplaintIds.length > 0) {
+      const inPlaceholders = detailComplaintIds.map(() => "?").join(", ");
+      const [allVictims, allWitnesses, allRespondents, allEvidence] = await Promise.all([
+        allAsync(
+          `SELECT cv.complaint_id, s.full_name AS name, s.student_number, s.gender, s.department,
                   s.year_level, s.section, s.contactNo AS contact_number
            FROM complaint_victims cv
            JOIN students s ON s.student_id = cv.student_id
            WHERE cv.complaint_id IN (${inPlaceholders})`,
-            detailComplaintIds,
-          ),
-          allAsync(
-            `SELECT cw.complaint_id, cw.witness_role, cw.student_id, cw.contact_info,
+          detailComplaintIds,
+        ),
+        allAsync(
+          `SELECT cw.complaint_id, cw.witness_role, cw.student_id, cw.contact_info,
                   COALESCE(NULLIF(TRIM(cw.department), ''), s.department) AS department,
                   CASE
                     WHEN cw.witness_role = 'Students' AND s.student_id IS NOT NULL THEN s.full_name
@@ -6738,10 +6738,10 @@ const departmentGroup = (value) => {
            LEFT JOIN students s ON s.student_id = cw.student_id
            WHERE cw.complaint_id IN (${inPlaceholders})
            ORDER BY cw.witness_id`,
-            detailComplaintIds,
-          ),
-          allAsync(
-            `SELECT v.complaint_id, v.violation_id, v.student_id,
+          detailComplaintIds,
+        ),
+        allAsync(
+          `SELECT v.complaint_id, v.violation_id, v.student_id,
                   COALESCE(NULLIF(s.full_name, ''), v.full_name, '') AS name,
                   COALESCE(s.gender, v.gender, '') AS gender,
                   COALESCE(s.year_level, v.year_level, '') AS year_level,
@@ -6753,154 +6753,154 @@ const departmentGroup = (value) => {
            LEFT JOIN students s ON s.student_id = v.student_id
            WHERE v.complaint_id IN (${inPlaceholders})
            ORDER BY v.created_at DESC`,
-            detailComplaintIds,
-          ),
-          allAsync(
-            `SELECT complaint_id, evidence_id, file_name, mime_type, file_size, created_at
+          detailComplaintIds,
+        ),
+        allAsync(
+          `SELECT complaint_id, evidence_id, file_name, mime_type, file_size, created_at
            FROM complaint_evidence
            WHERE complaint_id IN (${inPlaceholders})
            ORDER BY evidence_id`,
-            detailComplaintIds,
-          ),
-        ]);
+          detailComplaintIds,
+        ),
+      ]);
 
-        for (const { complaint_id, ...vic } of allVictims) {
-          if (!victimsByComplaint.has(complaint_id)) victimsByComplaint.set(complaint_id, []);
-          victimsByComplaint.get(complaint_id).push(vic);
-        }
-        for (const { complaint_id, ...wit } of allWitnesses) {
-          if (!witnessesByComplaint.has(complaint_id)) witnessesByComplaint.set(complaint_id, []);
-          witnessesByComplaint.get(complaint_id).push(wit);
-        }
-        for (const { complaint_id, ...resp } of allRespondents) {
-          if (!respondentsByComplaint.has(complaint_id)) respondentsByComplaint.set(complaint_id, []);
-          const list = respondentsByComplaint.get(complaint_id);
-          if (list.length < 25) list.push(resp);
-        }
-        for (const { complaint_id, ...ev } of allEvidence) {
-          if (!evidenceByComplaint.has(complaint_id)) evidenceByComplaint.set(complaint_id, []);
-          evidenceByComplaint.get(complaint_id).push(ev);
-        }
+      for (const { complaint_id, ...vic } of allVictims) {
+        if (!victimsByComplaint.has(complaint_id)) victimsByComplaint.set(complaint_id, []);
+        victimsByComplaint.get(complaint_id).push(vic);
       }
+      for (const { complaint_id, ...wit } of allWitnesses) {
+        if (!witnessesByComplaint.has(complaint_id)) witnessesByComplaint.set(complaint_id, []);
+        witnessesByComplaint.get(complaint_id).push(wit);
+      }
+      for (const { complaint_id, ...resp } of allRespondents) {
+        if (!respondentsByComplaint.has(complaint_id)) respondentsByComplaint.set(complaint_id, []);
+        const list = respondentsByComplaint.get(complaint_id);
+        if (list.length < 25) list.push(resp);
+      }
+      for (const { complaint_id, ...ev } of allEvidence) {
+        if (!evidenceByComplaint.has(complaint_id)) evidenceByComplaint.set(complaint_id, []);
+        evidenceByComplaint.get(complaint_id).push(ev);
+      }
+    }
 
-      const complaints = complaintRows.map((complaint) => {
-        const normalizedComplaint = normalizeComplaintRecord(complaint);
-        const victims = victimsByComplaint.get(complaint.complaint_id) || [];
-        const witnesses = witnessesByComplaint.get(complaint.complaint_id) || [];
-        const complaintRespondents = respondentsByComplaint.get(complaint.complaint_id) || [];
-        const evidenceFiles = evidenceByComplaint.get(complaint.complaint_id) || [];
+    const complaints = complaintRows.map((complaint) => {
+      const normalizedComplaint = normalizeComplaintRecord(complaint);
+      const victims = victimsByComplaint.get(complaint.complaint_id) || [];
+      const witnesses = witnessesByComplaint.get(complaint.complaint_id) || [];
+      const complaintRespondents = respondentsByComplaint.get(complaint.complaint_id) || [];
+      const evidenceFiles = evidenceByComplaint.get(complaint.complaint_id) || [];
 
-        return {
-          ...normalizedComplaint,
-          case_reference_no: formatCaseReferenceNo(
-            complaint.complaint_id,
-            complaint.violation_type,
-            normalizedComplaint.complaint_details,
-          ),
-          victims: victims.length > 0 ? victims : parseJsonArray(normalizedComplaint.victims),
-          respondents: complaintRespondents.length > 0
-            ? complaintRespondents.map((r) => ({
-              name: r.name || r.full_name || r.fullName || "",
-              gender: r.gender || "",
-              year_level: r.year_level || "",
-              section: r.section || "",
-              department: r.department || "",
-              investigation_status: "Under Investigation",
-              hearing_dates: [],
-              student_id: r.student_id,
-              student_number: r.student_number || "",
-            }))
-            : parseJsonArray(normalizedComplaint.respondents),
-          witnesses: witnesses.length > 0 ? witnesses : parseJsonArray(normalizedComplaint.witnesses),
-          evidence_files: evidenceFiles,
-        };
-      });
-
-      const investigations = investigationRows.map((investigation) => ({
-        ...decryptInvestigationRecord(investigation),
-        evidence_files: evidenceByComplaint.get(investigation.complaint_id) || [],
-      }));
-
-      const hasCases =
-        normalizedViolations.length > 0 || complaints.length > 0 || investigations.length > 0;
-      const studentWithPhoto = {
-        ...student,
-        photo_url: student.profile_photo
-          ? `/api/students/${studentId}/photo?v=${encodeURIComponent(student.profile_photo)}`
-          : null,
-        has_cases: hasCases,
+      return {
+        ...normalizedComplaint,
+        case_reference_no: formatCaseReferenceNo(
+          complaint.complaint_id,
+          complaint.violation_type,
+          normalizedComplaint.complaint_details,
+        ),
+        victims: victims.length > 0 ? victims : parseJsonArray(normalizedComplaint.victims),
+        respondents: complaintRespondents.length > 0
+          ? complaintRespondents.map((r) => ({
+            name: r.name || r.full_name || r.fullName || "",
+            gender: r.gender || "",
+            year_level: r.year_level || "",
+            section: r.section || "",
+            department: r.department || "",
+            investigation_status: "Under Investigation",
+            hearing_dates: [],
+            student_id: r.student_id,
+            student_number: r.student_number || "",
+          }))
+          : parseJsonArray(normalizedComplaint.respondents),
+        witnesses: witnesses.length > 0 ? witnesses : parseJsonArray(normalizedComplaint.witnesses),
+        evidence_files: evidenceFiles,
       };
+    });
 
-      res.json({
-        student: studentWithPhoto,
-        has_cases: hasCases,
-        violations: normalizedViolations,
-        complaints,
-        investigations,
-      });
-    } catch (error) {
-      console.error("/api/students/:studentId/details failed:", error);
-      res.status(500).json({
-        error: error instanceof Error ? error.message : "Failed to load student profile details.",
-      });
-    }
-  });
+    const investigations = investigationRows.map((investigation) => ({
+      ...decryptInvestigationRecord(investigation),
+      evidence_files: evidenceByComplaint.get(investigation.complaint_id) || [],
+    }));
 
-  const STUDENT_PHOTOS_DIR = path.join(EVIDENCE_STORAGE_DIR, "student-photos");
+    const hasCases =
+      normalizedViolations.length > 0 || complaints.length > 0 || investigations.length > 0;
+    const studentWithPhoto = {
+      ...student,
+      photo_url: student.profile_photo
+        ? `/api/students/${studentId}/photo?v=${encodeURIComponent(student.profile_photo)}`
+        : null,
+      has_cases: hasCases,
+    };
 
-  const detectStudentPhotoType = (buffer) => {
-    if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
-    // JPEG: FF D8 FF
-    if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
-      return { mime: "image/jpeg", ext: "jpg" };
-    }
-    // PNG: 89 50 4E 47 0D 0A 1A 0A
-    if (
-      buffer[0] === 0x89 &&
-      buffer[1] === 0x50 &&
-      buffer[2] === 0x4e &&
-      buffer[3] === 0x47 &&
-      buffer[4] === 0x0d &&
-      buffer[5] === 0x0a &&
-      buffer[6] === 0x1a &&
-      buffer[7] === 0x0a
-    ) {
-      return { mime: "image/png", ext: "png" };
-    }
-    // GIF: GIF87a / GIF89a
-    const header6 = buffer.subarray(0, 6).toString("ascii");
-    if (header6 === "GIF87a" || header6 === "GIF89a") {
-      return { mime: "image/gif", ext: "gif" };
-    }
-    // WEBP: RIFF....WEBP
-    if (
-      buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
-      buffer.subarray(8, 12).toString("ascii") === "WEBP"
-    ) {
-      return { mime: "image/webp", ext: "webp" };
-    }
-    return null;
-  };
+    res.json({
+      student: studentWithPhoto,
+      has_cases: hasCases,
+      violations: normalizedViolations,
+      complaints,
+      investigations,
+    });
+  } catch (error) {
+    console.error("/api/students/:studentId/details failed:", error);
+    res.status(500).json({
+      error: error instanceof Error ? error.message : "Failed to load student profile details.",
+    });
+  }
+});
 
-  const resolveStudentPhotoFilePath = (storedName) => {
-    const safeBase = path.basename(String(storedName || "").trim());
-    if (!safeBase || safeBase === "." || safeBase === "..") return null;
-    return path.join(STUDENT_PHOTOS_DIR, safeBase);
-  };
+const STUDENT_PHOTOS_DIR = path.join(EVIDENCE_STORAGE_DIR, "student-photos");
 
-  const checkStudentHasCases = async (student) => {
-    const studentId = Number(student?.student_id);
-    const studentNumber = String(student?.student_number || "").trim();
-    const vioRow = await getAsync(
-      `SELECT 1 AS found FROM violations
+const detectStudentPhotoType = (buffer) => {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
+  // JPEG: FF D8 FF
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return { mime: "image/jpeg", ext: "jpg" };
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    return { mime: "image/png", ext: "png" };
+  }
+  // GIF: GIF87a / GIF89a
+  const header6 = buffer.subarray(0, 6).toString("ascii");
+  if (header6 === "GIF87a" || header6 === "GIF89a") {
+    return { mime: "image/gif", ext: "gif" };
+  }
+  // WEBP: RIFF....WEBP
+  if (
+    buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buffer.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return { mime: "image/webp", ext: "webp" };
+  }
+  return null;
+};
+
+const resolveStudentPhotoFilePath = (storedName) => {
+  const safeBase = path.basename(String(storedName || "").trim());
+  if (!safeBase || safeBase === "." || safeBase === "..") return null;
+  return path.join(STUDENT_PHOTOS_DIR, safeBase);
+};
+
+const checkStudentHasCases = async (student) => {
+  const studentId = Number(student?.student_id);
+  const studentNumber = String(student?.student_number || "").trim();
+  const vioRow = await getAsync(
+    `SELECT 1 AS found FROM violations
      WHERE student_id = ?${studentNumber ? " OR LOWER(TRIM(COALESCE(student_number, ''))) = LOWER(TRIM(?))" : ""}
      LIMIT 1`,
-      studentNumber ? [studentId, studentNumber] : [studentId],
-    );
-    if (vioRow) return true;
+    studentNumber ? [studentId, studentNumber] : [studentId],
+  );
+  if (vioRow) return true;
 
-    const compRow = await getAsync(
-      `SELECT 1 AS found FROM complaints c
+  const compRow = await getAsync(
+    `SELECT 1 AS found FROM complaints c
      WHERE c.student_id = ?
         ${studentNumber ? "OR LOWER(TRIM(COALESCE(c.complainant_student_number, ''))) = LOWER(TRIM(?))" : ""}
         OR EXISTS (
@@ -6908,12 +6908,12 @@ const departmentGroup = (value) => {
           WHERE cv.complaint_id = c.complaint_id AND cv.student_id = ?
         )
      LIMIT 1`,
-      studentNumber ? [studentId, studentNumber, studentId] : [studentId, studentId],
-    );
-    if (compRow) return true;
+    studentNumber ? [studentId, studentNumber, studentId] : [studentId, studentId],
+  );
+  if (compRow) return true;
 
-    const invRow = await getAsync(
-      `SELECT 1 AS found FROM investigations i
+  const invRow = await getAsync(
+    `SELECT 1 AS found FROM investigations i
      LEFT JOIN complaints c ON c.complaint_id = i.complaint_id
      WHERE i.student_id = ?
         OR c.student_id = ?
@@ -6922,161 +6922,92 @@ const departmentGroup = (value) => {
           WHERE cv.complaint_id = i.complaint_id AND cv.student_id = ?
         )
      LIMIT 1`,
-      [studentId, studentId, studentId],
-    );
-    return Boolean(invRow);
-  };
-
-  const studentPhotoUpload = multer({
-    storage: multer.memoryStorage(),
-    limits: { fileSize: 5 * 1024 * 1024, files: 1 },
-    fileFilter: (_req, file, callback) => {
-      const ext = path.extname(file.originalname || "").toLowerCase();
-      const allowedExt = [".jpg", ".jpeg", ".png", ".webp", ".gif"];
-      const allowedMime = ["image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif", "application/octet-stream"];
-      if (!allowedExt.includes(ext) && !allowedMime.includes(String(file.mimetype || "").toLowerCase())) {
-        callback(new Error("Student profile photo must be a JPG, PNG, WEBP, or GIF image."));
-        return;
-      }
-      callback(null, true);
-    },
-  });
-
-  app.get("/api/students/:studentId/photo", async (req, res) => {
-    try {
-      const studentId = parseInt(req.params.studentId, 10);
-      if (Number.isNaN(studentId)) {
-        return res.status(400).json({ error: "Invalid student ID." });
-      }
-      const student = await getAsync(
-        "SELECT student_id, department, profile_photo FROM students WHERE student_id = ?",
-        [studentId],
-      );
-      if (!student) {
-        return res.status(404).json({ error: "Student not found." });
-      }
-      if (
-        req.auth?.accountType === "sub_admin" &&
-        departmentGroup(student.department) !== departmentGroup(req.auth.department)
-      ) {
-        return res.status(403).json({ error: "You can only access students in your assigned department." });
-      }
-      const filePath = resolveStudentPhotoFilePath(student.profile_photo);
-      if (!filePath || !fs.existsSync(filePath)) {
-        return res.status(404).json({ error: "No profile photo found." });
-      }
-      const ext = path.extname(filePath).toLowerCase();
-      const contentType =
-        ext === ".png"
-          ? "image/png"
-          : ext === ".webp"
-            ? "image/webp"
-            : ext === ".gif"
-              ? "image/gif"
-              : "image/jpeg";
-      const photoBuffer = decryptVaultFileBuffer(fs.readFileSync(filePath));
-      res.setHeader("Content-Type", contentType);
-      res.setHeader("Cache-Control", "private, max-age=300");
-      return res.send(photoBuffer);
-    } catch (error) {
-      console.error("GET /api/students/:studentId/photo failed:", error);
-      return res.status(500).json({ error: "Failed to load student profile photo." });
-    }
-  });
-
-  app.post(
-    "/api/students/:studentId/photo",
-    (req, res, next) => {
-      studentPhotoUpload.single("photo")(req, res, (uploadErr) => {
-        if (uploadErr) {
-          const status = uploadErr instanceof multer.MulterError && uploadErr.code === "LIMIT_FILE_SIZE" ? 413 : 400;
-          return res.status(status).json({
-            error:
-              uploadErr instanceof multer.MulterError && uploadErr.code === "LIMIT_FILE_SIZE"
-                ? "Student profile photo must be 5 MB or smaller."
-                : uploadErr.message || "Invalid photo file.",
-          });
-        }
-        return next();
-      });
-    },
-    async (req, res) => {
-      try {
-        const studentId = parseInt(req.params.studentId, 10);
-        if (Number.isNaN(studentId)) {
-          return res.status(400).json({ error: "Invalid student ID." });
-        }
-        if (!["admin", "sub_admin"].includes(String(req.auth?.accountType || ""))) {
-          return res.status(403).json({ error: "Only administrators can upload student profile photos." });
-        }
-        const student = await getAsync("SELECT * FROM students WHERE student_id = ?", [studentId]);
-        if (!student) {
-          return res.status(404).json({ error: "Student not found." });
-        }
-        if (
-          req.auth.accountType === "sub_admin" &&
-          departmentGroup(student.department) !== departmentGroup(req.auth.department)
-        ) {
-          return res.status(403).json({ error: "You can only update student photos in your assigned department." });
-        }
-
-        const hasCases = await checkStudentHasCases(student);
-        if (!hasCases) {
-          return res.status(400).json({
-            error: "Student profile photos can only be uploaded for students with recorded cases.",
-          });
-        }
-
-        const file = req.file;
-        if (!file || !Buffer.isBuffer(file.buffer)) {
-          return res.status(400).json({ error: "Select an image file to upload." });
-        }
-        const detected = detectStudentPhotoType(file.buffer);
-        if (!detected) {
-          return res.status(400).json({ error: "File must be a valid JPG, PNG, WEBP, or GIF image." });
-        }
-
-        fs.mkdirSync(STUDENT_PHOTOS_DIR, { recursive: true });
-        const fileName = `student-${studentId}-${crypto.randomBytes(8).toString("hex")}.${detected.ext}`;
-        const destPath = path.join(STUDENT_PHOTOS_DIR, fileName);
-        fs.writeFileSync(destPath, encryptVaultFileBuffer(file.buffer));
-
-        const previousPath = resolveStudentPhotoFilePath(student.profile_photo);
-        await runAsync("UPDATE students SET profile_photo = ? WHERE student_id = ?", [fileName, studentId]);
-        if (previousPath && previousPath !== destPath) {
-          try {
-            if (fs.existsSync(previousPath)) fs.unlinkSync(previousPath);
-          } catch (_) { }
-        }
-
-        const logActor =
-          req.auth.accountType === "sub_admin"
-            ? { subAdminId: req.auth.accountId }
-            : { adminId: req.auth.accountId };
-        insertActivityLog(
-          logActor,
-          "edit",
-          `Student Photo: ${student.full_name} (${student.student_number || studentId})`,
-          `Uploaded profile photo for student with active/recorded case in ${student.department || "General"}`,
-        ).catch(() => { });
-
-        const photoUrl = `/api/students/${studentId}/photo?v=${encodeURIComponent(fileName)}`;
-        return res.json({ success: true, profile_photo: fileName, photo_url: photoUrl });
-      } catch (error) {
-        console.error("POST /api/students/:studentId/photo failed:", error);
-        return res.status(500).json({ error: "Failed to upload student profile photo." });
-      }
-    },
+    [studentId, studentId, studentId],
   );
+  return Boolean(invRow);
+};
 
-  app.delete("/api/students/:studentId/photo", async (req, res) => {
+const studentPhotoUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, callback) => {
+    const ext = path.extname(file.originalname || "").toLowerCase();
+    const allowedExt = [".jpg", ".jpeg", ".png", ".webp", ".gif"];
+    const allowedMime = ["image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif", "application/octet-stream"];
+    if (!allowedExt.includes(ext) && !allowedMime.includes(String(file.mimetype || "").toLowerCase())) {
+      callback(new Error("Student profile photo must be a JPG, PNG, WEBP, or GIF image."));
+      return;
+    }
+    callback(null, true);
+  },
+});
+
+app.get("/api/students/:studentId/photo", async (req, res) => {
+  try {
+    const studentId = parseInt(req.params.studentId, 10);
+    if (Number.isNaN(studentId)) {
+      return res.status(400).json({ error: "Invalid student ID." });
+    }
+    const student = await getAsync(
+      "SELECT student_id, department, profile_photo FROM students WHERE student_id = ?",
+      [studentId],
+    );
+    if (!student) {
+      return res.status(404).json({ error: "Student not found." });
+    }
+    if (
+      req.auth?.accountType === "sub_admin" &&
+      departmentGroup(student.department) !== departmentGroup(req.auth.department)
+    ) {
+      return res.status(403).json({ error: "You can only access students in your assigned department." });
+    }
+    const filePath = resolveStudentPhotoFilePath(student.profile_photo);
+    if (!filePath || !fs.existsSync(filePath)) {
+      return res.status(404).json({ error: "No profile photo found." });
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    const contentType =
+      ext === ".png"
+        ? "image/png"
+        : ext === ".webp"
+          ? "image/webp"
+          : ext === ".gif"
+            ? "image/gif"
+            : "image/jpeg";
+    const photoBuffer = decryptVaultFileBuffer(fs.readFileSync(filePath));
+    res.setHeader("Content-Type", contentType);
+    res.setHeader("Cache-Control", "private, max-age=300");
+    return res.send(photoBuffer);
+  } catch (error) {
+    console.error("GET /api/students/:studentId/photo failed:", error);
+    return res.status(500).json({ error: "Failed to load student profile photo." });
+  }
+});
+
+app.post(
+  "/api/students/:studentId/photo",
+  (req, res, next) => {
+    studentPhotoUpload.single("photo")(req, res, (uploadErr) => {
+      if (uploadErr) {
+        const status = uploadErr instanceof multer.MulterError && uploadErr.code === "LIMIT_FILE_SIZE" ? 413 : 400;
+        return res.status(status).json({
+          error:
+            uploadErr instanceof multer.MulterError && uploadErr.code === "LIMIT_FILE_SIZE"
+              ? "Student profile photo must be 5 MB or smaller."
+              : uploadErr.message || "Invalid photo file.",
+        });
+      }
+      return next();
+    });
+  },
+  async (req, res) => {
     try {
       const studentId = parseInt(req.params.studentId, 10);
       if (Number.isNaN(studentId)) {
         return res.status(400).json({ error: "Invalid student ID." });
       }
       if (!["admin", "sub_admin"].includes(String(req.auth?.accountType || ""))) {
-        return res.status(403).json({ error: "Only administrators can remove student profile photos." });
+        return res.status(403).json({ error: "Only administrators can upload student profile photos." });
       }
       const student = await getAsync("SELECT * FROM students WHERE student_id = ?", [studentId]);
       if (!student) {
@@ -7089,9 +7020,30 @@ const departmentGroup = (value) => {
         return res.status(403).json({ error: "You can only update student photos in your assigned department." });
       }
 
+      const hasCases = await checkStudentHasCases(student);
+      if (!hasCases) {
+        return res.status(400).json({
+          error: "Student profile photos can only be uploaded for students with recorded cases.",
+        });
+      }
+
+      const file = req.file;
+      if (!file || !Buffer.isBuffer(file.buffer)) {
+        return res.status(400).json({ error: "Select an image file to upload." });
+      }
+      const detected = detectStudentPhotoType(file.buffer);
+      if (!detected) {
+        return res.status(400).json({ error: "File must be a valid JPG, PNG, WEBP, or GIF image." });
+      }
+
+      fs.mkdirSync(STUDENT_PHOTOS_DIR, { recursive: true });
+      const fileName = `student-${studentId}-${crypto.randomBytes(8).toString("hex")}.${detected.ext}`;
+      const destPath = path.join(STUDENT_PHOTOS_DIR, fileName);
+      fs.writeFileSync(destPath, encryptVaultFileBuffer(file.buffer));
+
       const previousPath = resolveStudentPhotoFilePath(student.profile_photo);
-      await runAsync("UPDATE students SET profile_photo = NULL WHERE student_id = ?", [studentId]);
-      if (previousPath) {
+      await runAsync("UPDATE students SET profile_photo = ? WHERE student_id = ?", [fileName, studentId]);
+      if (previousPath && previousPath !== destPath) {
         try {
           if (fs.existsSync(previousPath)) fs.unlinkSync(previousPath);
         } catch (_) { }
@@ -7103,129 +7055,177 @@ const departmentGroup = (value) => {
           : { adminId: req.auth.accountId };
       insertActivityLog(
         logActor,
-        "delete",
+        "edit",
         `Student Photo: ${student.full_name} (${student.student_number || studentId})`,
-        `Removed profile photo for student in ${student.department || "General"}`,
+        `Uploaded profile photo for student with active/recorded case in ${student.department || "General"}`,
       ).catch(() => { });
 
-      return res.json({ success: true, profile_photo: null, photo_url: null });
+      const photoUrl = `/api/students/${studentId}/photo?v=${encodeURIComponent(fileName)}`;
+      return res.json({ success: true, profile_photo: fileName, photo_url: photoUrl });
     } catch (error) {
-      console.error("DELETE /api/students/:studentId/photo failed:", error);
-      return res.status(500).json({ error: "Failed to remove student profile photo." });
+      console.error("POST /api/students/:studentId/photo failed:", error);
+      return res.status(500).json({ error: "Failed to upload student profile photo." });
     }
-  });
+  },
+);
 
-  const SERVER_GRAVE_KEYWORDS = [
-    "grave", "severe", "bullying", "cyberbull", "cyber bull", "online harassment",
-    "harassment", "physical assault", "assault", "verbal abuse", "theft",
-    "pilferage", "extort", "robbery", "gambl", "weapon", "explosive", "knife",
-    "brawl", "fighting", "stabbing", "defamatory", "libel", "forging", "forgery",
-    "falsif", "narcotic", "shabu", "marijuana", "substance use", "drug", "lewd",
-    "immoral", "elopement", "discourtesy", "expulsion", "dismissal", "malicious",
-  ];
-
-  const SERVER_MAJOR_KEYWORDS = [
-    "major", "academic dishonesty", "cheating", "plagiar", "codigo",
-    "property damage", "vandal", "misconduct", "disrespect", "truancy",
-    "cutting class", "smok", "liquor", "intoxic", "drunk", "fraternity",
-    "sorority", "pornograph", "obscene", "abusive use",
-    "public display of affection", "pda", "suspension", "community service",
-    "probation", "average", "moderate",
-  ];
-
-  const classifyViolationTierServer = (violationType = "", specificViolation = "") => {
-    const combined = `${violationType || ""},${specificViolation || ""}`.toLowerCase();
-    const segments = combined.split(",").map((s) => s.trim()).filter(Boolean);
-    let best = "Minor";
-    for (const seg of segments) {
-      if (SERVER_GRAVE_KEYWORDS.some((kw) => seg.includes(kw))) return "Grave";
-      if (SERVER_MAJOR_KEYWORDS.some((kw) => seg.includes(kw))) best = "Major";
+app.delete("/api/students/:studentId/photo", async (req, res) => {
+  try {
+    const studentId = parseInt(req.params.studentId, 10);
+    if (Number.isNaN(studentId)) {
+      return res.status(400).json({ error: "Invalid student ID." });
     }
-    return best;
-  };
-
-  const resolveAnalyticsStatusScope = (req, alias = "v") => {
-    const raw = String(req.query.status_scope || req.query.statusScope || "")
-      .trim()
-      .toLowerCase();
-    if (raw === "active" || req.query.include_resolved === "false") {
-      return { scope: "active", clause: buildActiveUnresolvedViolationClause(alias) };
+    if (!["admin", "sub_admin"].includes(String(req.auth?.accountType || ""))) {
+      return res.status(403).json({ error: "Only administrators can remove student profile photos." });
     }
-    if (raw === "resolved") {
-      return { scope: "resolved", clause: `NOT (${buildActiveUnresolvedViolationClause(alias)})` };
+    const student = await getAsync("SELECT * FROM students WHERE student_id = ?", [studentId]);
+    if (!student) {
+      return res.status(404).json({ error: "Student not found." });
     }
-    return { scope: "all", clause: "1=1" };
-  };
-
-  /**
-   * Matches a violation/incident timestamp against a UI academic term/semester/quarter label.
-   */
-  const matchesDashboardPeriodDateServer = (dateStr, selectedPeriod) => {
-    const period = String(selectedPeriod || "").trim();
-    if (!period || period.toLowerCase() === "all" || period.toLowerCase() === "all terms") return true;
-    if (!dateStr) return true;
-    const parsed = new Date(dateStr);
-    if (Number.isNaN(parsed.getTime())) return true;
-    const month = parsed.getMonth() + 1;
-    const day = parsed.getDate();
-
-    if (/term/i.test(period)) {
-      if (period.startsWith("1st")) return (month >= 6 && month <= 8) || (month === 9 && day <= 15);
-      if (period.startsWith("2nd")) return (month === 9 && day >= 16) || (month >= 10 && month <= 12);
-      if (period.startsWith("3rd")) return month >= 1 && month <= 5;
+    if (
+      req.auth.accountType === "sub_admin" &&
+      departmentGroup(student.department) !== departmentGroup(req.auth.department)
+    ) {
+      return res.status(403).json({ error: "You can only update student photos in your assigned department." });
     }
-    if (/semester/i.test(period)) {
-      if (period.startsWith("1st")) return month >= 6 && month <= 11;
-      if (period.startsWith("2nd")) return month === 12 || (month >= 1 && month <= 5);
+
+    const previousPath = resolveStudentPhotoFilePath(student.profile_photo);
+    await runAsync("UPDATE students SET profile_photo = NULL WHERE student_id = ?", [studentId]);
+    if (previousPath) {
+      try {
+        if (fs.existsSync(previousPath)) fs.unlinkSync(previousPath);
+      } catch (_) { }
     }
-    if (/quarter/i.test(period)) {
-      if (period.startsWith("1st")) return month >= 6 && month <= 8;
-      if (period.startsWith("2nd")) return month >= 9 && month <= 10;
-      if (period.startsWith("3rd")) return month >= 11 && month <= 12;
-      if (period.startsWith("4th")) return month >= 1 && month <= 5;
+
+    const logActor =
+      req.auth.accountType === "sub_admin"
+        ? { subAdminId: req.auth.accountId }
+        : { adminId: req.auth.accountId };
+    insertActivityLog(
+      logActor,
+      "delete",
+      `Student Photo: ${student.full_name} (${student.student_number || studentId})`,
+      `Removed profile photo for student in ${student.department || "General"}`,
+    ).catch(() => { });
+
+    return res.json({ success: true, profile_photo: null, photo_url: null });
+  } catch (error) {
+    console.error("DELETE /api/students/:studentId/photo failed:", error);
+    return res.status(500).json({ error: "Failed to remove student profile photo." });
+  }
+});
+
+const SERVER_GRAVE_KEYWORDS = [
+  "grave", "severe", "bullying", "cyberbull", "cyber bull", "online harassment",
+  "harassment", "physical assault", "assault", "verbal abuse", "theft",
+  "pilferage", "extort", "robbery", "gambl", "weapon", "explosive", "knife",
+  "brawl", "fighting", "stabbing", "defamatory", "libel", "forging", "forgery",
+  "falsif", "narcotic", "shabu", "marijuana", "substance use", "drug", "lewd",
+  "immoral", "elopement", "discourtesy", "expulsion", "dismissal", "malicious",
+];
+
+const SERVER_MAJOR_KEYWORDS = [
+  "major", "academic dishonesty", "cheating", "plagiar", "codigo",
+  "property damage", "vandal", "misconduct", "disrespect", "truancy",
+  "cutting class", "smok", "liquor", "intoxic", "drunk", "fraternity",
+  "sorority", "pornograph", "obscene", "abusive use",
+  "public display of affection", "pda", "suspension", "community service",
+  "probation", "average", "moderate",
+];
+
+const classifyViolationTierServer = (violationType = "", specificViolation = "") => {
+  const combined = `${violationType || ""},${specificViolation || ""}`.toLowerCase();
+  const segments = combined.split(",").map((s) => s.trim()).filter(Boolean);
+  let best = "Minor";
+  for (const seg of segments) {
+    if (SERVER_GRAVE_KEYWORDS.some((kw) => seg.includes(kw))) return "Grave";
+    if (SERVER_MAJOR_KEYWORDS.some((kw) => seg.includes(kw))) best = "Major";
+  }
+  return best;
+};
+
+const resolveAnalyticsStatusScope = (req, alias = "v") => {
+  const raw = String(req.query.status_scope || req.query.statusScope || "")
+    .trim()
+    .toLowerCase();
+  if (raw === "active" || req.query.include_resolved === "false") {
+    return { scope: "active", clause: buildActiveUnresolvedViolationClause(alias) };
+  }
+  if (raw === "resolved") {
+    return { scope: "resolved", clause: `NOT (${buildActiveUnresolvedViolationClause(alias)})` };
+  }
+  return { scope: "all", clause: "1=1" };
+};
+
+/**
+ * Matches a violation/incident timestamp against a UI academic term/semester/quarter label.
+ */
+const matchesDashboardPeriodDateServer = (dateStr, selectedPeriod) => {
+  const period = String(selectedPeriod || "").trim();
+  if (!period || period.toLowerCase() === "all" || period.toLowerCase() === "all terms") return true;
+  if (!dateStr) return true;
+  const parsed = new Date(dateStr);
+  if (Number.isNaN(parsed.getTime())) return true;
+  const month = parsed.getMonth() + 1;
+  const day = parsed.getDate();
+
+  if (/term/i.test(period)) {
+    if (period.startsWith("1st")) return (month >= 6 && month <= 8) || (month === 9 && day <= 15);
+    if (period.startsWith("2nd")) return (month === 9 && day >= 16) || (month >= 10 && month <= 12);
+    if (period.startsWith("3rd")) return month >= 1 && month <= 5;
+  }
+  if (/semester/i.test(period)) {
+    if (period.startsWith("1st")) return month >= 6 && month <= 11;
+    if (period.startsWith("2nd")) return month === 12 || (month >= 1 && month <= 5);
+  }
+  if (/quarter/i.test(period)) {
+    if (period.startsWith("1st")) return month >= 6 && month <= 8;
+    if (period.startsWith("2nd")) return month >= 9 && month <= 10;
+    if (period.startsWith("3rd")) return month >= 11 && month <= 12;
+    if (period.startsWith("4th")) return month >= 1 && month <= 5;
+  }
+  return true;
+};
+
+app.get("/api/dashboard/grade-counts", async (req, res) => {
+  try {
+    const schoolYearCtx = await resolveRequestedSchoolYear(req);
+    const departmentParam = req.query.department?.toString();
+    const normalizedDepartment = normalizeDepartmentValue(departmentParam);
+
+    if (!normalizedDepartment) {
+      return res.status(400).json({ error: "Invalid department value." });
     }
-    return true;
-  };
 
-  app.get("/api/dashboard/grade-counts", async (req, res) => {
-    try {
-      const schoolYearCtx = await resolveRequestedSchoolYear(req);
-      const departmentParam = req.query.department?.toString();
-      const normalizedDepartment = normalizeDepartmentValue(departmentParam);
+    const grades = getGradeListForDepartment(normalizedDepartment);
+    if (!grades.length) {
+      return res.status(400).json({ error: "Unsupported department." });
+    }
 
-      if (!normalizedDepartment) {
-        return res.status(400).json({ error: "Invalid department value." });
-      }
+    const departmentFilterValues = getLowerDepartmentFilterValues(normalizedDepartment);
+    if (!departmentFilterValues.length) {
+      return res.status(400).json({ error: "Unsupported department." });
+    }
 
-      const grades = getGradeListForDepartment(normalizedDepartment);
-      if (!grades.length) {
-        return res.status(400).json({ error: "Unsupported department." });
-      }
+    const departmentPlaceholders = departmentFilterValues.map(() => "?").join(", ");
+    const result = grades.reduce((acc, grade) => ({ ...acc, [grade]: 0 }), {});
+    result.Unassigned = 0;
 
-      const departmentFilterValues = getLowerDepartmentFilterValues(normalizedDepartment);
-      if (!departmentFilterValues.length) {
-        return res.status(400).json({ error: "Unsupported department." });
-      }
+    const gradeAliasMap = new Map();
+    grades.forEach((grade) => {
+      const lower = grade.toLowerCase();
+      gradeAliasMap.set(lower, grade);
+      const numOnly = lower.replace(/^(grade\s+|year\s+)/i, "").trim();
+      if (numOnly) gradeAliasMap.set(numOnly, grade);
+      gradeAliasMap.set(`${lower} level`, grade);
+      gradeAliasMap.set(`${lower} college`, grade);
+    });
 
-      const departmentPlaceholders = departmentFilterValues.map(() => "?").join(", ");
-      const result = grades.reduce((acc, grade) => ({ ...acc, [grade]: 0 }), {});
-      result.Unassigned = 0;
-
-      const gradeAliasMap = new Map();
-      grades.forEach((grade) => {
-        const lower = grade.toLowerCase();
-        gradeAliasMap.set(lower, grade);
-        const numOnly = lower.replace(/^(grade\s+|year\s+)/i, "").trim();
-        if (numOnly) gradeAliasMap.set(numOnly, grade);
-        gradeAliasMap.set(`${lower} level`, grade);
-        gradeAliasMap.set(`${lower} college`, grade);
-      });
-
-      const syParams = [];
-      const syClause = buildSchoolYearClause("v", schoolYearCtx, syParams);
-      const { clause: violationStateClause } = resolveAnalyticsStatusScope(req, "v");
-      const rows = await allAsync(
-        `
+    const syParams = [];
+    const syClause = buildSchoolYearClause("v", schoolYearCtx, syParams);
+    const { clause: violationStateClause } = resolveAnalyticsStatusScope(req, "v");
+    const rows = await allAsync(
+      `
         SELECT LOWER(TRIM(COALESCE(NULLIF(TRIM(v.year_level), ''), NULLIF(TRIM(s.year_level), ''), ''))) AS grade,
                COUNT(*) AS count
         FROM violations AS v
@@ -7238,60 +7238,60 @@ const departmentGroup = (value) => {
           AND ${syClause}
         GROUP BY grade
       `,
-        [...departmentFilterValues, ...syParams],
-      );
+      [...departmentFilterValues, ...syParams],
+    );
 
-      rows.forEach(({ grade, count }) => {
-        const nCount = Number(count) || 0;
-        const canonicalGrade = grade ? gradeAliasMap.get(grade) : null;
-        if (canonicalGrade) {
-          result[canonicalGrade] = (result[canonicalGrade] || 0) + nCount;
-        } else {
-          result.Unassigned += nCount;
-        }
-      });
-
-      res.json(result);
-    } catch (error) {
-      console.error("/api/dashboard/grade-counts failed:", error);
-      res.status(500).json({ error: error instanceof Error ? error.message : "Failed to load grade counts." });
-    }
-  });
-
-  app.get("/api/dashboard/department-record-counts", async (req, res) => {
-    try {
-      const schoolYearCtx = await resolveRequestedSchoolYear(req);
-      const department = normalizeDepartmentValue(req.query.department?.toString());
-      const departmentValues = department ? getLowerDepartmentFilterValues(department) : [];
-      if (!departmentValues.length) {
-        return res.status(400).json({ error: "Invalid department value." });
+    rows.forEach(({ grade, count }) => {
+      const nCount = Number(count) || 0;
+      const canonicalGrade = grade ? gradeAliasMap.get(grade) : null;
+      if (canonicalGrade) {
+        result[canonicalGrade] = (result[canonicalGrade] || 0) + nCount;
+      } else {
+        result.Unassigned += nCount;
       }
+    });
 
-      const placeholders = departmentValues.map(() => "?").join(", ");
-      const vActiveSyParams = [];
-      const vActiveSyClause = buildSchoolYearClause("v", schoolYearCtx, vActiveSyParams);
-      const vResSyParams = [];
-      const vResSyClause = buildSchoolYearClause("v", schoolYearCtx, vResSyParams);
-      const vtorSyParams = [];
-      const vtorSyClause = buildSchoolYearClause("v", schoolYearCtx, vtorSyParams);
-      const cmpParams = [];
-      const cmpSyClause = buildSchoolYearClause("c", schoolYearCtx, cmpParams);
-      const cmpDeptClause = buildComplaintDepartmentPredicate(departmentValues, cmpParams, "c", "s");
-      const vicSyParams = [];
-      const vicSyClause = buildSchoolYearClause("c", schoolYearCtx, vicSyParams);
-      const witSyParams = [];
-      const witSyClause = buildSchoolYearClause("c", schoolYearCtx, witSyParams);
-      const invSyParams = [];
-      const invSyClause = buildSchoolYearClause("i", schoolYearCtx, invSyParams);
+    res.json(result);
+  } catch (error) {
+    console.error("/api/dashboard/grade-counts failed:", error);
+    res.status(500).json({ error: error instanceof Error ? error.message : "Failed to load grade counts." });
+  }
+});
 
-      const violationDeptClause = `LOWER(TRIM(COALESCE(NULLIF(TRIM(v.department), ''), s.department, ''))) IN (${placeholders})`;
-      const activeClause = buildActiveUnresolvedViolationClause("v");
-      const { clause: scopedViolationClause } = resolveAnalyticsStatusScope(req, "v");
-      const activeInvExclusion = "LOWER(TRIM(COALESCE(i.current_status, ''))) NOT IN ('resolved', 'closed', 'dismissed', 'completed', 'cleared')";
+app.get("/api/dashboard/department-record-counts", async (req, res) => {
+  try {
+    const schoolYearCtx = await resolveRequestedSchoolYear(req);
+    const department = normalizeDepartmentValue(req.query.department?.toString());
+    const departmentValues = department ? getLowerDepartmentFilterValues(department) : [];
+    if (!departmentValues.length) {
+      return res.status(400).json({ error: "Invalid department value." });
+    }
 
-      const [victims, complaints, witnesses, violations, activeViolations, resolvedViolations, investigations, violators, enrolledStudents] = await Promise.all([
-        getAsync(
-          `SELECT COUNT(*) AS count
+    const placeholders = departmentValues.map(() => "?").join(", ");
+    const vActiveSyParams = [];
+    const vActiveSyClause = buildSchoolYearClause("v", schoolYearCtx, vActiveSyParams);
+    const vResSyParams = [];
+    const vResSyClause = buildSchoolYearClause("v", schoolYearCtx, vResSyParams);
+    const vtorSyParams = [];
+    const vtorSyClause = buildSchoolYearClause("v", schoolYearCtx, vtorSyParams);
+    const cmpParams = [];
+    const cmpSyClause = buildSchoolYearClause("c", schoolYearCtx, cmpParams);
+    const cmpDeptClause = buildComplaintDepartmentPredicate(departmentValues, cmpParams, "c", "s");
+    const vicSyParams = [];
+    const vicSyClause = buildSchoolYearClause("c", schoolYearCtx, vicSyParams);
+    const witSyParams = [];
+    const witSyClause = buildSchoolYearClause("c", schoolYearCtx, witSyParams);
+    const invSyParams = [];
+    const invSyClause = buildSchoolYearClause("i", schoolYearCtx, invSyParams);
+
+    const violationDeptClause = `LOWER(TRIM(COALESCE(NULLIF(TRIM(v.department), ''), s.department, ''))) IN (${placeholders})`;
+    const activeClause = buildActiveUnresolvedViolationClause("v");
+    const { clause: scopedViolationClause } = resolveAnalyticsStatusScope(req, "v");
+    const activeInvExclusion = "LOWER(TRIM(COALESCE(i.current_status, ''))) NOT IN ('resolved', 'closed', 'dismissed', 'completed', 'cleared')";
+
+    const [victims, complaints, witnesses, violations, activeViolations, resolvedViolations, investigations, violators, enrolledStudents] = await Promise.all([
+      getAsync(
+        `SELECT COUNT(*) AS count
          FROM (
            SELECT COALESCE(CAST(cv.student_id AS TEXT), 'num:' || LOWER(TRIM(COALESCE(s.student_number, ''))), 'name:' || LOWER(TRIM(COALESCE(s.full_name, '')))) AS victim_key
            FROM complaint_victims cv
@@ -7308,23 +7308,23 @@ const departmentGroup = (value) => {
              AND ${vicSyClause}
          ) v_union
          WHERE NULLIF(TRIM(v_union.victim_key), '') IS NOT NULL`,
-          [...departmentValues, ...vicSyParams, ...departmentValues, ...vicSyParams],
-        ),
-        getAsync(
-          `SELECT COUNT(DISTINCT c.complaint_id) AS count
+        [...departmentValues, ...vicSyParams, ...departmentValues, ...vicSyParams],
+      ),
+      getAsync(
+        `SELECT COUNT(DISTINCT c.complaint_id) AS count
            FROM complaints c
            LEFT JOIN students s ON s.student_id = c.student_id
            WHERE ${cmpSyClause}
              AND ${cmpDeptClause}`,
-          cmpParams,
-        ),
+        cmpParams,
+      ),
       getAsync(
         `SELECT COUNT(*) AS count
          FROM complaint_witnesses cw
          LEFT JOIN complaints c ON c.complaint_id = cw.complaint_id
          LEFT JOIN students s ON s.student_id = cw.student_id
-         WHERE LOWER(TRIM(COALESCE(NULLIF(TRIM(cw.department), ''), s.department, c.complainant_department, ''))) IN(${ placeholders })
-           AND(${ witSyClause })`,
+         WHERE LOWER(TRIM(COALESCE(NULLIF(TRIM(cw.department), ''), s.department, c.complainant_department, ''))) IN(${placeholders})
+           AND(${witSyClause})`,
         [...departmentValues, ...witSyParams],
       ),
       getAsync(
@@ -7334,7 +7334,7 @@ const departmentGroup = (value) => {
             s.student_id = v.student_id
            OR(NULLIF(TRIM(v.student_number), '') IS NOT NULL AND LOWER(TRIM(s.student_number)) = LOWER(TRIM(v.student_number)))
           )
-         WHERE ${ violationDeptClause } AND ${ scopedViolationClause } AND ${ vActiveSyClause }`,
+         WHERE ${violationDeptClause} AND ${scopedViolationClause} AND ${vActiveSyClause}`,
         [...departmentValues, ...vActiveSyParams],
       ),
       getAsync(
@@ -7344,7 +7344,7 @@ const departmentGroup = (value) => {
             s.student_id = v.student_id
            OR(NULLIF(TRIM(v.student_number), '') IS NOT NULL AND LOWER(TRIM(s.student_number)) = LOWER(TRIM(v.student_number)))
           )
-         WHERE ${ violationDeptClause } AND ${ activeClause } AND ${ vResSyClause }`,
+         WHERE ${violationDeptClause} AND ${activeClause} AND ${vResSyClause}`,
         [...departmentValues, ...vResSyParams],
       ),
       getAsync(
@@ -7354,7 +7354,7 @@ const departmentGroup = (value) => {
             s.student_id = v.student_id
            OR(NULLIF(TRIM(v.student_number), '') IS NOT NULL AND LOWER(TRIM(s.student_number)) = LOWER(TRIM(v.student_number)))
           )
-         WHERE ${ violationDeptClause } AND NOT(${ activeClause }) AND ${ vResSyClause }`,
+         WHERE ${violationDeptClause} AND NOT(${activeClause}) AND ${vResSyClause}`,
         [...departmentValues, ...vResSyParams],
       ),
       getAsync(
@@ -7362,16 +7362,16 @@ const departmentGroup = (value) => {
          FROM investigations i
          LEFT JOIN complaints c ON c.complaint_id = i.complaint_id
          LEFT JOIN students s ON s.student_id = i.student_id
-         WHERE ${ activeInvExclusion }
-           AND(${ invSyClause })
+         WHERE ${activeInvExclusion}
+           AND(${invSyClause})
            AND(
-             LOWER(TRIM(COALESCE(s.department, ''))) IN(${ placeholders })
-             OR LOWER(TRIM(COALESCE(c.complainant_department, ''))) IN(${ placeholders })
+             LOWER(TRIM(COALESCE(s.department, ''))) IN(${placeholders})
+             OR LOWER(TRIM(COALESCE(c.complainant_department, ''))) IN(${placeholders})
              OR EXISTS(
                SELECT 1 FROM violations v2
                LEFT JOIN students s2 ON s2.student_id = v2.student_id
                WHERE v2.complaint_id = i.complaint_id
-                 AND LOWER(TRIM(COALESCE(NULLIF(TRIM(v2.department), ''), s2.department, ''))) IN(${ placeholders })
+                 AND LOWER(TRIM(COALESCE(NULLIF(TRIM(v2.department), ''), s2.department, ''))) IN(${placeholders})
             )
           )`,
         [...invSyParams, ...departmentValues, ...departmentValues, ...departmentValues],
@@ -7402,9 +7402,9 @@ const departmentGroup = (value) => {
             s.student_id = v.student_id
            OR(NULLIF(TRIM(v.student_number), '') IS NOT NULL AND LOWER(TRIM(s.student_number)) = LOWER(TRIM(v.student_number)))
           )
-         WHERE ${ violationDeptClause }
-           AND ${ scopedViolationClause }
-           AND ${ vtorSyClause }`,
+         WHERE ${violationDeptClause}
+           AND ${scopedViolationClause}
+           AND ${vtorSyClause}`,
         [...departmentValues, ...vtorSyParams],
       ),
       getAsync(
@@ -7412,7 +7412,7 @@ const departmentGroup = (value) => {
          FROM students s
          WHERE UPPER(COALESCE(s.student_number, '')) NOT LIKE 'OFFICER-%'
            AND NULLIF(TRIM(COALESCE(s.full_name, '')), '') IS NOT NULL
-           AND LOWER(TRIM(COALESCE(s.department, ''))) IN(${ placeholders })
+           AND LOWER(TRIM(COALESCE(s.department, ''))) IN(${placeholders})
            AND LOWER(COALESCE(NULLIF(TRIM(s.enrollment_status), ''), 'active')) = 'active'`,
         departmentValues,
       ),
@@ -7457,9 +7457,9 @@ app.get("/api/dashboard/violation-severity-counts", async (req, res) => {
             NULLIF(TRIM(v.student_number), '') IS NOT NULL
            AND LOWER(TRIM(s.student_number)) = LOWER(TRIM(v.student_number))
           )
-       WHERE LOWER(TRIM(COALESCE(NULLIF(TRIM(v.department), ''), s.department, ''))) IN(${ placeholders })
-         AND ${ violationStateClause }
-         AND ${ syClause }`,
+       WHERE LOWER(TRIM(COALESCE(NULLIF(TRIM(v.department), ''), s.department, ''))) IN(${placeholders})
+         AND ${violationStateClause}
+         AND ${syClause}`,
       [...departmentValues, ...syParams],
     );
 
@@ -7516,7 +7516,7 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
         (
           SELECT COUNT(*) FROM violations v
             WHERE(v.student_id = s.student_id OR(NULLIF(TRIM(v.student_number), '') IS NOT NULL AND LOWER(TRIM(v.student_number)) = LOWER(TRIM(s.student_number))))
-              AND ${ buildActiveUnresolvedViolationClause("v") }
+              AND ${buildActiveUnresolvedViolationClause("v")}
           ) AS violation_count,
       'Enrolled Student' AS violation_type,
         'Student' AS record_type
@@ -7526,7 +7526,7 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
           AND LOWER(COALESCE(NULLIF(TRIM(s.enrollment_status), ''), 'active')) = 'active'
         `;
       if (deptFilterValues.length > 0) {
-        sql += ` AND LOWER(TRIM(COALESCE(s.department, ''))) IN(${ deptPlaceholders })`;
+        sql += ` AND LOWER(TRIM(COALESCE(s.department, ''))) IN(${deptPlaceholders})`;
         params.push(...deptFilterValues);
       }
       sql += ` ORDER BY datetime(s.created_at) DESC, s.full_name ASC`;
@@ -7534,7 +7534,7 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
       return res.json({
         scope: "enrolled",
         department: normalizedDept || "All Departments",
-        title: `${ normalizedDept || "Institutional" } — Enrolled Students`,
+        title: `${normalizedDept || "Institutional"} — Enrolled Students`,
         recordType: "student",
         totalCount: rows.length,
         records: rows,
@@ -7553,12 +7553,12 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
         let deptFilter2 = "";
         const execParams = [...params];
         if (deptFilterValues.length > 0) {
-          deptFilter1 = ` AND LOWER(TRIM(COALESCE(NULLIF(TRIM(s.department), ''), c.complainant_department, ''))) IN(${ deptPlaceholders })`;
+          deptFilter1 = ` AND LOWER(TRIM(COALESCE(NULLIF(TRIM(s.department), ''), c.complainant_department, ''))) IN(${deptPlaceholders})`;
           execParams.push(...deptFilterValues);
         }
         execParams.push(...paramsDetail);
         if (deptFilterValues.length > 0) {
-          deptFilter2 = ` AND LOWER(TRIM(COALESCE(NULLIF(TRIM(cvd.department), ''), s.department, c.complainant_department, ''))) IN(${ deptPlaceholders })`;
+          deptFilter2 = ` AND LOWER(TRIM(COALESCE(NULLIF(TRIM(cvd.department), ''), s.department, c.complainant_department, ''))) IN(${deptPlaceholders})`;
           execParams.push(...deptFilterValues);
         }
         const sql = `
@@ -7582,12 +7582,12 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
             FROM complaint_victims cv
             LEFT JOIN students s ON s.student_id = cv.student_id
             JOIN complaints c ON c.complaint_id = cv.complaint_id
-            WHERE ${ syClause }
+            WHERE ${syClause}
               AND NOT EXISTS(
           SELECT 1 FROM complaint_victim_details cvd_x
                 WHERE cvd_x.complaint_id = cv.complaint_id AND cvd_x.student_id = cv.student_id
         )
-              ${ deptFilter1 }
+              ${deptFilter1}
             UNION ALL
             SELECT
               cvd.victim_detail_id AS id,
@@ -7608,8 +7608,8 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
             FROM complaint_victim_details cvd
             LEFT JOIN students s ON s.student_id = cvd.student_id
             JOIN complaints c ON c.complaint_id = cvd.complaint_id
-            WHERE ${ syClauseDetail }
-              ${ deptFilter2 }
+            WHERE ${syClauseDetail}
+              ${deptFilter2}
       ) victims_all
           ORDER BY datetime(COALESCE(date_of_incident, record_date)) DESC
         `;
@@ -7644,10 +7644,10 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
           FROM complaint_witnesses cw
           LEFT JOIN complaints c ON c.complaint_id = cw.complaint_id
           LEFT JOIN students s ON s.student_id = cw.student_id
-          WHERE ${ syClause }
+          WHERE ${syClause}
       `;
         if (deptFilterValues.length > 0) {
-          sql += ` AND LOWER(TRIM(COALESCE(NULLIF(TRIM(cw.department), ''), s.department, c.complainant_department, ''))) IN(${ deptPlaceholders })`;
+          sql += ` AND LOWER(TRIM(COALESCE(NULLIF(TRIM(cw.department), ''), s.department, c.complainant_department, ''))) IN(${deptPlaceholders})`;
           params.push(...deptFilterValues);
         }
         sql += ` ORDER BY datetime(COALESCE(c.date_of_incident, c.date_filed)) DESC`;
@@ -7741,10 +7741,10 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
             WHERE i2.complaint_id = c.complaint_id
             ORDER BY i2.investigation_id DESC LIMIT 1
           )
-          WHERE ${ syClause }
+          WHERE ${syClause}
   `;
         if (deptFilterValues.length > 0) {
-          sql += ` AND ${ buildComplaintDepartmentPredicate(deptFilterValues, params, "c", "s") } `;
+          sql += ` AND ${buildComplaintDepartmentPredicate(deptFilterValues, params, "c", "s")} `;
         }
         sql += ` ORDER BY datetime(COALESCE(c.date_filed, c.date_of_incident)) DESC`;
         const rows = (await allAsync(sql, params)).map((r) => ({ ...r, details: decryptVaultText(r.details) }));
@@ -7783,10 +7783,10 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
                                 s.student_id = v.student_id OR
                                 (NULLIF(TRIM(v.student_number), '') IS NOT NULL AND LOWER(TRIM(s.student_number)) = LOWER(TRIM(v.student_number)))
                               )
-          WHERE ${ violatorScopeClause } AND ${ syClause }
+          WHERE ${violatorScopeClause} AND ${syClause}
   `;
         if (deptFilterValues.length > 0) {
-          sql += ` AND LOWER(TRIM(COALESCE(NULLIF(TRIM(v.department), ''), s.department, ''))) IN(${ deptPlaceholders })`;
+          sql += ` AND LOWER(TRIM(COALESCE(NULLIF(TRIM(v.department), ''), s.department, ''))) IN(${deptPlaceholders})`;
           params.push(...deptFilterValues);
         }
         sql += `
@@ -7831,7 +7831,7 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
                                 (
                                   SELECT COUNT(DISTINCT vcnt.violation_id)
           FROM violations vcnt
-          WHERE ${ activeDrillCountClause }
+          WHERE ${activeDrillCountClause}
   AND(
     (COALESCE(s.student_id, v.student_id) IS NOT NULL AND vcnt.student_id = COALESCE(s.student_id, v.student_id))
   OR(
@@ -7862,14 +7862,14 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
         ORDER BY i2.investigation_id DESC
         LIMIT 1
       )
-      WHERE ${ drillStatusClause } AND ${ syClause }
+      WHERE ${drillStatusClause} AND ${syClause}
 `;
     params.unshift(effectiveYearCtx.activeSchoolYear);
 
     // Department filter
     if (scope === "department" || (deptFilterValues.length > 0 && scope !== "total_violations")) {
       if (deptFilterValues.length > 0) {
-        sql += ` AND LOWER(TRIM(COALESCE(NULLIF(TRIM(v.department), ''), s.department, ''))) IN(${ deptPlaceholders })`;
+        sql += ` AND LOWER(TRIM(COALESCE(NULLIF(TRIM(v.department), ''), s.department, ''))) IN(${deptPlaceholders})`;
         params.push(...deptFilterValues);
       }
     }
@@ -7904,8 +7904,8 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
       const allCandidateRows = await allAsync(sql, params);
       const matchedSeverityRows = targetTier
         ? allCandidateRows.filter(
-            (r) => classifyViolationTierServer(r.violation_type, r.specific_violation) === targetTier,
-          )
+          (r) => classifyViolationTierServer(r.violation_type, r.specific_violation) === targetTier,
+        )
         : allCandidateRows;
       return res.json({
         scope,
@@ -7942,8 +7942,8 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
 app.get("/api/dashboard/metrics", async (req, res) => {
   try {
     return await sendCachedOrComputeJson("dashboard_metrics", req, res, async () => {
-    const schoolYearCtx = await resolveRequestedSchoolYear(req);
-    const studentGroups = await allAsync(`
+      const schoolYearCtx = await resolveRequestedSchoolYear(req);
+      const studentGroups = await allAsync(`
       SELECT department, gender, substr(COALESCE(created_at, ''), 1, 10) AS created_day, COUNT(*) AS cnt
       FROM students
       WHERE UPPER(COALESCE(student_number, '')) NOT LIKE 'OFFICER-%'
@@ -7951,87 +7951,87 @@ app.get("/api/dashboard/metrics", async (req, res) => {
         AND LOWER(COALESCE(NULLIF(TRIM(enrollment_status), ''), 'active')) = 'active'
       GROUP BY department, gender, substr(COALESCE(created_at, ''), 1, 10)
     `);
-    const departmentEnrolledCounts = {
-      Elementary: 0,
-      "Junior High": 0,
-      "Senior High": 0,
-      College: 0,
-    };
-    const violatingStudentCounts = {
-      Elementary: 0,
-      "Junior High": 0,
-      "Senior High": 0,
-      College: 0,
-    };
-    const recordedViolationCounts = {
-      Elementary: 0,
-      "Junior High": 0,
-      "Senior High": 0,
-      College: 0,
-    };
+      const departmentEnrolledCounts = {
+        Elementary: 0,
+        "Junior High": 0,
+        "Senior High": 0,
+        College: 0,
+      };
+      const violatingStudentCounts = {
+        Elementary: 0,
+        "Junior High": 0,
+        "Senior High": 0,
+        College: 0,
+      };
+      const recordedViolationCounts = {
+        Elementary: 0,
+        "Junior High": 0,
+        "Senior High": 0,
+        College: 0,
+      };
 
-    const victimParams = [];
-    const victimSyClause = buildSchoolYearClause("c", schoolYearCtx, victimParams);
-    const victimDetailParams = [];
-    const victimDetailSyClause = buildSchoolYearClause("c", schoolYearCtx, victimDetailParams);
-    const witnessParams = [];
-    const witnessSyClause = buildSchoolYearClause("c", schoolYearCtx, witnessParams);
-    const complaintParams = [];
-    const complaintSyClause = buildSchoolYearClause("c", schoolYearCtx, complaintParams);
-    const deptCountParams = [];
-    const deptCountSyClause = buildSchoolYearClause("v", schoolYearCtx, deptCountParams);
-    const peopleParams = [];
-    const peopleSyClause = buildSchoolYearClause("v", schoolYearCtx, peopleParams);
-    const datesParams = [];
-    const datesSyClause = buildSchoolYearClause("v", schoolYearCtx, datesParams);
+      const victimParams = [];
+      const victimSyClause = buildSchoolYearClause("c", schoolYearCtx, victimParams);
+      const victimDetailParams = [];
+      const victimDetailSyClause = buildSchoolYearClause("c", schoolYearCtx, victimDetailParams);
+      const witnessParams = [];
+      const witnessSyClause = buildSchoolYearClause("c", schoolYearCtx, witnessParams);
+      const complaintParams = [];
+      const complaintSyClause = buildSchoolYearClause("c", schoolYearCtx, complaintParams);
+      const deptCountParams = [];
+      const deptCountSyClause = buildSchoolYearClause("v", schoolYearCtx, deptCountParams);
+      const peopleParams = [];
+      const peopleSyClause = buildSchoolYearClause("v", schoolYearCtx, peopleParams);
+      const datesParams = [];
+      const datesSyClause = buildSchoolYearClause("v", schoolYearCtx, datesParams);
 
-    const { clause: violationStateClause } = resolveAnalyticsStatusScope(req, "v");
-    const activeViolationClause = buildActiveUnresolvedViolationClause("v");
-    const statusSplitParams = [];
-    const statusSplitSyClause = buildSchoolYearClause("v", schoolYearCtx, statusSplitParams);
+      const { clause: violationStateClause } = resolveAnalyticsStatusScope(req, "v");
+      const activeViolationClause = buildActiveUnresolvedViolationClause("v");
+      const statusSplitParams = [];
+      const statusSplitSyClause = buildSchoolYearClause("v", schoolYearCtx, statusSplitParams);
 
-    const [
-      victimCount,
-      witnessCount,
-      complaintCount,
-      violationCountsByDepartment,
-      violatingPeople,
-      violationDates,
-      allYearViolationRows,
-      statusSplitRows,
-    ] = await Promise.all([
-      getAsync(
-        `SELECT COUNT(*) AS count
+      const [
+        victimCount,
+        witnessCount,
+        complaintCount,
+        violationCountsByDepartment,
+        violatingPeople,
+        violationDates,
+        allYearViolationRows,
+        statusSplitRows,
+      ] = await Promise.all([
+        getAsync(
+          `SELECT COUNT(*) AS count
 FROM(
   SELECT COALESCE(CAST(cv.student_id AS TEXT), 'num:' || LOWER(TRIM(COALESCE(s.student_number, ''))), 'name:' || LOWER(TRIM(COALESCE(s.full_name, '')))) AS victim_key
            FROM complaint_victims cv
            LEFT JOIN complaints c ON c.complaint_id = cv.complaint_id
            LEFT JOIN students s ON s.student_id = cv.student_id
-           WHERE ${ victimSyClause }
+           WHERE ${victimSyClause}
            UNION
            SELECT COALESCE(CAST(cvd.student_id AS TEXT), 'num:' || LOWER(TRIM(COALESCE(cvd.student_number, ''))), 'name:' || LOWER(TRIM(COALESCE(cvd.full_name, '')))) AS victim_key
            FROM complaint_victim_details cvd
            LEFT JOIN complaints c ON c.complaint_id = cvd.complaint_id
-           WHERE ${ victimDetailSyClause }
+           WHERE ${victimDetailSyClause}
 ) v_union
          WHERE NULLIF(TRIM(v_union.victim_key), '') IS NOT NULL`,
-        [...victimParams, ...victimDetailParams],
-      ),
-      getAsync(
-        `SELECT COUNT(*) AS count
+          [...victimParams, ...victimDetailParams],
+        ),
+        getAsync(
+          `SELECT COUNT(*) AS count
          FROM complaint_witnesses cw
          LEFT JOIN complaints c ON c.complaint_id = cw.complaint_id
-         WHERE ${ witnessSyClause } `,
-        witnessParams,
-      ),
-      getAsync(
-        `SELECT COUNT(*) AS count
+         WHERE ${witnessSyClause} `,
+          witnessParams,
+        ),
+        getAsync(
+          `SELECT COUNT(*) AS count
          FROM complaints c
-         WHERE ${ complaintSyClause } `,
-        complaintParams,
-      ),
-      allAsync(
-        `SELECT COALESCE(NULLIF(TRIM(v.department), ''), NULLIF(TRIM(s_id.department), ''), NULLIF(TRIM(s_num.department), ''), '') AS department,
+         WHERE ${complaintSyClause} `,
+          complaintParams,
+        ),
+        allAsync(
+          `SELECT COALESCE(NULLIF(TRIM(v.department), ''), NULLIF(TRIM(s_id.department), ''), NULLIF(TRIM(s_num.department), ''), '') AS department,
                 COUNT(*) AS count
          FROM violations AS v
          LEFT JOIN students AS s_id ON s_id.student_id = v.student_id
@@ -8040,10 +8040,10 @@ FROM(
            AND LOWER(TRIM(s_num.student_number)) = LOWER(TRIM(v.student_number))
          WHERE ${violationStateClause} AND ${deptCountSyClause}
          GROUP BY LOWER(TRIM(COALESCE(NULLIF(TRIM(v.department), ''), NULLIF(TRIM(s_id.department), ''), NULLIF(TRIM(s_num.department), ''), '')))`,
-        deptCountParams,
-      ),
-      allAsync(
-        `SELECT
+          deptCountParams,
+        ),
+        allAsync(
+          `SELECT
            COALESCE(NULLIF(TRIM(v.department), ''), NULLIF(TRIM(s_id.department), ''), NULLIF(TRIM(s_num.department), ''), '') AS department,
            COALESCE(NULLIF(TRIM(s_id.gender), ''), NULLIF(TRIM(s_num.gender), ''), v.gender) AS gender,
            COALESCE(
@@ -8063,44 +8063,69 @@ FROM(
            AND NULLIF(TRIM(v.student_number), '') IS NOT NULL
            AND LOWER(TRIM(s_num.student_number)) = LOWER(TRIM(v.student_number))
          WHERE ${violationStateClause} AND ${peopleSyClause}`,
-        peopleParams,
-      ),
-      allAsync(
-        `SELECT v.date_of_incident, v.created_at, v.school_year
+          peopleParams,
+        ),
+        allAsync(
+          `SELECT v.date_of_incident, v.created_at, v.school_year
          FROM violations AS v
-         WHERE ${ violationStateClause } AND ${ datesSyClause } `,
-        datesParams,
-      ),
-      allAsync(
-        `SELECT COALESCE(NULLIF(TRIM(v.school_year), ''), ?) AS school_year, COUNT(*) AS total
+         WHERE ${violationStateClause} AND ${datesSyClause} `,
+          datesParams,
+        ),
+        allAsync(
+          `SELECT COALESCE(NULLIF(TRIM(v.school_year), ''), ?) AS school_year, COUNT(*) AS total
          FROM violations AS v
          WHERE ${violationStateClause}
          GROUP BY COALESCE(NULLIF(TRIM(v.school_year), ''), ?)`,
-        [schoolYearCtx.activeSchoolYear, schoolYearCtx.activeSchoolYear],
-      ),
-      allAsync(
-        `SELECT COALESCE(NULLIF(TRIM(v.department), ''), NULLIF(TRIM(s_id.department), ''), NULLIF(TRIM(s_num.department), ''), '') AS department,
-                SUM(CASE WHEN ${ activeViolationClause } THEN 1 ELSE 0 END) AS active_count,
-                SUM(CASE WHEN NOT (${ activeViolationClause }) THEN 1 ELSE 0 END) AS resolved_count
+          [schoolYearCtx.activeSchoolYear, schoolYearCtx.activeSchoolYear],
+        ),
+        allAsync(
+          `SELECT COALESCE(NULLIF(TRIM(v.department), ''), NULLIF(TRIM(s_id.department), ''), NULLIF(TRIM(s_num.department), ''), '') AS department,
+                SUM(CASE WHEN ${activeViolationClause} THEN 1 ELSE 0 END) AS active_count,
+                SUM(CASE WHEN NOT (${activeViolationClause}) THEN 1 ELSE 0 END) AS resolved_count
          FROM violations AS v
          LEFT JOIN students AS s_id ON s_id.student_id = v.student_id
          LEFT JOIN students AS s_num ON s_id.student_id IS NULL
            AND NULLIF(TRIM(v.student_number), '') IS NOT NULL
            AND LOWER(TRIM(s_num.student_number)) = LOWER(TRIM(v.student_number))
-         WHERE ${ statusSplitSyClause }
+         WHERE ${statusSplitSyClause}
          GROUP BY LOWER(TRIM(COALESCE(NULLIF(TRIM(v.department), ''), NULLIF(TRIM(s_id.department), ''), NULLIF(TRIM(s_num.department), ''), '')))`,
-        statusSplitParams,
-      ),
-    ]);
-    const studentsByDepartment = new Map();
-    const uniqueViolatorIdentifiers = new Set();
-    const maleViolatorIdentifiers = new Set();
-    const femaleViolatorIdentifiers = new Set();
-    const unspecifiedGenderViolatorIdentifiers = new Set();
-    violatingPeople.forEach(({ department, gender, identifier }) => {
-      if (identifier) uniqueViolatorIdentifiers.add(identifier);
-      const departmentKey = normalizeDepartmentKey(department);
-      if (departmentKey && identifier) {
+          statusSplitParams,
+        ),
+      ]);
+      const studentsByDepartment = new Map();
+      const uniqueViolatorIdentifiers = new Set();
+      const maleViolatorIdentifiers = new Set();
+      const femaleViolatorIdentifiers = new Set();
+      const unspecifiedGenderViolatorIdentifiers = new Set();
+      violatingPeople.forEach(({ department, gender, identifier }) => {
+        if (identifier) uniqueViolatorIdentifiers.add(identifier);
+        const departmentKey = normalizeDepartmentKey(department);
+        if (departmentKey && identifier) {
+          const departmentName = departmentKey === "elem"
+            ? "Elementary"
+            : departmentKey === "jh"
+              ? "Junior High"
+              : departmentKey === "sh"
+                ? "Senior High"
+                : "College";
+          if (!studentsByDepartment.has(departmentName)) {
+            studentsByDepartment.set(departmentName, new Set());
+          }
+          studentsByDepartment.get(departmentName).add(identifier);
+        }
+
+        const normalizedGender = String(gender || "").trim().toLowerCase();
+        if (normalizedGender === "male") {
+          maleViolatorIdentifiers.add(identifier);
+        } else if (normalizedGender === "female") {
+          femaleViolatorIdentifiers.add(identifier);
+        } else if (identifier) {
+          unspecifiedGenderViolatorIdentifiers.add(identifier);
+        }
+      });
+      violationCountsByDepartment.forEach(({ department, count }) => {
+        const departmentKey = normalizeDepartmentKey(department);
+        if (!departmentKey) return;
         const departmentName = departmentKey === "elem"
           ? "Elementary"
           : departmentKey === "jh"
@@ -8108,152 +8133,127 @@ FROM(
             : departmentKey === "sh"
               ? "Senior High"
               : "College";
-        if (!studentsByDepartment.has(departmentName)) {
-          studentsByDepartment.set(departmentName, new Set());
+        recordedViolationCounts[departmentName] += Number(count) || 0;
+      });
+      studentsByDepartment.forEach((identifiers, department) => {
+        violatingStudentCounts[department] = identifiers.size;
+      });
+      const violatingGenderCounts = {
+        Male: maleViolatorIdentifiers.size,
+        Female: femaleViolatorIdentifiers.size,
+        Unspecified: Array.from(unspecifiedGenderViolatorIdentifiers).filter(
+          (id) => !maleViolatorIdentifiers.has(id) && !femaleViolatorIdentifiers.has(id),
+        ).length,
+      };
+      const yearKeySet = new Set(["2025-2026", "2026-2027", schoolYearCtx.activeSchoolYear]);
+      allYearViolationRows.forEach((row) => {
+        const sy = String(row.school_year || "").trim();
+        if (sy) yearKeySet.add(sy);
+      });
+      const yearKeys = Array.from(yearKeySet).sort((a, b) => a.localeCompare(b));
+      const byYear = yearKeys.reduce((acc, year) => {
+        acc[year] = { elem: 0, jh: 0, sh: 0, col: 0, male: 0, female: 0, total: 0 };
+        return acc;
+      }, {});
+
+      const incrementMetrics = (year, department, gender, count = 1) => {
+        if (!byYear[year]) {
+          byYear[year] = { elem: 0, jh: 0, sh: 0, col: 0, male: 0, female: 0, total: 0 };
         }
-        studentsByDepartment.get(departmentName).add(identifier);
-      }
+        const deptKey = normalizeDepartmentKey(department);
+        if (deptKey) {
+          byYear[year][deptKey] += count;
+        }
+        if (gender === "Male" || gender === "Female") {
+          byYear[year][gender.toLowerCase()] += count;
+        }
+        byYear[year].total += count;
+      };
 
-      const normalizedGender = String(gender || "").trim().toLowerCase();
-      if (normalizedGender === "male") {
-        maleViolatorIdentifiers.add(identifier);
-      } else if (normalizedGender === "female") {
-        femaleViolatorIdentifiers.add(identifier);
-      } else if (identifier) {
-        unspecifiedGenderViolatorIdentifiers.add(identifier);
-      }
-    });
-    violationCountsByDepartment.forEach(({ department, count }) => {
-      const departmentKey = normalizeDepartmentKey(department);
-      if (!departmentKey) return;
-      const departmentName = departmentKey === "elem"
-        ? "Elementary"
-        : departmentKey === "jh"
-          ? "Junior High"
-          : departmentKey === "sh"
-            ? "Senior High"
-            : "College";
-      recordedViolationCounts[departmentName] += Number(count) || 0;
-    });
-    studentsByDepartment.forEach((identifiers, department) => {
-      violatingStudentCounts[department] = identifiers.size;
-    });
-    const violatingGenderCounts = {
-      Male: maleViolatorIdentifiers.size,
-      Female: femaleViolatorIdentifiers.size,
-      Unspecified: Array.from(unspecifiedGenderViolatorIdentifiers).filter(
-        (id) => !maleViolatorIdentifiers.has(id) && !femaleViolatorIdentifiers.has(id),
-      ).length,
-    };
-    const yearKeySet = new Set(["2025-2026", "2026-2027", schoolYearCtx.activeSchoolYear]);
-    allYearViolationRows.forEach((row) => {
-      const sy = String(row.school_year || "").trim();
-      if (sy) yearKeySet.add(sy);
-    });
-    const yearKeys = Array.from(yearKeySet).sort((a, b) => a.localeCompare(b));
-    const byYear = yearKeys.reduce((acc, year) => {
-      acc[year] = { elem: 0, jh: 0, sh: 0, col: 0, male: 0, female: 0, total: 0 };
-      return acc;
-    }, {});
+      let totalStudentsCount = 0;
+      studentGroups.forEach((grp) => {
+        const cnt = Number(grp.cnt || 0);
+        totalStudentsCount += cnt;
+        const year = getAcademicYear(grp.created_day);
+        incrementMetrics(year, grp.department, grp.gender, cnt);
+        const deptKey = normalizeDepartmentKey(grp.department);
+        if (deptKey) {
+          const deptName = deptKey === "elem"
+            ? "Elementary"
+            : deptKey === "jh"
+              ? "Junior High"
+              : deptKey === "sh"
+                ? "Senior High"
+                : "College";
+          departmentEnrolledCounts[deptName] += cnt;
+        }
+      });
 
-    const incrementMetrics = (year, department, gender, count = 1) => {
-      if (!byYear[year]) {
-        byYear[year] = { elem: 0, jh: 0, sh: 0, col: 0, male: 0, female: 0, total: 0 };
-      }
-      const deptKey = normalizeDepartmentKey(department);
-      if (deptKey) {
-        byYear[year][deptKey] += count;
-      }
-      if (gender === "Male" || gender === "Female") {
-        byYear[year][gender.toLowerCase()] += count;
-      }
-      byYear[year].total += count;
-    };
-
-    let totalStudentsCount = 0;
-    studentGroups.forEach((grp) => {
-      const cnt = Number(grp.cnt || 0);
-      totalStudentsCount += cnt;
-      const year = getAcademicYear(grp.created_day);
-      incrementMetrics(year, grp.department, grp.gender, cnt);
-      const deptKey = normalizeDepartmentKey(grp.department);
-      if (deptKey) {
-        const deptName = deptKey === "elem"
+      const activeViolationCountsByDept = {
+        Elementary: 0,
+        "Junior High": 0,
+        "Senior High": 0,
+        College: 0,
+      };
+      const resolvedViolationCountsByDept = {
+        Elementary: 0,
+        "Junior High": 0,
+        "Senior High": 0,
+        College: 0,
+      };
+      let activeViolationsCount = 0;
+      let resolvedViolationsCount = 0;
+      statusSplitRows.forEach(({ department, active_count, resolved_count }) => {
+        const a = Number(active_count) || 0;
+        const r = Number(resolved_count) || 0;
+        activeViolationsCount += a;
+        resolvedViolationsCount += r;
+        const departmentKey = normalizeDepartmentKey(department);
+        if (!departmentKey) return;
+        const departmentName = departmentKey === "elem"
           ? "Elementary"
-          : deptKey === "jh"
+          : departmentKey === "jh"
             ? "Junior High"
-            : deptKey === "sh"
+            : departmentKey === "sh"
               ? "Senior High"
               : "College";
-        departmentEnrolledCounts[deptName] += cnt;
-      }
-    });
+        activeViolationCountsByDept[departmentName] += a;
+        resolvedViolationCountsByDept[departmentName] += r;
+      });
 
-    const activeViolationCountsByDept = {
-      Elementary: 0,
-      "Junior High": 0,
-      "Senior High": 0,
-      College: 0,
-    };
-    const resolvedViolationCountsByDept = {
-      Elementary: 0,
-      "Junior High": 0,
-      "Senior High": 0,
-      College: 0,
-    };
-    let activeViolationsCount = 0;
-    let resolvedViolationsCount = 0;
-    statusSplitRows.forEach(({ department, active_count, resolved_count }) => {
-      const a = Number(active_count) || 0;
-      const r = Number(resolved_count) || 0;
-      activeViolationsCount += a;
-      resolvedViolationsCount += r;
-      const departmentKey = normalizeDepartmentKey(department);
-      if (!departmentKey) return;
-      const departmentName = departmentKey === "elem"
-        ? "Elementary"
-        : departmentKey === "jh"
-          ? "Junior High"
-          : departmentKey === "sh"
-            ? "Senior High"
-            : "College";
-      activeViolationCountsByDept[departmentName] += a;
-      resolvedViolationCountsByDept[departmentName] += r;
-    });
+      const years = yearKeys;
+      const trendCounts = new Map(yearKeys.map((year) => [year, 0]));
+      allYearViolationRows.forEach((row) => {
+        const sy = String(row.school_year || "").trim();
+        if (!sy) return;
+        trendCounts.set(sy, (trendCounts.get(sy) || 0) + Number(row.total || 0));
+      });
+      const trend = yearKeys.map((year) => ({ year, total: trendCounts.get(year) || 0 }));
 
-    const years = yearKeys;
-    const trendCounts = new Map(yearKeys.map((year) => [year, 0]));
-    allYearViolationRows.forEach((row) => {
-      const sy = String(row.school_year || "").trim();
-      if (!sy) return;
-      trendCounts.set(sy, (trendCounts.get(sy) || 0) + Number(row.total || 0));
-    });
-    const trend = yearKeys.map((year) => ({ year, total: trendCounts.get(year) || 0 }));
-
-    return {
-      activeSchoolYear: schoolYearCtx.activeSchoolYear,
-      selectedSchoolYear: schoolYearCtx.selectedSchoolYear,
-      isArchivedView: schoolYearCtx.isArchivedView,
-      years,
-      byYear,
-      trend,
-      totalStudents: totalStudentsCount,
-      departmentEnrolledCounts,
-      violatingStudentCounts,
-      recordedViolationCounts,
-      activeViolationsCount,
-      resolvedViolationsCount,
-      activeViolationCountsByDept,
-      resolvedViolationCountsByDept,
-      genderCounts: violatingGenderCounts,
-      recordCounts: {
-        victims: victimCount?.count || 0,
-        witnesses: witnessCount?.count || 0,
-        complaints: complaintCount?.count || 0,
-        violations: violationDates.length,
-        violators: uniqueViolatorIdentifiers.size,
-      },
-    };
+      return {
+        activeSchoolYear: schoolYearCtx.activeSchoolYear,
+        selectedSchoolYear: schoolYearCtx.selectedSchoolYear,
+        isArchivedView: schoolYearCtx.isArchivedView,
+        years,
+        byYear,
+        trend,
+        totalStudents: totalStudentsCount,
+        departmentEnrolledCounts,
+        violatingStudentCounts,
+        recordedViolationCounts,
+        activeViolationsCount,
+        resolvedViolationsCount,
+        activeViolationCountsByDept,
+        resolvedViolationCountsByDept,
+        genderCounts: violatingGenderCounts,
+        recordCounts: {
+          victims: victimCount?.count || 0,
+          witnesses: witnessCount?.count || 0,
+          complaints: complaintCount?.count || 0,
+          violations: violationDates.length,
+          violators: uniqueViolatorIdentifiers.size,
+        },
+      };
     });
   } catch (error) {
     console.error(error);
@@ -8320,7 +8320,7 @@ app.get("/api/academic-period", async (req, res) => {
       const unresolvedRow = await getAsync(
         `SELECT COUNT(*) AS count
          FROM violations v
-         WHERE ${ buildActiveUnresolvedViolationClause("v") }
+         WHERE ${buildActiveUnresolvedViolationClause("v")}
            AND COALESCE(NULLIF(TRIM(v.school_year), ''), ?) = ? `,
         unresolvedParams,
       );
@@ -8361,7 +8361,7 @@ app.put("/api/academic-period", async (req, res) => {
         : "Semester";
       const periodLimit = expectedPeriodType === "Trimester" ? 3 : 2;
       if (periodType !== expectedPeriodType || !Number.isInteger(periodNumber) || periodNumber < 1 || periodNumber > periodLimit) {
-        return res.status(400).json({ error: `A valid ${ expectedPeriodType.toLowerCase() } number is required for ${ department }.` });
+        return res.status(400).json({ error: `A valid ${expectedPeriodType.toLowerCase()} number is required for ${department}.` });
       }
 
       let authorized = false;
@@ -8421,8 +8421,8 @@ app.put("/api/academic-period", async (req, res) => {
             await insertActivityLog(
               getActor(req),
               "edit",
-              `${ department } Academic Period`,
-              `Updated active ${ expectedPeriodType.toLowerCase() } to ${ expectedPeriodType } ${ periodNumber } for ${ currentSchoolYear }`,
+              `${department} Academic Period`,
+              `Updated active ${expectedPeriodType.toLowerCase()} to ${expectedPeriodType} ${periodNumber} for ${currentSchoolYear}`,
             );
             res.json({ schoolYear: currentSchoolYear, period: saved });
             return;
@@ -8450,8 +8450,8 @@ VALUES(?, ?, ?, ?, CURRENT_TIMESTAMP, NULL, 1)`,
         await insertActivityLog(
           getActor(req),
           "edit",
-          `${ department } Academic Period`,
-          `Set active ${ expectedPeriodType.toLowerCase() } to ${ expectedPeriodType } ${ periodNumber } for ${ currentSchoolYear }`,
+          `${department} Academic Period`,
+          `Set active ${expectedPeriodType.toLowerCase()} to ${expectedPeriodType} ${periodNumber} for ${currentSchoolYear}`,
         );
         res.status(201).json({ schoolYear: currentSchoolYear, period: saved });
       } catch (error) {
@@ -8531,7 +8531,7 @@ VALUES(?, ?, CURRENT_TIMESTAMP)
         getActor(req),
         "edit",
         "Academic Period Settings",
-        `Updated academic calendar to ${ schoolYear } (${ nextStartMonth } – ${ nextEndMonth })`,
+        `Updated academic calendar to ${schoolYear} (${nextStartMonth} – ${nextEndMonth})`,
       );
       res.json({
         schoolYear,
@@ -8737,7 +8737,7 @@ app.get("/api/activity-logs", async (req, res) => {
     }
     const archivedView = tableName === "admin" && requestedArchivedView;
     const account = await getAsync(
-      `SELECT id FROM ${ tableName } WHERE id = ? `,
+      `SELECT id FROM ${tableName} WHERE id = ? `,
       [accountId],
     );
     if (!account) return res.json([]);
@@ -8745,8 +8745,8 @@ app.get("/api/activity-logs", async (req, res) => {
     const actorColumn = tableName === "admin" ? "admin_id" : "sub_admin_id";
     const archiveFilter = archivedView ? 'al.archived_at IS NOT NULL' : 'al.archived_at IS NULL';
     const filterSql = scope === "all"
-      ? `WHERE ${ archiveFilter } `
-      : `WHERE ${ archiveFilter } AND al.${ actorColumn } = ?`;
+      ? `WHERE ${archiveFilter} `
+      : `WHERE ${archiveFilter} AND al.${actorColumn} = ?`;
     const filterParams = scope === "all"
       ? []
       : [account.id];
@@ -8794,7 +8794,7 @@ al.log_id AS id,
       FROM activity_logs al
       LEFT JOIN admin a ON a.id = al.admin_id
       LEFT JOIN sub_admin sa ON sa.id = al.sub_admin_id
-      ${ filterSql }
+      ${filterSql}
       ORDER BY datetime(al.created_at) DESC, al.log_id DESC
     `, filterParams);
 
@@ -8827,7 +8827,7 @@ app.get("/api/admin/audit-logs/verify-chain", async (req, res) => {
           totalVerifiedRows,
           totalRows: allLogs.length,
           tamperedRowId: row.log_id,
-          reason: `Row #${ row.log_id } is missing cryptographic hash metadata(prev_hash or entry_hash).`,
+          reason: `Row #${row.log_id} is missing cryptographic hash metadata(prev_hash or entry_hash).`,
           verifiedAt: new Date().toISOString(),
         });
       }
@@ -8837,7 +8837,7 @@ app.get("/api/admin/audit-logs/verify-chain", async (req, res) => {
           totalVerifiedRows,
           totalRows: allLogs.length,
           tamperedRowId: row.log_id,
-          reason: `Chain continuity broken at Row #${ row.log_id }: expected prev_hash ${ expectedPrevHash.slice(0, 16) }…, found ${ String(row.prev_hash).slice(0, 16) }…`,
+          reason: `Chain continuity broken at Row #${row.log_id}: expected prev_hash ${expectedPrevHash.slice(0, 16)}…, found ${String(row.prev_hash).slice(0, 16)}…`,
           verifiedAt: new Date().toISOString(),
         });
       }
@@ -8857,7 +8857,7 @@ app.get("/api/admin/audit-logs/verify-chain", async (req, res) => {
           totalVerifiedRows,
           totalRows: allLogs.length,
           tamperedRowId: row.log_id,
-          reason: `Payload hash mismatch at Row #${ row.log_id }: stored entry_hash(${ String(row.entry_hash).slice(0, 16)}…) does not match recomputed SHA - 256(${ recomputedHash.slice(0, 16) }…).`,
+          reason: `Payload hash mismatch at Row #${row.log_id}: stored entry_hash(${String(row.entry_hash).slice(0, 16)}…) does not match recomputed SHA - 256(${recomputedHash.slice(0, 16)}…).`,
           verifiedAt: new Date().toISOString(),
         });
       }
@@ -8888,7 +8888,7 @@ app.delete("/api/activity-logs/archived", async (req, res) => {
   try {
     const isSuperAdmin = req.auth.accountType === "admin";
     const tableName = isSuperAdmin ? "admin" : "sub_admin";
-    const account = await getAsync(`SELECT id FROM ${ tableName } WHERE id = ? `, [req.auth.accountId]);
+    const account = await getAsync(`SELECT id FROM ${tableName} WHERE id = ? `, [req.auth.accountId]);
     if (!account) return res.status(403).json({ error: "Admin account not found." });
 
     return res.status(403).json({
@@ -9021,10 +9021,10 @@ const buildSubAdminSignatoryPayload = (subRow) => {
   return {
     accountType: "sub_admin",
     department: dept || null,
-    signatoryName: subRow.full_name || subRow.username || (dept ? `${ dept } Sub - Admin` : "Department Sub-Admin"),
+    signatoryName: subRow.full_name || subRow.username || (dept ? `${dept} Sub - Admin` : "Department Sub-Admin"),
     designation: subRow.designation || subRow.position || "Registered Guidance Counselor (RGC)",
     signatureDataUrl: subRow.signature_data || null,
-    venue: venueRaw || (dept ? `${ dept } Guidance Office` : "Guidance Office"),
+    venue: venueRaw || (dept ? `${dept} Guidance Office` : "Guidance Office"),
   };
 };
 
@@ -9086,7 +9086,7 @@ app.get("/api/super-admin/signatory", async (req, res) => {
         const deptSubRow = await getAsync(
           `SELECT id, username, full_name, department, position, designation, office_venue, signature_data
            FROM sub_admin
-           WHERE department IN(${ placeholders })
+           WHERE department IN(${placeholders})
            ORDER BY CASE WHEN signature_data IS NOT NULL AND TRIM(signature_data) != '' THEN 0 ELSE 1 END,
   id DESC
            LIMIT 1`,
@@ -9119,12 +9119,12 @@ app.post("/api/profile/security", async (req, res) => {
   }
   try {
     const tableName = req.auth.accountType === "admin" ? "admin" : "sub_admin";
-    const account = await getAsync(`SELECT password FROM ${ tableName } WHERE id = ? `, [req.auth.accountId]);
+    const account = await getAsync(`SELECT password FROM ${tableName} WHERE id = ? `, [req.auth.accountId]);
     if (!account || !(await verifyPassword(currentPassword, account.password))) {
       return res.status(401).json({ error: "Current password does not match." });
     }
     const hashedPassword = await hashPassword(newPassword);
-    await runAsync(`UPDATE ${ tableName } SET password = ? WHERE id = ? `, [hashedPassword, req.auth.accountId]);
+    await runAsync(`UPDATE ${tableName} SET password = ? WHERE id = ? `, [hashedPassword, req.auth.accountId]);
     await runAsync(
       "DELETE FROM auth_sessions WHERE account_type = ? AND account_id = ? AND session_hash != ?",
       [req.auth.accountType, req.auth.accountId, req.auth.sessionHash],
@@ -9132,7 +9132,7 @@ app.post("/api/profile/security", async (req, res) => {
     await insertActivityLog(
       getActor(req),
       "edit",
-      `Profile:${ req.auth.username } `,
+      `Profile:${req.auth.username} `,
       "Updated administrator security password and revoked secondary sessions",
     );
     res.json({ success: true });
@@ -9146,12 +9146,12 @@ app.post("/api/profile/signature", async (req, res) => {
   try {
     const signatureData = req.body?.signatureData ? String(req.body.signatureData) : null;
     const tableName = req.auth.accountType === "admin" ? "admin" : "sub_admin";
-    await runAsync(`UPDATE ${ tableName } SET signature_data = ? WHERE id = ? `, [signatureData, req.auth.accountId]);
+    await runAsync(`UPDATE ${tableName} SET signature_data = ? WHERE id = ? `, [signatureData, req.auth.accountId]);
 
     await insertActivityLog(
       getActor(req),
       signatureData ? "edit" : "delete",
-      `Signature:${ req.auth.username } `,
+      `Signature:${req.auth.username} `,
       signatureData ? "Updated official authorized digital signatory seal" : "Cleared digital signature seal",
     );
     res.json({ success: true, signatureData });
@@ -9165,7 +9165,7 @@ const formatFormalNameValue = (value) =>
   String(value || "")
     .trim()
     .replace(/\s+/g, " ")
-    .replace(/(^|\s+)(\p{Ll})/gu, (_match, prefix, letter) => `${ prefix }${ letter.toUpperCase() } `);
+    .replace(/(^|\s+)(\p{Ll})/gu, (_match, prefix, letter) => `${prefix}${letter.toUpperCase()} `);
 
 app.put("/api/profile/credentials", async (req, res) => {
   try {
@@ -9173,7 +9173,7 @@ app.put("/api/profile/credentials", async (req, res) => {
     const normalizedContact = normalizeContactNumberInput(contact);
     if (!normalizedContact.valid) {
       return res.status(400).json({
-        error: `Contact number must contain up to ${ CONTACT_NUMBER_MAX_DIGITS } digits only.`,
+        error: `Contact number must contain up to ${CONTACT_NUMBER_MAX_DIGITS} digits only.`,
       });
     }
     const persistedContact = normalizedContact.provided ? normalizedContact.value : null;
@@ -9258,8 +9258,8 @@ full_name = COALESCE(?, full_name),
     await insertActivityLog(
       getActor(req),
       "edit",
-      `Credentials:${ nextUsername || req.auth.username } `,
-      `Updated administrator ${ updatedFields.join(", ") }, and office consultation parameters`,
+      `Credentials:${nextUsername || req.auth.username} `,
+      `Updated administrator ${updatedFields.join(", ")}, and office consultation parameters`,
     );
     res.json({
       success: true,
@@ -9357,8 +9357,8 @@ app.delete("/api/auth/sessions/other", async (req, res) => {
     await insertActivityLog(
       getActor(req),
       "revoke",
-      `Workstation:${ req.auth.username } `,
-      `Terminated ${ result.changes } other active workstation session(s)`,
+      `Workstation:${req.auth.username} `,
+      `Terminated ${result.changes} other active workstation session(s)`,
     );
 
     res.json({ success: true, terminatedCount: result.changes });
@@ -9404,7 +9404,7 @@ app.put("/api/auth/recovery/settings", async (req, res) => {
       const check = normalizeRecoveryKeyLength(rawOwn);
       if (!check.valid) {
         return res.status(400).json({
-          error: `Recovery key length must be between ${ MIN_RECOVERY_KEY_LENGTH } and ${ MAX_RECOVERY_KEY_LENGTH } characters.`,
+          error: `Recovery key length must be between ${MIN_RECOVERY_KEY_LENGTH} and ${MAX_RECOVERY_KEY_LENGTH} characters.`,
         });
       }
       await saveRecoveryKeyLengthForRole(req.auth.accountType, check.value);
@@ -9414,7 +9414,7 @@ app.put("/api/auth/recovery/settings", async (req, res) => {
       const check = normalizeRecoveryKeyLength(rawSuper);
       if (!check.valid) {
         return res.status(400).json({
-          error: `Super Admin recovery key length must be between ${ MIN_RECOVERY_KEY_LENGTH } and ${ MAX_RECOVERY_KEY_LENGTH } characters.`,
+          error: `Super Admin recovery key length must be between ${MIN_RECOVERY_KEY_LENGTH} and ${MAX_RECOVERY_KEY_LENGTH} characters.`,
         });
       }
       await saveRecoveryKeyLengthForRole("admin", check.value);
@@ -9424,7 +9424,7 @@ app.put("/api/auth/recovery/settings", async (req, res) => {
       const check = normalizeRecoveryKeyLength(rawSub);
       if (!check.valid) {
         return res.status(400).json({
-          error: `Sub Admin recovery key length must be between ${ MIN_RECOVERY_KEY_LENGTH } and ${ MAX_RECOVERY_KEY_LENGTH } characters.`,
+          error: `Sub Admin recovery key length must be between ${MIN_RECOVERY_KEY_LENGTH} and ${MAX_RECOVERY_KEY_LENGTH} characters.`,
         });
       }
       await saveRecoveryKeyLengthForRole("sub_admin", check.value);
@@ -9438,10 +9438,10 @@ app.put("/api/auth/recovery/settings", async (req, res) => {
     await insertActivityLog(
       getActor(req),
       "security",
-      `RecoveryPolicy:${ req.auth.username } `,
+      `RecoveryPolicy:${req.auth.username} `,
       isSuperAdmin
-        ? `Updated recovery key length policy(Super Admin: ${ superAdminKeyLength } chars, Sub Admin: ${ subAdminKeyLength } chars)`
-        : `Updated Sub Admin recovery key length preference to ${ subAdminKeyLength } chars`,
+        ? `Updated recovery key length policy(Super Admin: ${superAdminKeyLength} chars, Sub Admin: ${subAdminKeyLength} chars)`
+        : `Updated Sub Admin recovery key length preference to ${subAdminKeyLength} chars`,
     );
 
     return res.json({
@@ -9469,13 +9469,13 @@ app.post("/api/auth/recovery/regenerate", async (req, res) => {
     const lenCheck = normalizeRecoveryKeyLength(req.body?.recoveryKeyLength ?? req.body?.keyLength, roleDefaultLen);
     if (!lenCheck.valid) {
       return res.status(400).json({
-        error: `Recovery key length must be between ${ MIN_RECOVERY_KEY_LENGTH } and ${ MAX_RECOVERY_KEY_LENGTH } characters.`,
+        error: `Recovery key length must be between ${MIN_RECOVERY_KEY_LENGTH} and ${MAX_RECOVERY_KEY_LENGTH} characters.`,
       });
     }
 
     const tableName = req.auth.accountType === "admin" ? "admin" : "sub_admin";
     const account = await getAsync(
-      `SELECT password, totp_secret, two_factor_enabled, last_totp_step FROM ${ tableName } WHERE id = ? `,
+      `SELECT password, totp_secret, two_factor_enabled, last_totp_step FROM ${tableName} WHERE id = ? `,
       [req.auth.accountId],
     );
 
@@ -9507,8 +9507,8 @@ app.post("/api/auth/recovery/regenerate", async (req, res) => {
     await insertActivityLog(
       getActor(req),
       "security",
-      `RecoveryVault:${ req.auth.username } `,
-      `Regenerated ${ freshCodes.length } single - use emergency recovery keys(${ lenCheck.value } chars each) after dual - factor re - authentication`,
+      `RecoveryVault:${req.auth.username} `,
+      `Regenerated ${freshCodes.length} single - use emergency recovery keys(${lenCheck.value} chars each) after dual - factor re - authentication`,
     );
 
     res.json({ success: true, recoveryCodes: freshCodes, recoveryKeyLength: lenCheck.value });
@@ -9529,7 +9529,7 @@ app.post("/api/auth/2fa/migrate-init", async (req, res) => {
 
     const tableName = req.auth.accountType === "admin" ? "admin" : "sub_admin";
     const account = await getAsync(
-      `SELECT password, totp_secret, last_totp_step FROM ${ tableName } WHERE id = ? `,
+      `SELECT password, totp_secret, last_totp_step FROM ${tableName} WHERE id = ? `,
       [req.auth.accountId],
     );
 
@@ -9549,27 +9549,27 @@ app.post("/api/auth/2fa/migrate-init", async (req, res) => {
 
     const appTitle = "SVMS MFMC";
     const otpauthUrl = `otpauth://totp/${encodeURIComponent(appTitle)}:${encodeURIComponent(req.auth.username)}?secret=${newSecret}&issuer=${encodeURIComponent(appTitle)}&algorithm=SHA1&digits=6&period=30`;
-const qrCodeDataUrl = await QRCode.toDataURL(otpauthUrl, { width: 220, margin: 1 });
+    const qrCodeDataUrl = await QRCode.toDataURL(otpauthUrl, { width: 220, margin: 1 });
 
-await insertActivityLog(
-  getActor(req),
-  "security",
-  `2FA:${req.auth.username}`,
-  "Initiated authenticator 2FA device migration",
-);
+    await insertActivityLog(
+      getActor(req),
+      "security",
+      `2FA:${req.auth.username}`,
+      "Initiated authenticator 2FA device migration",
+    );
 
-res.json({
-  success: true,
-  challengeToken,
-  secret: newSecret,
-  qrCode: qrCodeDataUrl,
-  serverTimeMs: getAuthoritativeNowMs(),
-  utcSynced: authoritativeUtcSynced,
-});
+    res.json({
+      success: true,
+      challengeToken,
+      secret: newSecret,
+      qrCode: qrCodeDataUrl,
+      serverTimeMs: getAuthoritativeNowMs(),
+      utcSynced: authoritativeUtcSynced,
+    });
   } catch (error) {
-  console.error("Failed to initialize 2FA migration:", error);
-  res.status(500).json({ error: "Failed to initialize 2FA migration." });
-}
+    console.error("Failed to initialize 2FA migration:", error);
+    res.status(500).json({ error: "Failed to initialize 2FA migration." });
+  }
 });
 
 app.post("/api/auth/2fa/migrate-confirm", async (req, res) => {
@@ -10049,29 +10049,29 @@ app.post("/api/profile/photo", (req, res) => {
 app.get("/api/violations", async (req, res) => {
   try {
     return await sendCachedOrComputeJson("violations", req, res, async () => {
-    const department = req.auth.accountType === "sub_admin"
-      ? req.auth.department
-      : req.query.department?.toString();
-    const normalizedDepartment = normalizeDepartmentValue(department);
-    const departmentFilterValues = normalizedDepartment ? getLowerDepartmentFilterValues(normalizedDepartment) : [];
-    const includeComplaintViolations = req.query.include_complaints === "true";
-    const activeSchoolYear = await getActiveSchoolYearSetting();
-    const schoolYearCtx =
-      req.auth?.accountType === "admin" && includeComplaintViolations
-        ? await resolveRequestedSchoolYear(req)
-        : {
-          activeSchoolYear,
-          selectedSchoolYear: activeSchoolYear,
-          isAllYears: false,
-          isArchivedView: false,
-        };
-    const syParams = [];
-    const syClause = buildSchoolYearClause("v", schoolYearCtx, syParams);
-    const filterStudentId = String(req.query.student_id || "").trim();
-    const filterStudentNumber = String(req.query.student_number || "").trim();
+      const department = req.auth.accountType === "sub_admin"
+        ? req.auth.department
+        : req.query.department?.toString();
+      const normalizedDepartment = normalizeDepartmentValue(department);
+      const departmentFilterValues = normalizedDepartment ? getLowerDepartmentFilterValues(normalizedDepartment) : [];
+      const includeComplaintViolations = req.query.include_complaints === "true";
+      const activeSchoolYear = await getActiveSchoolYearSetting();
+      const schoolYearCtx =
+        req.auth?.accountType === "admin" && includeComplaintViolations
+          ? await resolveRequestedSchoolYear(req)
+          : {
+            activeSchoolYear,
+            selectedSchoolYear: activeSchoolYear,
+            isAllYears: false,
+            isArchivedView: false,
+          };
+      const syParams = [];
+      const syClause = buildSchoolYearClause("v", schoolYearCtx, syParams);
+      const filterStudentId = String(req.query.student_id || "").trim();
+      const filterStudentNumber = String(req.query.student_number || "").trim();
 
-    const departmentMatches = departmentFilterValues.map(() => "?").join(", ");
-    const investigatedComplaintFilter = `(
+      const departmentMatches = departmentFilterValues.map(() => "?").join(", ");
+      const investigatedComplaintFilter = `(
       v.complaint_id IS NULL
       OR EXISTS (
         SELECT 1
@@ -10079,7 +10079,7 @@ app.get("/api/violations", async (req, res) => {
         WHERE i.complaint_id = v.complaint_id
       )
     )`;
-    const latestInvJoin = `
+      const latestInvJoin = `
       LEFT JOIN students st_id ON st_id.student_id = v.student_id
       LEFT JOIN students st_num ON st_id.student_id IS NULL
         AND NULLIF(TRIM(COALESCE(v.student_number, '')), '') IS NOT NULL
@@ -10092,7 +10092,7 @@ app.get("/api/violations", async (req, res) => {
       ) inv_idx ON inv_idx.complaint_id = v.complaint_id
       LEFT JOIN investigations inv ON inv.investigation_id = inv_idx.max_inv_id
     `;
-    const violationSelect = `
+      const violationSelect = `
       SELECT v.*,
              COALESCE(v.student_id, st_id.student_id, st_num.student_id) AS resolved_student_id,
              COALESCE(NULLIF(TRIM(v.department), ''), st_id.department, st_num.department, '') AS department,
@@ -10104,41 +10104,41 @@ app.get("/api/violations", async (req, res) => {
       ${latestInvJoin}
     `;
 
-    const whereParts = [syClause];
-    const params = [schoolYearCtx.activeSchoolYear, ...syParams];
-    const deptMatchClause = `LOWER(TRIM(COALESCE(NULLIF(TRIM(v.department), ''), st_id.department, st_num.department, ''))) IN (${departmentMatches})`;
+      const whereParts = [syClause];
+      const params = [schoolYearCtx.activeSchoolYear, ...syParams];
+      const deptMatchClause = `LOWER(TRIM(COALESCE(NULLIF(TRIM(v.department), ''), st_id.department, st_num.department, ''))) IN (${departmentMatches})`;
 
-    if (normalizedDepartment) {
-      if (includeComplaintViolations) {
-        whereParts.push(deptMatchClause);
-        params.push(...departmentFilterValues);
-      } else {
-        whereParts.push(`${investigatedComplaintFilter} AND ${deptMatchClause}`);
-        params.push(...departmentFilterValues);
+      if (normalizedDepartment) {
+        if (includeComplaintViolations) {
+          whereParts.push(deptMatchClause);
+          params.push(...departmentFilterValues);
+        } else {
+          whereParts.push(`${investigatedComplaintFilter} AND ${deptMatchClause}`);
+          params.push(...departmentFilterValues);
+        }
+      } else if (!includeComplaintViolations) {
+        whereParts.push(investigatedComplaintFilter);
       }
-    } else if (!includeComplaintViolations) {
-      whereParts.push(investigatedComplaintFilter);
-    }
 
-    if (filterStudentId && filterStudentNumber) {
-      whereParts.push(
-        `(v.student_id = ? OR LOWER(TRIM(COALESCE(v.student_number, ''))) = LOWER(TRIM(?)))`,
-      );
-      params.push(filterStudentId, filterStudentNumber);
-    } else if (filterStudentId) {
-      whereParts.push(`v.student_id = ?`);
-      params.push(filterStudentId);
-    } else if (filterStudentNumber) {
-      whereParts.push(`LOWER(TRIM(COALESCE(v.student_number, ''))) = LOWER(TRIM(?))`);
-      params.push(filterStudentNumber);
-    }
+      if (filterStudentId && filterStudentNumber) {
+        whereParts.push(
+          `(v.student_id = ? OR LOWER(TRIM(COALESCE(v.student_number, ''))) = LOWER(TRIM(?)))`,
+        );
+        params.push(filterStudentId, filterStudentNumber);
+      } else if (filterStudentId) {
+        whereParts.push(`v.student_id = ?`);
+        params.push(filterStudentId);
+      } else if (filterStudentNumber) {
+        whereParts.push(`LOWER(TRIM(COALESCE(v.student_number, ''))) = LOWER(TRIM(?))`);
+        params.push(filterStudentNumber);
+      }
 
-    const sql = `${violationSelect}
+      const sql = `${violationSelect}
       WHERE ${whereParts.join(" AND ")}
       ORDER BY datetime(COALESCE(NULLIF(TRIM(v.date_of_incident), ''), v.created_at)) DESC, v.violation_id DESC`;
 
-    const rows = await allAsync(sql, params);
-    return rows;
+      const rows = await allAsync(sql, params);
+      return rows;
     });
   } catch (error) {
     console.error("/api/violations failed:", error);
@@ -11381,7 +11381,7 @@ app.post("/api/complaints", (req, res, next) => {
           is_affected_person, violation_type, complaint_details,
           date_of_incident, incident_time, incident_location, additional_remarks,
           date_filed, encoded_by, school_year
-        ) VALUES(${ Array(22).fill("?").join(", ") })`,
+        ) VALUES(${Array(22).fill("?").join(", ")})`,
       [
         isAnonymousInformant ? null : (complainantStudent?.student_id || null),
         assignedOfficerStudent?.student_id || null,
@@ -11422,7 +11422,7 @@ app.post("/api/complaints", (req, res, next) => {
       const accountTables = actorTable ? [actorTable] : ["admin", "sub_admin"];
       for (const tableName of accountTables) {
         const account = await getAsync(
-          `SELECT id FROM ${ tableName } WHERE username = ? OR email = ? `,
+          `SELECT id FROM ${tableName} WHERE username = ? OR email = ? `,
           [actorUsername, actorUsername],
         );
         if (account) {
@@ -11435,8 +11435,8 @@ app.post("/api/complaints", (req, res, next) => {
     await insertActivityLog(
       activityActor,
       "add",
-      `Complaint #${ complaintResult.lastID }`,
-      `Added new complaint for ${ complaintComplainantName }`,
+      `Complaint #${complaintResult.lastID}`,
+      `Added new complaint for ${complaintComplainantName}`,
     );
 
     if (assignedOfficerStudent) {
@@ -11457,8 +11457,8 @@ app.post("/api/complaints", (req, res, next) => {
       await insertActivityLog(
         activityActor,
         "add",
-        `Officer: ${ assignedOfficerName } `,
-        `Added officer to Complaint #${ complaintResult.lastID } — ${ assignedOfficerStudent.full_name } | ${ assignedOfficerStudent.department || "Unspecified" } `,
+        `Officer: ${assignedOfficerName} `,
+        `Added officer to Complaint #${complaintResult.lastID} — ${assignedOfficerStudent.full_name} | ${assignedOfficerStudent.department || "Unspecified"} `,
       );
     }
 
@@ -11508,8 +11508,8 @@ app.post("/api/complaints", (req, res, next) => {
       await insertActivityLog(
         activityActor,
         "add",
-        `Respondent: ${ respondentName }${ respondentStudentNumber ? ` (${respondentStudentNumber})` : "" } `,
-        `Added Respondent — ${ respondentName } | ${ respondentDepartment || "Unspecified" } `,
+        `Respondent: ${respondentName}${respondentStudentNumber ? ` (${respondentStudentNumber})` : ""} `,
+        `Added Respondent — ${respondentName} | ${respondentDepartment || "Unspecified"} `,
       );
     }
 
@@ -11564,8 +11564,8 @@ app.post("/api/complaints", (req, res, next) => {
       await insertActivityLog(
         activityActor,
         "add",
-        `Victim: ${ savedVictim.full_name }${ savedVictim.student_number ? ` (${savedVictim.student_number})` : "" } `,
-        `Added victim to Complaint #${ complaintResult.lastID } — ${ savedVictim.full_name } | ${ savedVictim.department || "Unspecified" } `,
+        `Victim: ${savedVictim.full_name}${savedVictim.student_number ? ` (${savedVictim.student_number})` : ""} `,
+        `Added victim to Complaint #${complaintResult.lastID} — ${savedVictim.full_name} | ${savedVictim.department || "Unspecified"} `,
       );
     }
 
@@ -11611,8 +11611,8 @@ app.post("/api/complaints", (req, res, next) => {
       await insertActivityLog(
         activityActor,
         "add",
-        `Witness: ${ witnessName || "Unknown witness" } `,
-        `Added witness to Complaint #${ complaintResult.lastID } — ${ witnessName || "Unknown witness" } | ${ witness.witness_role || "Outsiders" } `,
+        `Witness: ${witnessName || "Unknown witness"} `,
+        `Added witness to Complaint #${complaintResult.lastID} — ${witnessName || "Unknown witness"} | ${witness.witness_role || "Outsiders"} `,
       );
     }
 
@@ -11623,7 +11623,7 @@ app.post("/api/complaints", (req, res, next) => {
         .replace(/[\u0000-\u001f\u007f]/g, "")
         .slice(0, 255) || "evidence";
       const fileSha256 = crypto.createHash("sha256").update(file.buffer).digest("hex");
-      const diskFileName = `complaint - ${ complaintResult.lastID } -ev - ${ crypto.randomUUID() }${ extension } `;
+      const diskFileName = `complaint - ${complaintResult.lastID} -ev - ${crypto.randomUUID()}${extension} `;
       if (!fs.existsSync(EVIDENCE_STORAGE_DIR)) {
         fs.mkdirSync(EVIDENCE_STORAGE_DIR, { recursive: true });
       }
@@ -11646,8 +11646,8 @@ app.post("/api/complaints", (req, res, next) => {
       await insertActivityLog(
         activityActor,
         "add",
-        `Evidence #${ evidenceResult.lastID } `,
-        `Uploaded evidence to Complaint #${ complaintResult.lastID } — ${ fileName } (SHA - 256: ${ fileSha256.substring(0, 10) }…)`,
+        `Evidence #${evidenceResult.lastID} `,
+        `Uploaded evidence to Complaint #${complaintResult.lastID} — ${fileName} (SHA - 256: ${fileSha256.substring(0, 10)}…)`,
       );
       savedEvidenceFiles.push({
         evidence_id: evidenceResult.lastID,
@@ -11734,7 +11734,7 @@ app.post("/api/complaints/:complaintId/evidence", (req, res, next) => {
         .replace(/[\u0000-\u001f\u007f]/g, "")
         .slice(0, 255) || "evidence";
       const fileSha256 = crypto.createHash("sha256").update(file.buffer).digest("hex");
-      const diskFileName = `complaint - ${ complaintId } -ev - ${ crypto.randomUUID() }${ extension } `;
+      const diskFileName = `complaint - ${complaintId} -ev - ${crypto.randomUUID()}${extension} `;
       if (!fs.existsSync(EVIDENCE_STORAGE_DIR)) {
         fs.mkdirSync(EVIDENCE_STORAGE_DIR, { recursive: true });
       }
@@ -11748,8 +11748,8 @@ VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
       await insertActivityLog(
         actor,
         "add",
-        `Evidence #${ saved.lastID } `,
-        `Uploaded investigation evidence to Complaint #${ complaintId } — ${ fileName } (SHA - 256: ${ fileSha256.substring(0, 10) }…)`,
+        `Evidence #${saved.lastID} `,
+        `Uploaded investigation evidence to Complaint #${complaintId} — ${fileName} (SHA - 256: ${fileSha256.substring(0, 10)}…)`,
       );
       savedEvidenceFiles.push({
         evidence_id: saved.lastID,
@@ -11807,7 +11807,7 @@ app.get("/api/complaint-evidence/:evidenceId", async (req, res) => {
         `SELECT 1 AS linked
          FROM violations
          WHERE complaint_id = ?
-  AND(student_id = ? ${ violationStudentNumberColumn? ` OR ${violationStudentNumberColumn} = ?` : ""})
+  AND(student_id = ? ${violationStudentNumberColumn ? ` OR ${violationStudentNumberColumn} = ?` : ""})
          LIMIT 1`,
         violationStudentNumberColumn
           ? [evidence.complaint_id, requestedStudentId, profileStudent.student_number]
@@ -11859,7 +11859,7 @@ app.get("/api/complaint-evidence/:evidenceId", async (req, res) => {
     }
     res.set({
       "Cache-Control": "no-store",
-      "Content-Disposition": `inline; filename = "${fallbackFileName}"; filename *= UTF - 8''${ encodeURIComponent(evidence.file_name) } `,
+      "Content-Disposition": `inline; filename = "${fallbackFileName}"; filename *= UTF - 8''${encodeURIComponent(evidence.file_name)} `,
       "X-Content-Type-Options": "nosniff",
     });
     res.type(evidence.mime_type).send(payloadBuffer);
@@ -11907,8 +11907,8 @@ app.delete("/api/complaint-evidence/:evidenceId", async (req, res) => {
     await insertActivityLog(
       actor,
       "delete",
-      `Evidence #${ evidenceId } `,
-      `Deleted evidence from Complaint #${ evidence.complaint_id } — ${ evidence.file_name } `,
+      `Evidence #${evidenceId} `,
+      `Deleted evidence from Complaint #${evidence.complaint_id} — ${evidence.file_name} `,
     );
     res.json({ deleted: true, evidence_id: evidenceId });
   } catch (error) {
@@ -11920,42 +11920,42 @@ app.delete("/api/complaint-evidence/:evidenceId", async (req, res) => {
 app.get("/api/complaints", async (req, res) => {
   try {
     return await sendCachedOrComputeJson("complaints", req, res, async () => {
-    const activeSchoolYear = await getActiveSchoolYearSetting();
-    const schoolYearCtx = {
-      activeSchoolYear,
-      selectedSchoolYear: activeSchoolYear,
-      isAllYears: false,
-      isArchivedView: false,
-    };
-    const authenticatedDepartment = req.auth.accountType === "sub_admin" ? req.auth.department : null;
-    const normalizedDepartment = normalizeDepartmentValue(authenticatedDepartment || req.query.department?.toString());
-    const departmentFilterValues = normalizedDepartment
-      ? getLowerDepartmentFilterValues(normalizedDepartment)
-      : [];
-    const normalizedComplainantDepartment = authenticatedDepartment
-      ? null
-      : normalizeDepartmentValue(req.query.complainant_department?.toString());
-    const complainantDepartmentFilterValues = normalizedComplainantDepartment
-      ? getLowerDepartmentFilterValues(normalizedComplainantDepartment)
-      : [];
-    const whereClauses = [];
-    const queryValues = [];
-    const syClause = buildSchoolYearClause("c", schoolYearCtx, queryValues);
-    whereClauses.push(syClause);
-    if (complainantDepartmentFilterValues.length) {
-      whereClauses.push(
-        `LOWER(TRIM(COALESCE(c.complainant_department, ''))) IN(${ complainantDepartmentFilterValues.map(() => "?").join(", ") })`,
-      );
-      queryValues.push(...complainantDepartmentFilterValues);
-    } else if (departmentFilterValues.length) {
-      whereClauses.push(
-        buildComplaintDepartmentPredicate(departmentFilterValues, queryValues, "c", "s"),
-      );
-    }
-    const departmentWhere = whereClauses.length ? `WHERE ${ whereClauses.join(" AND ") } ` : "";
+      const activeSchoolYear = await getActiveSchoolYearSetting();
+      const schoolYearCtx = {
+        activeSchoolYear,
+        selectedSchoolYear: activeSchoolYear,
+        isAllYears: false,
+        isArchivedView: false,
+      };
+      const authenticatedDepartment = req.auth.accountType === "sub_admin" ? req.auth.department : null;
+      const normalizedDepartment = normalizeDepartmentValue(authenticatedDepartment || req.query.department?.toString());
+      const departmentFilterValues = normalizedDepartment
+        ? getLowerDepartmentFilterValues(normalizedDepartment)
+        : [];
+      const normalizedComplainantDepartment = authenticatedDepartment
+        ? null
+        : normalizeDepartmentValue(req.query.complainant_department?.toString());
+      const complainantDepartmentFilterValues = normalizedComplainantDepartment
+        ? getLowerDepartmentFilterValues(normalizedComplainantDepartment)
+        : [];
+      const whereClauses = [];
+      const queryValues = [];
+      const syClause = buildSchoolYearClause("c", schoolYearCtx, queryValues);
+      whereClauses.push(syClause);
+      if (complainantDepartmentFilterValues.length) {
+        whereClauses.push(
+          `LOWER(TRIM(COALESCE(c.complainant_department, ''))) IN(${complainantDepartmentFilterValues.map(() => "?").join(", ")})`,
+        );
+        queryValues.push(...complainantDepartmentFilterValues);
+      } else if (departmentFilterValues.length) {
+        whereClauses.push(
+          buildComplaintDepartmentPredicate(departmentFilterValues, queryValues, "c", "s"),
+        );
+      }
+      const departmentWhere = whereClauses.length ? `WHERE ${whereClauses.join(" AND ")} ` : "";
 
-    const complaints = await allAsync(
-      `SELECT c.complaint_id, c.student_id, c.complainant_name, c.complainant_gender,
+      const complaints = await allAsync(
+        `SELECT c.complaint_id, c.student_id, c.complainant_name, c.complainant_gender,
   c.complainant_student_number, c.relationship, c.complainant_role,
   c.complainant_contact, c.complainant_email, c.complainant_year_level,
   c.complainant_section, c.complainant_department,
@@ -11978,58 +11978,58 @@ app.get("/api/complaints", async (req, res) => {
        LEFT JOIN students s ON s.student_id = c.student_id
        LEFT JOIN students assigned_officer
          ON assigned_officer.student_id = c.assigned_officer_student_id
-            ${ departmentWhere }
+            ${departmentWhere}
        ORDER BY datetime(c.date_filed) DESC`
-      , [schoolYearCtx.activeSchoolYear, ...queryValues]
-    );
-
-    const complaintIds = [
-      ...new Set(complaints.map((c) => c.complaint_id).filter(Boolean)),
-    ];
-    const victimsByComplaint = new Map();
-    const witnessesByComplaint = new Map();
-    const respondentsByComplaint = new Map();
-    const latestInvestigationByComplaint = new Map();
-    const evidenceByComplaint = new Map();
-    const vIdsByComplaint = new Map();
-    const vIdsByStudentId = new Map();
-    const vIdsByStudentNum = new Map();
-
-    if (complaintIds.length > 0) {
-      const inPlaceholders = complaintIds.map(() => "?").join(", ");
-      const allViolationLinkRows = await allAsync(
-        "SELECT violation_id, complaint_id, student_id, LOWER(TRIM(COALESCE(student_number, ''))) AS norm_num FROM violations",
+        , [schoolYearCtx.activeSchoolYear, ...queryValues]
       );
-      const addVSet = (map, k, id) => {
-        if (!k && k !== 0) return;
-        let s = map.get(k);
-        if (!s) { s = new Set(); map.set(k, s); }
-        s.add(id);
-      };
-      for (const vr of allViolationLinkRows) {
-        const vid = Number(vr.violation_id);
-        if (vr.complaint_id) addVSet(vIdsByComplaint, Number(vr.complaint_id), vid);
-        if (vr.student_id) addVSet(vIdsByStudentId, Number(vr.student_id), vid);
-        if (vr.norm_num) addVSet(vIdsByStudentNum, vr.norm_num, vid);
-      }
-      const [
-        allVictims,
-        allWitnesses,
-        allRespondents,
-        allInvestigations,
-        allEvidence,
-      ] = await Promise.all([
-        allAsync(
-          `SELECT complaint_id, victim_detail_id AS victim_id, student_id, full_name AS name, student_number,
+
+      const complaintIds = [
+        ...new Set(complaints.map((c) => c.complaint_id).filter(Boolean)),
+      ];
+      const victimsByComplaint = new Map();
+      const witnessesByComplaint = new Map();
+      const respondentsByComplaint = new Map();
+      const latestInvestigationByComplaint = new Map();
+      const evidenceByComplaint = new Map();
+      const vIdsByComplaint = new Map();
+      const vIdsByStudentId = new Map();
+      const vIdsByStudentNum = new Map();
+
+      if (complaintIds.length > 0) {
+        const inPlaceholders = complaintIds.map(() => "?").join(", ");
+        const allViolationLinkRows = await allAsync(
+          "SELECT violation_id, complaint_id, student_id, LOWER(TRIM(COALESCE(student_number, ''))) AS norm_num FROM violations",
+        );
+        const addVSet = (map, k, id) => {
+          if (!k && k !== 0) return;
+          let s = map.get(k);
+          if (!s) { s = new Set(); map.set(k, s); }
+          s.add(id);
+        };
+        for (const vr of allViolationLinkRows) {
+          const vid = Number(vr.violation_id);
+          if (vr.complaint_id) addVSet(vIdsByComplaint, Number(vr.complaint_id), vid);
+          if (vr.student_id) addVSet(vIdsByStudentId, Number(vr.student_id), vid);
+          if (vr.norm_num) addVSet(vIdsByStudentNum, vr.norm_num, vid);
+        }
+        const [
+          allVictims,
+          allWitnesses,
+          allRespondents,
+          allInvestigations,
+          allEvidence,
+        ] = await Promise.all([
+          allAsync(
+            `SELECT complaint_id, victim_detail_id AS victim_id, student_id, full_name AS name, student_number,
   gender, department, year_level, section, contact_number
            FROM complaint_victim_details
-           WHERE complaint_id IN(${ inPlaceholders })
+           WHERE complaint_id IN(${inPlaceholders})
            UNION ALL
            SELECT cv.complaint_id, cv.victim_id, s.student_id, s.full_name AS name, s.student_number,
   s.gender, s.department, s.year_level, s.section, s.contactNo AS contact_number
            FROM complaint_victims cv
            JOIN students s ON s.student_id = cv.student_id
-           WHERE cv.complaint_id IN(${ inPlaceholders })
+           WHERE cv.complaint_id IN(${inPlaceholders})
              AND NOT EXISTS(
     SELECT 1
                FROM complaint_victim_details cvd
@@ -12037,10 +12037,10 @@ app.get("/api/complaints", async (req, res) => {
                  AND cvd.student_id = cv.student_id
   )
            ORDER BY victim_id`,
-          [...complaintIds, ...complaintIds],
-        ),
-        allAsync(
-          `SELECT cw.complaint_id, cw.witness_role, cw.student_id, cw.contact_info,
+            [...complaintIds, ...complaintIds],
+          ),
+          allAsync(
+            `SELECT cw.complaint_id, cw.witness_role, cw.student_id, cw.contact_info,
   COALESCE(NULLIF(TRIM(cw.department), ''), s.department) AS department,
     CASE
                     WHEN cw.witness_role = 'Students' AND s.student_id IS NOT NULL THEN s.full_name
@@ -12056,12 +12056,12 @@ app.get("/api/complaints", async (req, res) => {
                   END AS contact
            FROM complaint_witnesses cw
            LEFT JOIN students s ON s.student_id = cw.student_id
-           WHERE cw.complaint_id IN(${ inPlaceholders })
+           WHERE cw.complaint_id IN(${inPlaceholders})
            ORDER BY cw.witness_id`,
-          complaintIds,
-        ),
-        allAsync(
-          `SELECT v.complaint_id, v.violation_id, v.student_id,
+            complaintIds,
+          ),
+          allAsync(
+            `SELECT v.complaint_id, v.violation_id, v.student_id,
   COALESCE(NULLIF(s.full_name, ''), v.full_name, '') AS name,
     COALESCE(s.gender, v.gender, '') AS gender,
       COALESCE(s.year_level, v.year_level, '') AS year_level,
@@ -12071,129 +12071,129 @@ app.get("/api/complaints", async (req, res) => {
               COALESCE(s.contactNo, v.contactNo, '') AS contact_number
            FROM violations v
            LEFT JOIN students s ON s.student_id = v.student_id
-           WHERE v.complaint_id IN(${ inPlaceholders })
+           WHERE v.complaint_id IN(${inPlaceholders})
            ORDER BY v.created_at DESC`,
-          complaintIds,
-        ),
-        allAsync(
-          `SELECT * FROM investigations WHERE complaint_id IN(${ inPlaceholders }) ORDER BY investigation_id DESC`,
-          complaintIds,
-        ),
-        allAsync(
-          `SELECT complaint_id, evidence_id, file_name, mime_type, file_size, created_at
+            complaintIds,
+          ),
+          allAsync(
+            `SELECT * FROM investigations WHERE complaint_id IN(${inPlaceholders}) ORDER BY investigation_id DESC`,
+            complaintIds,
+          ),
+          allAsync(
+            `SELECT complaint_id, evidence_id, file_name, mime_type, file_size, created_at
            FROM complaint_evidence
-           WHERE complaint_id IN(${ inPlaceholders })
+           WHERE complaint_id IN(${inPlaceholders})
            ORDER BY evidence_id`,
-          complaintIds,
-        ),
-      ]);
+            complaintIds,
+          ),
+        ]);
 
-      for (const { complaint_id, ...vic } of allVictims) {
-        if (!victimsByComplaint.has(complaint_id)) victimsByComplaint.set(complaint_id, []);
-        victimsByComplaint.get(complaint_id).push(vic);
-      }
-      for (const { complaint_id, ...wit } of allWitnesses) {
-        if (!witnessesByComplaint.has(complaint_id)) witnessesByComplaint.set(complaint_id, []);
-        witnessesByComplaint.get(complaint_id).push(wit);
-      }
-      for (const { complaint_id, ...resp } of allRespondents) {
-        if (!respondentsByComplaint.has(complaint_id)) respondentsByComplaint.set(complaint_id, []);
-        const list = respondentsByComplaint.get(complaint_id);
-        if (list.length < 25) list.push(resp);
-      }
-      for (const inv of allInvestigations) {
-        if (!latestInvestigationByComplaint.has(inv.complaint_id)) {
-          latestInvestigationByComplaint.set(inv.complaint_id, inv);
+        for (const { complaint_id, ...vic } of allVictims) {
+          if (!victimsByComplaint.has(complaint_id)) victimsByComplaint.set(complaint_id, []);
+          victimsByComplaint.get(complaint_id).push(vic);
         }
-      }
-      for (const { complaint_id, ...ev } of allEvidence) {
-        if (!evidenceByComplaint.has(complaint_id)) evidenceByComplaint.set(complaint_id, []);
-        evidenceByComplaint.get(complaint_id).push(ev);
-      }
-    }
-
-    const normalized = complaints.map((complaint) => {
-      const victims = victimsByComplaint.get(complaint.complaint_id) || [];
-      const witnesses = witnessesByComplaint.get(complaint.complaint_id) || [];
-      const respondents = respondentsByComplaint.get(complaint.complaint_id) || [];
-      const storedRespondents = parseJsonArray(complaint.respondents);
-      const respondentRows = respondents.length > 0 ? respondents : storedRespondents;
-      const investigation = latestInvestigationByComplaint.get(complaint.complaint_id) || null;
-      const evidenceFiles = evidenceByComplaint.get(complaint.complaint_id) || [];
-      const fallbackStudent = complaint.student_id
-        ? {
-          full_name: complaint.student_full_name || complaint.complainant_name || "",
-          student_number: complaint.student_student_number || complaint.complainant_student_number || "",
-          gender: complaint.student_gender || complaint.complainant_gender || "",
-          contactNo: complaint.student_contactNo || complaint.complainant_contact || "",
-          year_level: complaint.student_year_level || complaint.complainant_year_level || "",
-          section: complaint.student_section || complaint.complainant_section || "",
-          department: complaint.student_department || complaint.complainant_department || "",
+        for (const { complaint_id, ...wit } of allWitnesses) {
+          if (!witnessesByComplaint.has(complaint_id)) witnessesByComplaint.set(complaint_id, []);
+          witnessesByComplaint.get(complaint_id).push(wit);
         }
-        : null;
-
-      const compVids = new Set();
-      for (const id of vIdsByComplaint.get(Number(complaint.complaint_id)) || []) compVids.add(id);
-      if (complaint.student_id) {
-        for (const id of vIdsByStudentId.get(Number(complaint.student_id)) || []) compVids.add(id);
-      }
-      for (const rawNum of [complaint.student_student_number, complaint.complainant_student_number]) {
-        const k = String(rawNum || "").trim().toLowerCase();
-        if (k) for (const id of vIdsByStudentNum.get(k) || []) compVids.add(id);
-      }
-      const complaintRecord = {
-        ...normalizeComplaintRecord(complaint),
-        violations_count: compVids.size,
-        complainant_name: complaint.complainant_name || fallbackStudent?.full_name || "",
-        complainant_student_number: complaint.complainant_student_number || fallbackStudent?.student_number || "",
-        complainant_gender: complaint.complainant_gender || fallbackStudent?.gender || "",
-        complainant_contact: complaint.complainant_contact || fallbackStudent?.contactNo || "",
-        complainant_year_level: complaint.complainant_year_level || fallbackStudent?.year_level || "",
-        complainant_section: complaint.complainant_section || fallbackStudent?.section || "",
-        complainant_department: complaint.complainant_department || fallbackStudent?.department || "",
-      };
-
-      return {
-        ...complaintRecord,
-        assigned_officer_details: complaint.assigned_officer_student_id
-          ? {
-            student_id: complaint.assigned_officer_student_id,
-            officer_name: complaint.assigned_officer || "",
-            student_number: complaint.assigned_officer_student_number || "",
-            department: complaint.assigned_officer_department || "",
+        for (const { complaint_id, ...resp } of allRespondents) {
+          if (!respondentsByComplaint.has(complaint_id)) respondentsByComplaint.set(complaint_id, []);
+          const list = respondentsByComplaint.get(complaint_id);
+          if (list.length < 25) list.push(resp);
+        }
+        for (const inv of allInvestigations) {
+          if (!latestInvestigationByComplaint.has(inv.complaint_id)) {
+            latestInvestigationByComplaint.set(inv.complaint_id, inv);
           }
-          : null,
-        case_reference_no: formatCaseReferenceNo(
-          complaint.complaint_id,
-          complaint.violation_type,
-          complaintRecord.complaint_details,
-        ),
-        investigation_status: investigation?.current_status || "Pending",
-        victims,
-        respondents: respondentRows.length > 0
-          ? respondentRows.map((r) => ({
-            violation_id: r.violation_id || null,
-            name: r.name,
-            gender: r.gender || "",
-            year_level: r.year_level || r.yearLevel || "",
-            section: r.section || "",
-            department: r.department || "",
-            investigation_status: "Under Investigation",
-            hearing_dates: [],
-            student_id: r.student_id,
-            student_number: /^RESPONDENT-/.test(r.student_number || r.studentNumber || "")
-              ? ""
-              : r.student_number || r.studentNumber || "",
-            contact_number: r.contact_number || r.contactNo || "",
-          }))
-          : [],
-        witnesses: witnesses.length > 0 ? witnesses : [],
-        investigation: investigation ? decryptInvestigationRecord(investigation) : null,
-        evidence_files: evidenceFiles,
-      };
-    });
+        }
+        for (const { complaint_id, ...ev } of allEvidence) {
+          if (!evidenceByComplaint.has(complaint_id)) evidenceByComplaint.set(complaint_id, []);
+          evidenceByComplaint.get(complaint_id).push(ev);
+        }
+      }
 
-    return normalized;
+      const normalized = complaints.map((complaint) => {
+        const victims = victimsByComplaint.get(complaint.complaint_id) || [];
+        const witnesses = witnessesByComplaint.get(complaint.complaint_id) || [];
+        const respondents = respondentsByComplaint.get(complaint.complaint_id) || [];
+        const storedRespondents = parseJsonArray(complaint.respondents);
+        const respondentRows = respondents.length > 0 ? respondents : storedRespondents;
+        const investigation = latestInvestigationByComplaint.get(complaint.complaint_id) || null;
+        const evidenceFiles = evidenceByComplaint.get(complaint.complaint_id) || [];
+        const fallbackStudent = complaint.student_id
+          ? {
+            full_name: complaint.student_full_name || complaint.complainant_name || "",
+            student_number: complaint.student_student_number || complaint.complainant_student_number || "",
+            gender: complaint.student_gender || complaint.complainant_gender || "",
+            contactNo: complaint.student_contactNo || complaint.complainant_contact || "",
+            year_level: complaint.student_year_level || complaint.complainant_year_level || "",
+            section: complaint.student_section || complaint.complainant_section || "",
+            department: complaint.student_department || complaint.complainant_department || "",
+          }
+          : null;
+
+        const compVids = new Set();
+        for (const id of vIdsByComplaint.get(Number(complaint.complaint_id)) || []) compVids.add(id);
+        if (complaint.student_id) {
+          for (const id of vIdsByStudentId.get(Number(complaint.student_id)) || []) compVids.add(id);
+        }
+        for (const rawNum of [complaint.student_student_number, complaint.complainant_student_number]) {
+          const k = String(rawNum || "").trim().toLowerCase();
+          if (k) for (const id of vIdsByStudentNum.get(k) || []) compVids.add(id);
+        }
+        const complaintRecord = {
+          ...normalizeComplaintRecord(complaint),
+          violations_count: compVids.size,
+          complainant_name: complaint.complainant_name || fallbackStudent?.full_name || "",
+          complainant_student_number: complaint.complainant_student_number || fallbackStudent?.student_number || "",
+          complainant_gender: complaint.complainant_gender || fallbackStudent?.gender || "",
+          complainant_contact: complaint.complainant_contact || fallbackStudent?.contactNo || "",
+          complainant_year_level: complaint.complainant_year_level || fallbackStudent?.year_level || "",
+          complainant_section: complaint.complainant_section || fallbackStudent?.section || "",
+          complainant_department: complaint.complainant_department || fallbackStudent?.department || "",
+        };
+
+        return {
+          ...complaintRecord,
+          assigned_officer_details: complaint.assigned_officer_student_id
+            ? {
+              student_id: complaint.assigned_officer_student_id,
+              officer_name: complaint.assigned_officer || "",
+              student_number: complaint.assigned_officer_student_number || "",
+              department: complaint.assigned_officer_department || "",
+            }
+            : null,
+          case_reference_no: formatCaseReferenceNo(
+            complaint.complaint_id,
+            complaint.violation_type,
+            complaintRecord.complaint_details,
+          ),
+          investigation_status: investigation?.current_status || "Pending",
+          victims,
+          respondents: respondentRows.length > 0
+            ? respondentRows.map((r) => ({
+              violation_id: r.violation_id || null,
+              name: r.name,
+              gender: r.gender || "",
+              year_level: r.year_level || r.yearLevel || "",
+              section: r.section || "",
+              department: r.department || "",
+              investigation_status: "Under Investigation",
+              hearing_dates: [],
+              student_id: r.student_id,
+              student_number: /^RESPONDENT-/.test(r.student_number || r.studentNumber || "")
+                ? ""
+                : r.student_number || r.studentNumber || "",
+              contact_number: r.contact_number || r.contactNo || "",
+            }))
+            : [],
+          witnesses: witnesses.length > 0 ? witnesses : [],
+          investigation: investigation ? decryptInvestigationRecord(investigation) : null,
+          evidence_files: evidenceFiles,
+        };
+      });
+
+      return normalized;
     });
   } catch (error) {
     console.error("/api/complaints failed:", error);
@@ -12238,15 +12238,15 @@ app.put("/api/complaints/:complaintId", async (req, res) => {
     }
     for (const field of updates) {
       if (typeof req.body[field] !== "string") {
-        return res.status(400).json({ error: `${ field } must be a string.` });
+        return res.status(400).json({ error: `${field} must be a string.` });
       }
       if (["complainant_name", "violation_type", "complaint_details", "date_of_incident"].includes(field) && !req.body[field].trim()) {
-        return res.status(400).json({ error: `${ field } cannot be empty.` });
+        return res.status(400).json({ error: `${field} cannot be empty.` });
       }
     }
 
     const result = await runAsync(
-      `UPDATE complaints SET ${ updates.map((field) => `${field} = ?`).join(", ") } WHERE complaint_id = ? `,
+      `UPDATE complaints SET ${updates.map((field) => `${field} = ?`).join(", ")} WHERE complaint_id = ? `,
       [
         ...updates.map((field) =>
           field === "complaint_details" || field === "additional_remarks"
@@ -12287,8 +12287,8 @@ app.put("/api/complaints/:complaintId", async (req, res) => {
     await insertActivityLog(
       getActor(req),
       "edit",
-      `Complaint #${ complaintId } `,
-      `Updated complaint record(${ updates.join(", ") }) — ${ saved?.complainant_name || "" } `,
+      `Complaint #${complaintId} `,
+      `Updated complaint record(${updates.join(", ")}) — ${saved?.complainant_name || ""} `,
     );
     res.json(normalizeComplaintRecord(saved));
   } catch (error) {
@@ -12325,17 +12325,17 @@ app.get("/api/notifications/incidents", async (req, res) => {
       unreadParams,
     );
 
-const isSummaryOnly = req.query.summary === "1" || req.query.summary === "true";
-const infractionDeptExpr = "LOWER(TRIM(COALESCE(NULLIF(TRIM(s.department), ''), NULLIF(TRIM(v.department), ''), '')))";
-const infractionDepartmentWhere = departmentFilterValues.length
-  ? `WHERE ${infractionDeptExpr} IN (${departmentFilterValues.map(() => "?").join(", ")})`
-  : "";
+    const isSummaryOnly = req.query.summary === "1" || req.query.summary === "true";
+    const infractionDeptExpr = "LOWER(TRIM(COALESCE(NULLIF(TRIM(s.department), ''), NULLIF(TRIM(v.department), ''), '')))";
+    const infractionDepartmentWhere = departmentFilterValues.length
+      ? `WHERE ${infractionDeptExpr} IN (${departmentFilterValues.map(() => "?").join(", ")})`
+      : "";
 
-if (isSummaryOnly) {
-  const summaryVParams = [...departmentFilterValues];
-  const summaryVSyClause = buildSchoolYearClause("v", activeYearCtx, summaryVParams);
-  const unreadDisciplinarySummary = await allAsync(
-    `SELECT
+    if (isSummaryOnly) {
+      const summaryVParams = [...departmentFilterValues];
+      const summaryVSyClause = buildSchoolYearClause("v", activeYearCtx, summaryVParams);
+      const unreadDisciplinarySummary = await allAsync(
+        `SELECT
            CASE
              WHEN a.acknowledged_infraction_count >= COUNT(v.violation_id) THEN 1
              ELSE 0
@@ -12365,27 +12365,27 @@ if (isSummaryOnly) {
            END
          )
          HAVING COUNT(v.violation_id) >= 3`,
-    summaryVParams,
-  );
-  const unreadDisciplinaryCount = unreadDisciplinarySummary.filter((r) => !r.is_acknowledged).length;
-  const unreadIncidentsCount = unreadRow?.count || 0;
-  return res.json({
-    summary: true,
-    active_school_year: activeSchoolYear,
-    department: normalizedDepartment || "All Departments",
-    unread_count: unreadIncidentsCount + unreadDisciplinaryCount,
-    unread_incidents_count: unreadIncidentsCount,
-    unread_disciplinary_alerts_count: unreadDisciplinaryCount,
-  });
-}
+        summaryVParams,
+      );
+      const unreadDisciplinaryCount = unreadDisciplinarySummary.filter((r) => !r.is_acknowledged).length;
+      const unreadIncidentsCount = unreadRow?.count || 0;
+      return res.json({
+        summary: true,
+        active_school_year: activeSchoolYear,
+        department: normalizedDepartment || "All Departments",
+        unread_count: unreadIncidentsCount + unreadDisciplinaryCount,
+        unread_incidents_count: unreadIncidentsCount,
+        unread_disciplinary_alerts_count: unreadDisciplinaryCount,
+      });
+    }
 
-const incidentsParams = [];
-const incidentsSyClause = buildSchoolYearClause("c", activeYearCtx, incidentsParams);
-const incidentsDeptClause = departmentFilterValues.length
-  ? ` AND ${buildIncidentNotificationDepartmentPredicate(departmentFilterValues, incidentsParams, "c", "s")}`
-  : "";
-const incidents = await allAsync(
-  `SELECT c.complaint_id, c.student_id, c.complainant_name, c.complainant_gender,
+    const incidentsParams = [];
+    const incidentsSyClause = buildSchoolYearClause("c", activeYearCtx, incidentsParams);
+    const incidentsDeptClause = departmentFilterValues.length
+      ? ` AND ${buildIncidentNotificationDepartmentPredicate(departmentFilterValues, incidentsParams, "c", "s")}`
+      : "";
+    const incidents = await allAsync(
+      `SELECT c.complaint_id, c.student_id, c.complainant_name, c.complainant_gender,
               c.complainant_student_number, c.relationship, c.complainant_role,
               c.complainant_contact, c.complainant_email, c.complainant_year_level,
               c.complainant_section, c.complainant_department,
@@ -12404,36 +12404,36 @@ const incidents = await allAsync(
        WHERE ${incidentsSyClause}${incidentsDeptClause}
        ORDER BY datetime(c.date_filed) DESC
        LIMIT 50`,
-  incidentsParams
-);
+      incidentsParams
+    );
 
-const incidentComplaintIds = [
-  ...new Set(incidents.map((item) => item.complaint_id).filter(Boolean)),
-];
-const evidenceByComplaint = new Map();
-const respondentsByComplaint = new Map();
-const victimsByComplaint = new Map();
-const witnessesByComplaint = new Map();
-const latestInvestigationByComplaint = new Map();
+    const incidentComplaintIds = [
+      ...new Set(incidents.map((item) => item.complaint_id).filter(Boolean)),
+    ];
+    const evidenceByComplaint = new Map();
+    const respondentsByComplaint = new Map();
+    const victimsByComplaint = new Map();
+    const witnessesByComplaint = new Map();
+    const latestInvestigationByComplaint = new Map();
 
-if (incidentComplaintIds.length > 0) {
-  const inPlaceholders = incidentComplaintIds.map(() => "?").join(", ");
-  const [
-    allEvidence,
-    allRespondents,
-    allVictims,
-    allWitnesses,
-    allInvestigations,
-  ] = await Promise.all([
-    allAsync(
-      `SELECT complaint_id, evidence_id, file_name, mime_type, file_size, created_at
+    if (incidentComplaintIds.length > 0) {
+      const inPlaceholders = incidentComplaintIds.map(() => "?").join(", ");
+      const [
+        allEvidence,
+        allRespondents,
+        allVictims,
+        allWitnesses,
+        allInvestigations,
+      ] = await Promise.all([
+        allAsync(
+          `SELECT complaint_id, evidence_id, file_name, mime_type, file_size, created_at
            FROM complaint_evidence
            WHERE complaint_id IN (${inPlaceholders})
            ORDER BY evidence_id`,
-      incidentComplaintIds,
-    ),
-    allAsync(
-      `SELECT v.complaint_id, v.violation_id, v.student_id,
+          incidentComplaintIds,
+        ),
+        allAsync(
+          `SELECT v.complaint_id, v.violation_id, v.student_id,
                   COALESCE(NULLIF(s.full_name, ''), v.full_name, '') AS name,
                   COALESCE(NULLIF(TRIM(s.department), ''), NULLIF(TRIM(v.department), ''), '') AS department,
                   COALESCE(s.section, v.section, '') AS section,
@@ -12449,105 +12449,105 @@ if (incidentComplaintIds.length > 0) {
            )
            WHERE v.complaint_id IN (${inPlaceholders})
            ORDER BY v.created_at DESC`,
-      incidentComplaintIds,
-    ),
-    allAsync(
-      `SELECT complaint_id, full_name AS name, student_number, department, section
+          incidentComplaintIds,
+        ),
+        allAsync(
+          `SELECT complaint_id, full_name AS name, student_number, department, section
            FROM complaint_victim_details
            WHERE complaint_id IN (${inPlaceholders})
            ORDER BY victim_detail_id`,
-      incidentComplaintIds,
-    ),
-    allAsync(
-      `SELECT complaint_id, witness_name AS name, witness_role, department, contact_info
+          incidentComplaintIds,
+        ),
+        allAsync(
+          `SELECT complaint_id, witness_name AS name, witness_role, department, contact_info
            FROM complaint_witnesses
            WHERE complaint_id IN (${inPlaceholders})
            ORDER BY witness_id`,
-      incidentComplaintIds,
-    ),
-    allAsync(
-      `SELECT complaint_id, current_status, investigation_id
+          incidentComplaintIds,
+        ),
+        allAsync(
+          `SELECT complaint_id, current_status, investigation_id
            FROM investigations
            WHERE complaint_id IN (${inPlaceholders})
            ORDER BY investigation_id DESC`,
-      incidentComplaintIds,
-    ),
-  ]);
+          incidentComplaintIds,
+        ),
+      ]);
 
-  for (const { complaint_id, ...ev } of allEvidence) {
-    if (!evidenceByComplaint.has(complaint_id)) evidenceByComplaint.set(complaint_id, []);
-    evidenceByComplaint.get(complaint_id).push(ev);
-  }
-  for (const { complaint_id, ...resp } of allRespondents) {
-    if (!respondentsByComplaint.has(complaint_id)) respondentsByComplaint.set(complaint_id, []);
-    respondentsByComplaint.get(complaint_id).push(resp);
-  }
-  for (const { complaint_id, ...vic } of allVictims) {
-    if (!victimsByComplaint.has(complaint_id)) victimsByComplaint.set(complaint_id, []);
-    victimsByComplaint.get(complaint_id).push(vic);
-  }
-  for (const { complaint_id, ...wit } of allWitnesses) {
-    if (!witnessesByComplaint.has(complaint_id)) witnessesByComplaint.set(complaint_id, []);
-    witnessesByComplaint.get(complaint_id).push(wit);
-  }
-  for (const inv of allInvestigations) {
-    if (!latestInvestigationByComplaint.has(inv.complaint_id)) {
-      latestInvestigationByComplaint.set(inv.complaint_id, inv);
+      for (const { complaint_id, ...ev } of allEvidence) {
+        if (!evidenceByComplaint.has(complaint_id)) evidenceByComplaint.set(complaint_id, []);
+        evidenceByComplaint.get(complaint_id).push(ev);
+      }
+      for (const { complaint_id, ...resp } of allRespondents) {
+        if (!respondentsByComplaint.has(complaint_id)) respondentsByComplaint.set(complaint_id, []);
+        respondentsByComplaint.get(complaint_id).push(resp);
+      }
+      for (const { complaint_id, ...vic } of allVictims) {
+        if (!victimsByComplaint.has(complaint_id)) victimsByComplaint.set(complaint_id, []);
+        victimsByComplaint.get(complaint_id).push(vic);
+      }
+      for (const { complaint_id, ...wit } of allWitnesses) {
+        if (!witnessesByComplaint.has(complaint_id)) witnessesByComplaint.set(complaint_id, []);
+        witnessesByComplaint.get(complaint_id).push(wit);
+      }
+      for (const inv of allInvestigations) {
+        if (!latestInvestigationByComplaint.has(inv.complaint_id)) {
+          latestInvestigationByComplaint.set(inv.complaint_id, inv);
+        }
+      }
     }
-  }
-}
 
-const detailedIncidents = incidents.map((item) => {
-  const evidenceFiles = evidenceByComplaint.get(item.complaint_id) || [];
-  const allComplaintRespondents = respondentsByComplaint.get(item.complaint_id) || [];
-  const allComplaintVictims = victimsByComplaint.get(item.complaint_id) || [];
-  const allComplaintWitnesses = witnessesByComplaint.get(item.complaint_id) || [];
-  const investigation = latestInvestigationByComplaint.get(item.complaint_id);
+    const detailedIncidents = incidents.map((item) => {
+      const evidenceFiles = evidenceByComplaint.get(item.complaint_id) || [];
+      const allComplaintRespondents = respondentsByComplaint.get(item.complaint_id) || [];
+      const allComplaintVictims = victimsByComplaint.get(item.complaint_id) || [];
+      const allComplaintWitnesses = witnessesByComplaint.get(item.complaint_id) || [];
+      const investigation = latestInvestigationByComplaint.get(item.complaint_id);
 
-  const scopedRespondents = normalizedDepartment
-    ? allComplaintRespondents.filter((r) => departmentGroup(r.department) === departmentGroup(normalizedDepartment))
-    : allComplaintRespondents;
-  const respondents = isSubAdmin && scopedRespondents.length > 0 ? scopedRespondents : allComplaintRespondents;
-  const victims = isSubAdmin && normalizedDepartment
-    ? allComplaintVictims.filter((v) => !v.department || departmentGroup(v.department) === departmentGroup(normalizedDepartment))
-    : allComplaintVictims;
-  const witnesses = isSubAdmin && normalizedDepartment
-    ? allComplaintWitnesses.filter((w) => !w.department || departmentGroup(w.department) === departmentGroup(normalizedDepartment))
-    : allComplaintWitnesses;
+      const scopedRespondents = normalizedDepartment
+        ? allComplaintRespondents.filter((r) => departmentGroup(r.department) === departmentGroup(normalizedDepartment))
+        : allComplaintRespondents;
+      const respondents = isSubAdmin && scopedRespondents.length > 0 ? scopedRespondents : allComplaintRespondents;
+      const victims = isSubAdmin && normalizedDepartment
+        ? allComplaintVictims.filter((v) => !v.department || departmentGroup(v.department) === departmentGroup(normalizedDepartment))
+        : allComplaintVictims;
+      const witnesses = isSubAdmin && normalizedDepartment
+        ? allComplaintWitnesses.filter((w) => !w.department || departmentGroup(w.department) === departmentGroup(normalizedDepartment))
+        : allComplaintWitnesses;
 
-  const respondentDept = respondents.find((r) => String(r.department || "").trim())?.department || "";
-  const victimDept = victims.find((v) => String(v.department || "").trim())?.department || "";
-  const rawDept =
-    respondentDept ||
-    victimDept ||
-    item.complainant_department ||
-    item.student_department ||
-    "General";
-  const dept = normalizedDepartment || normalizeDepartmentValue(rawDept) || rawDept;
-  const decryptedDetails = decryptVaultText(item.complaint_details);
-  const decryptedRemarks = decryptVaultText(item.additional_remarks);
-  return {
-    ...item,
-    complaint_details: decryptedDetails,
-    additional_remarks: decryptedRemarks,
-    department: dept,
-    case_reference_no: formatCaseReferenceNo(
-      item.complaint_id,
-      item.violation_type,
-      decryptedDetails,
-    ),
-    investigation_status: investigation?.current_status || "Pending",
-    evidence_files: evidenceFiles,
-    respondents,
-    victims,
-    witnesses,
-  };
-});
+      const respondentDept = respondents.find((r) => String(r.department || "").trim())?.department || "";
+      const victimDept = victims.find((v) => String(v.department || "").trim())?.department || "";
+      const rawDept =
+        respondentDept ||
+        victimDept ||
+        item.complainant_department ||
+        item.student_department ||
+        "General";
+      const dept = normalizedDepartment || normalizeDepartmentValue(rawDept) || rawDept;
+      const decryptedDetails = decryptVaultText(item.complaint_details);
+      const decryptedRemarks = decryptVaultText(item.additional_remarks);
+      return {
+        ...item,
+        complaint_details: decryptedDetails,
+        additional_remarks: decryptedRemarks,
+        department: dept,
+        case_reference_no: formatCaseReferenceNo(
+          item.complaint_id,
+          item.violation_type,
+          decryptedDetails,
+        ),
+        investigation_status: investigation?.current_status || "Pending",
+        evidence_files: evidenceFiles,
+        respondents,
+        victims,
+        witnesses,
+      };
+    });
 
-const discParams = [...departmentFilterValues];
-const discSyClause = buildSchoolYearClause("v", activeYearCtx, discParams);
-const rawDisciplinaryRows = await allAsync(
-  `SELECT 
+    const discParams = [...departmentFilterValues];
+    const discSyClause = buildSchoolYearClause("v", activeYearCtx, discParams);
+    const rawDisciplinaryRows = await allAsync(
+      `SELECT 
         COALESCE(s.student_id, v.student_id) AS student_id,
         COALESCE(s.student_number, v.student_number) AS student_number,
         COALESCE(s.full_name, v.full_name) AS student_name,
@@ -12593,64 +12593,221 @@ const rawDisciplinaryRows = await allAsync(
       )
       HAVING COUNT(v.violation_id) >= 3
       ORDER BY is_acknowledged ASC, infraction_count DESC, datetime(MAX(v.created_at)) DESC`,
-  discParams
-);
+      discParams
+    );
 
-const detailedDisciplinaryAlerts = await Promise.all(rawDisciplinaryRows.map(async (row) => {
-  const svParams = [];
-  let identityClause = "";
-  if (row.student_id != null) {
-    identityClause = "v.student_id = ?";
-    svParams.push(row.student_id);
-  } else if (row.student_number && String(row.student_number).trim()) {
-    identityClause = "v.student_id IS NULL AND LOWER(TRIM(COALESCE(v.student_number, ''))) = LOWER(TRIM(?))";
-    svParams.push(String(row.student_number).trim());
-  } else {
-    identityClause =
-      "v.student_id IS NULL AND NULLIF(TRIM(COALESCE(v.student_number, '')), '') IS NULL AND LOWER(TRIM(COALESCE(v.full_name, ''))) = LOWER(TRIM(?))";
-    svParams.push(String(row.student_name || "").trim());
-  }
-  const svSyClause = buildSchoolYearClause("v", activeYearCtx, svParams);
-  let svDeptClause = "";
-  if (departmentFilterValues.length > 0) {
-    svDeptClause = ` AND (NULLIF(TRIM(COALESCE(v.department, '')), '') IS NULL OR LOWER(TRIM(v.department)) IN (${departmentFilterValues.map(() => "?").join(", ")}))`;
-    svParams.push(...departmentFilterValues);
-  }
-  const studentViolations = await allAsync(
-    `SELECT v.violation_id, v.violation_type, v.specific_violation, v.sanction, v.status,
+    const detailedDisciplinaryAlerts = await Promise.all(rawDisciplinaryRows.map(async (row) => {
+      const svParams = [];
+      let identityClause = "";
+      if (row.student_id != null) {
+        identityClause = "v.student_id = ?";
+        svParams.push(row.student_id);
+      } else if (row.student_number && String(row.student_number).trim()) {
+        identityClause = "v.student_id IS NULL AND LOWER(TRIM(COALESCE(v.student_number, ''))) = LOWER(TRIM(?))";
+        svParams.push(String(row.student_number).trim());
+      } else {
+        identityClause =
+          "v.student_id IS NULL AND NULLIF(TRIM(COALESCE(v.student_number, '')), '') IS NULL AND LOWER(TRIM(COALESCE(v.full_name, ''))) = LOWER(TRIM(?))";
+        svParams.push(String(row.student_name || "").trim());
+      }
+      const svSyClause = buildSchoolYearClause("v", activeYearCtx, svParams);
+      let svDeptClause = "";
+      if (departmentFilterValues.length > 0) {
+        svDeptClause = ` AND (NULLIF(TRIM(COALESCE(v.department, '')), '') IS NULL OR LOWER(TRIM(v.department)) IN (${departmentFilterValues.map(() => "?").join(", ")}))`;
+        svParams.push(...departmentFilterValues);
+      }
+      const studentViolations = await allAsync(
+        `SELECT v.violation_id, v.violation_type, v.specific_violation, v.sanction, v.status,
                 v.date_of_incident, v.created_at
          FROM violations v
          WHERE (${identityClause})
            AND ${svSyClause}
            AND ${buildActiveUnresolvedViolationClause("v")}${svDeptClause}
          ORDER BY datetime(v.date_of_incident) DESC, v.violation_id DESC`,
-    svParams
-  );
+        svParams
+      );
 
-  return {
-    ...row,
-    department: normalizedDepartment || normalizeDepartmentValue(row.department) || row.department || "General",
-    violations: studentViolations,
-  };
-}));
+      return {
+        ...row,
+        department: normalizedDepartment || normalizeDepartmentValue(row.department) || row.department || "General",
+        violations: studentViolations,
+      };
+    }));
 
-const unreadDisciplinaryCount = detailedDisciplinaryAlerts.filter((a) => !a.is_acknowledged).length;
-const unreadIncidentsCount = unreadRow?.count || 0;
+    const unreadDisciplinaryCount = detailedDisciplinaryAlerts.filter((a) => !a.is_acknowledged).length;
+    const unreadIncidentsCount = unreadRow?.count || 0;
 
-res.json({
-  active_school_year: activeSchoolYear,
-  department: normalizedDepartment || "All Departments",
-  unread_count: unreadIncidentsCount + unreadDisciplinaryCount,
-  unread_incidents_count: unreadIncidentsCount,
-  unread_disciplinary_alerts_count: unreadDisciplinaryCount,
-  total_count: incidents.length + detailedDisciplinaryAlerts.length,
-  incidents: detailedIncidents,
-  disciplinary_alerts: detailedDisciplinaryAlerts,
-});
+    res.json({
+      active_school_year: activeSchoolYear,
+      department: normalizedDepartment || "All Departments",
+      unread_count: unreadIncidentsCount + unreadDisciplinaryCount,
+      unread_incidents_count: unreadIncidentsCount,
+      unread_disciplinary_alerts_count: unreadDisciplinaryCount,
+      total_count: incidents.length + detailedDisciplinaryAlerts.length,
+      incidents: detailedIncidents,
+      disciplinary_alerts: detailedDisciplinaryAlerts,
+    });
   } catch (error) {
-  console.error("/api/notifications/incidents failed:", error);
-  res.status(500).json({ error: "Failed to load incident notifications." });
-}
+    console.error("/api/notifications/incidents failed:", error);
+    res.status(500).json({ error: "Failed to load incident notifications." });
+  }
+});
+
+app.get("/api/notifications/sidebar-summary", async (req, res) => {
+  try {
+    const scope = resolveNotificationDepartmentScope(req);
+    if (scope.error) {
+      return res.status(scope.status || 403).json({ error: scope.error });
+    }
+    return await sendCachedOrComputeJson("sidebar_summary", req, res, async () => {
+      const { normalizedDepartment, departmentFilterValues } = scope;
+      const activeSchoolYear = await getActiveSchoolYearSetting();
+      const activeYearCtx = {
+        activeSchoolYear,
+        selectedSchoolYear: activeSchoolYear,
+        isAllYears: false,
+        isArchivedView: false,
+      };
+      const deptOrder = [
+        { department: "Elementary", short: "EL" },
+        { department: "Junior High School", short: "JH" },
+        { department: "Senior High School", short: "SH" },
+        { department: "College", short: "CO" },
+      ];
+      const syParams = [];
+      const syClause = buildSchoolYearClause("v", activeYearCtx, syParams);
+      const deptClause = departmentFilterValues.length
+        ? ` AND LOWER(TRIM(COALESCE(NULLIF(TRIM(v.department), ''), st_id.department, st_num.department, ''))) IN (${departmentFilterValues.map(() => "?").join(", ")})`
+        : "";
+
+      const rows = await allAsync(
+        `SELECT
+           v.violation_id,
+           v.complaint_id,
+           v.student_id,
+           COALESCE(NULLIF(TRIM(st_id.student_number), ''), NULLIF(TRIM(st_num.student_number), ''), v.student_number, '') AS student_number,
+           COALESCE(NULLIF(TRIM(st_id.full_name), ''), NULLIF(TRIM(st_num.full_name), ''), v.full_name, '') AS full_name,
+           COALESCE(NULLIF(TRIM(st_id.department), ''), NULLIF(TRIM(st_num.department), ''), v.department, '') AS student_or_v_dept,
+           COALESCE(NULLIF(TRIM(v.department), ''), st_id.department, st_num.department, '') AS raw_v_dept,
+           c.complainant_department AS complainant_department,
+           v.violation_type,
+           v.specific_violation,
+           v.date_of_incident,
+           v.created_at,
+           v.status,
+           v.date_resolved,
+           inv.investigation_id AS investigation_id,
+           inv.current_status AS investigation_status,
+           inv.date_resolved AS investigation_date_resolved
+         FROM violations v
+         LEFT JOIN students st_id ON st_id.student_id = v.student_id
+         LEFT JOIN students st_num ON st_id.student_id IS NULL
+           AND NULLIF(TRIM(COALESCE(v.student_number, '')), '') IS NOT NULL
+           AND LOWER(TRIM(st_num.student_number)) = LOWER(TRIM(v.student_number))
+         LEFT JOIN complaints c ON c.complaint_id = v.complaint_id
+         LEFT JOIN (
+           SELECT complaint_id, MAX(investigation_id) AS max_inv_id
+           FROM investigations
+           WHERE complaint_id IS NOT NULL
+           GROUP BY complaint_id
+         ) inv_idx ON inv_idx.complaint_id = v.complaint_id
+         LEFT JOIN investigations inv ON inv.investigation_id = inv_idx.max_inv_id
+         WHERE ${syClause}${deptClause}`,
+        [...syParams, ...departmentFilterValues],
+      );
+
+      const isClosedRow = (r) => {
+        const eff = String(r.investigation_status || r.status || "").trim().toLowerCase();
+        if (eff.includes("resolve") || eff.includes("close") || eff.includes("complete") || eff.includes("dismiss")) {
+          return true;
+        }
+        return Boolean((r.date_resolved && String(r.date_resolved).trim()) || (r.investigation_date_resolved && String(r.investigation_date_resolved).trim()));
+      };
+
+      const seenViolationKeys = new Set();
+      const vByDeptCounts = new Map();
+      const iByDeptCounts = new Map();
+      let vTotalCount = 0;
+      let iTotalCount = 0;
+
+      for (const row of rows) {
+        if (isClosedRow(row)) continue;
+
+        const studentNum = String(row.student_number || "").trim();
+        const fullName = String(row.full_name || "").trim();
+        const normStudent = (studentNum.toLowerCase() || fullName.replace(/\s+/g, " ").toLowerCase());
+        const resolvedDept = normalizeDepartmentValue(row.student_or_v_dept) || normalizedDepartment || "";
+        const violationText = [row.violation_type, row.specific_violation]
+          .filter(Boolean)
+          .map(String)
+          .join(" - ")
+          .trim()
+          .replace(/\s+/g, " ")
+          .toLowerCase();
+        const dateStr = String(row.date_of_incident || row.created_at || "").trim().slice(0, 10);
+
+        if (resolvedDept && (!normalizedDepartment || resolvedDept === normalizedDepartment)) {
+          const dedupeKey = `${normStudent}|${resolvedDept.toLowerCase()}|${violationText}|${dateStr}`;
+          if (!seenViolationKeys.has(dedupeKey)) {
+            seenViolationKeys.add(dedupeKey);
+            vTotalCount += 1;
+            vByDeptCounts.set(resolvedDept, (vByDeptCounts.get(resolvedDept) ?? 0) + 1);
+          }
+        }
+
+        const complaintId = Number(row.complaint_id);
+        if (Number.isInteger(complaintId) && complaintId >= 1 && !row.investigation_id) {
+          const invDept =
+            normalizeDepartmentValue(row.raw_v_dept || row.student_or_v_dept || row.complainant_department) ||
+            normalizedDepartment ||
+            "";
+          if (invDept && (!normalizedDepartment || invDept === normalizedDepartment)) {
+            iTotalCount += 1;
+            iByDeptCounts.set(invDept, (iByDeptCounts.get(invDept) ?? 0) + 1);
+          }
+        }
+      }
+
+      const buildByDept = (countsMap) =>
+        deptOrder
+          .filter(({ department }) => !normalizedDepartment || department === normalizedDepartment)
+          .map(({ department, short }) => ({
+            department,
+            short,
+            count: countsMap.get(department) ?? 0,
+          }))
+          .filter((item) => item.count > 0);
+
+      const combinedByDept = deptOrder
+        .filter(({ department }) => !normalizedDepartment || department === normalizedDepartment)
+        .map(({ department, short }) => {
+          const violationsCount = vByDeptCounts.get(department) ?? 0;
+          const investigationsCount = iByDeptCounts.get(department) ?? 0;
+          return {
+            department,
+            short,
+            violationsCount,
+            investigationsCount,
+            totalCount: violationsCount + investigationsCount,
+          };
+        });
+
+      return {
+        violations: {
+          total: vTotalCount,
+          byDept: buildByDept(vByDeptCounts),
+        },
+        investigations: {
+          total: iTotalCount,
+          byDept: buildByDept(iByDeptCounts),
+        },
+        combinedByDept,
+      };
+    });
+  } catch (error) {
+    console.error("/api/notifications/sidebar-summary failed:", error);
+    res.status(500).json({ error: "Failed to load sidebar notification summary." });
+  }
 });
 
 app.post("/api/notifications/incidents/:complaintId/review", async (req, res) => {
@@ -12697,45 +12854,45 @@ app.post("/api/notifications/incidents/:complaintId/review", async (req, res) =>
       }
     }
 
-      const nextReviewed = req.body?.is_reviewed !== undefined ? (req.body.is_reviewed ? 1 : 0) : 1;
-      const reviewedAt = nextReviewed ? new Date().toISOString() : null;
-      const reviewedBy = nextReviewed ? (req.auth.username || "Staff") : null;
+    const nextReviewed = req.body?.is_reviewed !== undefined ? (req.body.is_reviewed ? 1 : 0) : 1;
+    const reviewedAt = nextReviewed ? new Date().toISOString() : null;
+    const reviewedBy = nextReviewed ? (req.auth.username || "Staff") : null;
 
-      await runAsync(
-        `UPDATE complaints SET is_reviewed = ?, reviewed_at = ?, reviewed_by = ? WHERE complaint_id = ?`,
-        [nextReviewed, reviewedAt, reviewedBy, complaintId]
-      );
+    await runAsync(
+      `UPDATE complaints SET is_reviewed = ?, reviewed_at = ?, reviewed_by = ? WHERE complaint_id = ?`,
+      [nextReviewed, reviewedAt, reviewedBy, complaintId]
+    );
 
-      let activityActor = null;
-      if (req.auth.accountType === "admin") {
-        const admin = await getAsync("SELECT id FROM admin WHERE username = ?", [req.auth.username]);
-        if (admin) activityActor = { adminId: admin.id };
-      } else if (req.auth.accountType === "sub_admin") {
-        const sub = await getAsync("SELECT id FROM sub_admin WHERE username = ?", [req.auth.username]);
-        if (sub) activityActor = { subAdminId: sub.id };
-      }
-
-      await insertActivityLog(
-        activityActor,
-        "update",
-        `Incident Report #${complaintId}`,
-        nextReviewed
-          ? `Reviewed incident report #${complaintId} (${complaint.complainant_name})`
-          : `Marked incident report #${complaintId} as pending review`
-      );
-
-      res.json({
-        success: true,
-        complaint_id: complaintId,
-        is_reviewed: nextReviewed,
-        reviewed_at: reviewedAt,
-        reviewed_by: reviewedBy,
-      });
-    } catch (error) {
-      console.error("/api/notifications/incidents/:complaintId/review failed:", error);
-      res.status(500).json({ error: "Failed to update review status." });
+    let activityActor = null;
+    if (req.auth.accountType === "admin") {
+      const admin = await getAsync("SELECT id FROM admin WHERE username = ?", [req.auth.username]);
+      if (admin) activityActor = { adminId: admin.id };
+    } else if (req.auth.accountType === "sub_admin") {
+      const sub = await getAsync("SELECT id FROM sub_admin WHERE username = ?", [req.auth.username]);
+      if (sub) activityActor = { subAdminId: sub.id };
     }
-  });
+
+    await insertActivityLog(
+      activityActor,
+      "update",
+      `Incident Report #${complaintId}`,
+      nextReviewed
+        ? `Reviewed incident report #${complaintId} (${complaint.complainant_name})`
+        : `Marked incident report #${complaintId} as pending review`
+    );
+
+    res.json({
+      success: true,
+      complaint_id: complaintId,
+      is_reviewed: nextReviewed,
+      reviewed_at: reviewedAt,
+      reviewed_by: reviewedBy,
+    });
+  } catch (error) {
+    console.error("/api/notifications/incidents/:complaintId/review failed:", error);
+    res.status(500).json({ error: "Failed to update review status." });
+  }
+});
 
 app.post("/api/notifications/incidents/mark-all-read", async (req, res) => {
   try {
@@ -12781,8 +12938,8 @@ app.post("/api/notifications/incidents/mark-all-read", async (req, res) => {
     await insertActivityLog(
       getActor(req),
       "edit",
-      `Incident Notifications(${ normalizedDepartment || "All Departments"})`,
-      `Marked ${ markResult?.changes || 0 } incident complaint notification(s) as reviewed`,
+      `Incident Notifications(${normalizedDepartment || "All Departments"})`,
+      `Marked ${markResult?.changes || 0} incident complaint notification(s) as reviewed`,
     );
 
     res.json({ success: true, reviewed_at: reviewedAt, reviewed_by: reviewedBy });
@@ -12872,8 +13029,8 @@ acknowledged_infraction_count = excluded.acknowledged_infraction_count,
     await insertActivityLog(
       activityActor,
       isAcknowledged ? "acknowledge" : "unacknowledge",
-      `Disciplinary Alert: ${ studentIdentifier } `,
-      `${ isAcknowledged ? "Acknowledged" : "Reverted acknowledgment of" } 3 + infractions alert for ${ studentIdentifier }`
+      `Disciplinary Alert: ${studentIdentifier} `,
+      `${isAcknowledged ? "Acknowledged" : "Reverted acknowledgment of"} 3 + infractions alert for ${studentIdentifier}`
     );
 
     res.json({
@@ -12959,8 +13116,8 @@ acknowledged_infraction_count = excluded.acknowledged_infraction_count,
     await insertActivityLog(
       getActor(req),
       "edit",
-      `Disciplinary Alerts(${ normalizedDepartment || "All Departments"})`,
-      `Marked ${ rows.length } disciplinary alert(s) as acknowledged`,
+      `Disciplinary Alerts(${normalizedDepartment || "All Departments"})`,
+      `Marked ${rows.length} disciplinary alert(s) as acknowledged`,
     );
 
     res.json({ success: true, updated_count: rows.length, reviewed_at: reviewedAt, reviewed_by: reviewedBy });
@@ -12987,7 +13144,7 @@ const formatLocalIsoDate = (dateObj) => {
   const yr = dateObj.getFullYear();
   const mo = String(dateObj.getMonth() + 1).padStart(2, "0");
   const day = String(dateObj.getDate()).padStart(2, "0");
-  return `${ yr } -${ mo } -${ day } `;
+  return `${yr} -${mo} -${day} `;
 };
 
 const computeCatholicEaster = (year) => {
@@ -13026,15 +13183,15 @@ const buildPhilippineHolidaysForCalendarYear = (year) => {
     [12, 30, "Rizal Day", "Regular Holiday"],
     [12, 31, "Last Day of the Year", "Special Non-Working Day"],
   ].map(([mo, day, title, kind]) => ({
-    id: `holiday - ${ year } -${ pad2(mo) } -${ pad2(day) } `,
+    id: `holiday - ${year} -${pad2(mo)} -${pad2(day)} `,
     category: "holiday",
     event_type: kind,
     title,
-    event_date: `${ year } -${ pad2(mo) } -${ pad2(day) } `,
+    event_date: `${year} -${pad2(mo)} -${pad2(day)} `,
     event_time: "",
     venue: "Nationwide (Philippines)",
     department: "All Departments",
-    notes: `${ kind } — Avoid scheduling hearings or regular conferences.`,
+    notes: `${kind} — Avoid scheduling hearings or regular conferences.`,
   }));
 
   // National Heroes Day (Last Monday of August)
@@ -13043,7 +13200,7 @@ const buildPhilippineHolidaysForCalendarYear = (year) => {
   const offsetToMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
   const heroesDate = new Date(year, 7, 31 - offsetToMonday);
   fixedHolidays.push({
-    id: `holiday - ${ year } -heroes`,
+    id: `holiday - ${year} -heroes`,
     category: "holiday",
     event_type: "Regular Holiday",
     title: "National Heroes Day",
@@ -13063,7 +13220,7 @@ const buildPhilippineHolidaysForCalendarYear = (year) => {
   ]) {
     const d = new Date(easter.getFullYear(), easter.getMonth(), easter.getDate() + deltaDays);
     fixedHolidays.push({
-      id: `holiday - ${ year } -hw - ${ deltaDays } `,
+      id: `holiday - ${year} -hw - ${deltaDays} `,
       category: "holiday",
       event_type: kind,
       title,
@@ -13071,7 +13228,7 @@ const buildPhilippineHolidaysForCalendarYear = (year) => {
       event_time: "",
       venue: "Nationwide (Philippines)",
       department: "All Departments",
-      notes: `${ kind } — Holy Week observance.`,
+      notes: `${kind} — Holy Week observance.`,
     });
   }
   return fixedHolidays;
@@ -13081,8 +13238,8 @@ const buildPhilippineHolidaysForSchoolYear = (schoolYear) => {
   const match = /^(\d{4})-(\d{4})$/.exec(String(schoolYear || "").trim());
   const startYr = match ? Number(match[1]) : new Date().getFullYear();
   const endYr = match ? Number(match[2]) : startYr + 1;
-  const rangeStart = `${ startYr }-06-01`;
-  const rangeEnd = `${ endYr }-05 - 31`;
+  const rangeStart = `${startYr}-06-01`;
+  const rangeEnd = `${endYr}-05 - 31`;
   const all = [
     ...buildPhilippineHolidaysForCalendarYear(startYr),
     ...buildPhilippineHolidaysForCalendarYear(endYr),
@@ -13098,60 +13255,60 @@ const buildAcademicMilestonesForYear = (schoolYear) => {
   if (startYr >= 2026) {
     return [
       {
-        id: `milestone - ${ schoolYear } -t1 - start`,
+        id: `milestone - ${schoolYear} -t1 - start`,
         category: "academic",
-        title: `DepEd SY ${ schoolYear }: 1st Term Begins(Three - Term Calendar)`,
-        event_date: `${ startYr }-06 -08`,
+        title: `DepEd SY ${schoolYear}: 1st Term Begins(Three - Term Calendar)`,
+        event_date: `${startYr}-06 -08`,
         event_time: "",
         venue: "All DepEd Basic Ed Departments",
         department: "All Departments",
         notes: "DepEd Order No. 009, s. 2026 Opening Block & 1st Trimester start.",
       },
       {
-        id: `milestone - ${ schoolYear } -t1 - end`,
+        id: `milestone - ${schoolYear} -t1 - end`,
         category: "academic",
-        title: `DepEd SY ${ schoolYear }: 1st Term Ends / Term 2 Transition`,
-        event_date: `${ startYr } -09 - 15`,
+        title: `DepEd SY ${schoolYear}: 1st Term Ends / Term 2 Transition`,
+        event_date: `${startYr} -09 - 15`,
         event_time: "",
         venue: "Elementary, JHS & SHS",
         department: "All Departments",
         notes: "End of 1st Term grading block.",
       },
       {
-        id: `milestone - ${ schoolYear } -t2 - start`,
+        id: `milestone - ${schoolYear} -t2 - start`,
         category: "academic",
-        title: `DepEd SY ${ schoolYear }: 2nd Term Begins`,
-        event_date: `${ startYr } -09 - 16`,
+        title: `DepEd SY ${schoolYear}: 2nd Term Begins`,
+        event_date: `${startYr} -09 - 16`,
         event_time: "",
         venue: "Elementary, JHS & SHS",
         department: "All Departments",
         notes: "Start of 2nd Trimester instructional period.",
       },
       {
-        id: `milestone - ${ schoolYear } -xmas`,
+        id: `milestone - ${schoolYear} -xmas`,
         category: "academic",
-        title: `DepEd SY ${ schoolYear }: 2nd Term Ends / Christmas Break`,
-        event_date: `${ startYr } -12 - 18`,
+        title: `DepEd SY ${schoolYear}: 2nd Term Ends / Christmas Break`,
+        event_date: `${startYr} -12 - 18`,
         event_time: "",
         venue: "School-Wide",
         department: "All Departments",
         notes: "Last school day before Dec 19 – Jan 3 holiday break.",
       },
       {
-        id: `milestone - ${ schoolYear } -t3 - start`,
+        id: `milestone - ${schoolYear} -t3 - start`,
         category: "academic",
-        title: `DepEd SY ${ schoolYear }: 3rd Term Begins(Classes Resume)`,
-        event_date: `${ endYr }-01-04`,
+        title: `DepEd SY ${schoolYear}: 3rd Term Begins(Classes Resume)`,
+        event_date: `${endYr}-01-04`,
         event_time: "",
         venue: "Elementary, JHS & SHS",
         department: "All Departments",
         notes: "Start of 3rd Trimester instructional period.",
       },
       {
-        id: `milestone - ${ schoolYear } -t3 - end`,
+        id: `milestone - ${schoolYear} -t3 - end`,
         category: "academic",
-        title: `DepEd SY ${ schoolYear }: 3rd Term / School Year End`,
-        event_date: `${ endYr }-04 -08`,
+        title: `DepEd SY ${schoolYear}: 3rd Term / School Year End`,
+        event_date: `${endYr}-04 -08`,
         event_time: "",
         venue: "All DepEd Basic Ed Departments",
         department: "All Departments",
@@ -13161,10 +13318,10 @@ const buildAcademicMilestonesForYear = (schoolYear) => {
   }
   return [
     {
-      id: `milestone - ${ schoolYear } -open`,
+      id: `milestone - ${schoolYear} -open`,
       category: "academic",
-      title: `SY ${ schoolYear }: Academic Year Reference`,
-      event_date: `${ startYr } -08-01`,
+      title: `SY ${schoolYear}: Academic Year Reference`,
+      event_date: `${startYr} -08-01`,
       event_time: "",
       venue: "School-Wide",
       department: "All Departments",
@@ -13206,7 +13363,7 @@ app.get("/api/calendar/events", async (req, res) => {
          FROM investigations i
          LEFT JOIN complaints c ON c.complaint_id = i.complaint_id
          LEFT JOIN students s ON s.student_id = COALESCE(i.student_id, c.student_id)
-         WHERE ${ syInvClause } `,
+         WHERE ${syInvClause} `,
         syInvParams,
       ),
       allAsync(
@@ -13215,7 +13372,7 @@ app.get("/api/calendar/events", async (req, res) => {
   COALESCE(s.department, c.complainant_department, 'General') AS dept
          FROM complaints c
          LEFT JOIN students s ON s.student_id = c.student_id
-         WHERE ${ syCmpClause }
+         WHERE ${syCmpClause}
          ORDER BY datetime(c.date_of_incident) DESC
          LIMIT 120`,
         syCmpParams,
@@ -13223,7 +13380,7 @@ app.get("/api/calendar/events", async (req, res) => {
       allAsync(
         `SELECT event_id, title, event_type, event_date, event_time, venue, department, notes, created_by
          FROM guidance_calendar_events
-         WHERE ${ syEvtClause }
+         WHERE ${syEvtClause}
          ORDER BY event_date ASC, event_time ASC, event_id DESC`,
         syEvtParams,
       ),
@@ -13251,9 +13408,9 @@ app.get("/api/calendar/events", async (req, res) => {
             const dateStr = normalizeCalendarIsoDate(h?.date);
             if (!dateStr) continue;
             events.push({
-              id: `hearing - ${ inv.investigation_id } -${ key } `,
+              id: `hearing - ${inv.investigation_id} -${key} `,
               category: "hearing",
-              title: `${ caseRef }: ${ label } `,
+              title: `${caseRef}: ${label} `,
               event_date: dateStr,
               event_time: String(h?.time || "").trim(),
               venue: String(h?.venue || "Guidance Office").trim(),
@@ -13261,7 +13418,7 @@ app.get("/api/calendar/events", async (req, res) => {
               complaint_id: inv.complaint_id,
               case_ref: caseRef,
               status: inv.current_status || "For Hearing",
-              notes: `${ inv.primary_name } • ${ inv.violation_type || "Case Hearing" } `,
+              notes: `${inv.primary_name} • ${inv.violation_type || "Case Hearing"} `,
             });
           }
         } catch {
@@ -13271,9 +13428,9 @@ app.get("/api/calendar/events", async (req, res) => {
       const appealDate = normalizeCalendarIsoDate(inv.appeal_filed_at);
       if (appealDate && inv.appeal_status && inv.appeal_status !== "None") {
         events.push({
-          id: `appeal - ${ inv.investigation_id } `,
+          id: `appeal - ${inv.investigation_id} `,
           category: "appeal",
-          title: `${ caseRef }: ${ inv.appeal_status } `,
+          title: `${caseRef}: ${inv.appeal_status} `,
           event_date: appealDate,
           event_time: "",
           venue: inv.appeal_body || "School Head",
@@ -13281,7 +13438,7 @@ app.get("/api/calendar/events", async (req, res) => {
           complaint_id: inv.complaint_id,
           case_ref: caseRef,
           status: inv.appeal_status,
-          notes: `Appellate Office: ${ inv.appeal_body || "School Head" } `,
+          notes: `Appellate Office: ${inv.appeal_body || "School Head"} `,
           is_resolved: true,
         });
       }
@@ -13295,9 +13452,9 @@ app.get("/api/calendar/events", async (req, res) => {
       const decryptedDetails = decryptVaultText(cmp.complaint_details);
       const caseRef = formatCaseReferenceNo(cmp.complaint_id, cmp.violation_type, decryptedDetails);
       events.push({
-        id: `incident - ${ cmp.complaint_id } `,
+        id: `incident - ${cmp.complaint_id} `,
         category: "incident",
-        title: `${ caseRef }: ${ cmp.violation_type || "Filed Complaint" } `,
+        title: `${caseRef}: ${cmp.violation_type || "Filed Complaint"} `,
         event_date: dateStr,
         event_time: String(cmp.incident_time || "").trim(),
         venue: String(cmp.incident_location || "").trim(),
@@ -13316,7 +13473,7 @@ app.get("/api/calendar/events", async (req, res) => {
       const evType = String(ev.event_type || "Parent Conference");
       const isCustomHoliday = /holiday|no\s*classes|suspension/i.test(evType);
       events.push({
-        id: `custom - ${ ev.event_id } `,
+        id: `custom - ${ev.event_id} `,
         event_id: ev.event_id,
         category: isCustomHoliday ? "holiday" : "custom",
         event_type: evType,
@@ -13429,8 +13586,8 @@ app.post("/api/calendar/events", async (req, res) => {
     await insertActivityLog(
       getActor(req),
       "add",
-      `Calendar Event #${ insertRes.lastID } `,
-      `Scheduled ${ eventType }: ${ title } on ${ eventDate } `,
+      `Calendar Event #${insertRes.lastID} `,
+      `Scheduled ${eventType}: ${title} on ${eventDate} `,
     );
 
     const evCat = /holiday|no\s*classes|suspension/i.test(eventType) ? "holiday" : "custom";
@@ -13472,8 +13629,8 @@ app.delete("/api/calendar/events/:eventId", async (req, res) => {
     await insertActivityLog(
       getActor(req),
       "delete",
-      `Calendar Event #${ eventId } `,
-      `Removed calendar event: ${ existing.title } (${ existing.event_date })`,
+      `Calendar Event #${eventId} `,
+      `Removed calendar event: ${existing.title} (${existing.event_date})`,
     );
     res.json({ deleted: true, event_id: eventId });
   } catch (error) {
@@ -13503,16 +13660,16 @@ app.get("/api/investigations", async (req, res) => {
     SELECT 1 FROM complaints c
         LEFT JOIN students s ON s.student_id = c.student_id
         WHERE c.complaint_id = investigations.complaint_id
-          AND COALESCE(s.department, c.complainant_department) IN(${ departmentValues.map(() => "?").join(", ") })
+          AND COALESCE(s.department, c.complainant_department) IN(${departmentValues.map(() => "?").join(", ")})
   )`);
       params.push(...departmentValues);
     }
-    const whereClause = whereClauses.length ? `WHERE ${ whereClauses.join(" AND ") } ` : "";
+    const whereClause = whereClauses.length ? `WHERE ${whereClauses.join(" AND ")} ` : "";
     const investigations = await allAsync(
       `SELECT investigations.*,
   COALESCE(NULLIF(TRIM(investigations.school_year), ''), ?) AS school_year
        FROM investigations
-       ${ whereClause }
+       ${whereClause}
        ORDER BY investigation_id DESC`,
       [schoolYearCtx.activeSchoolYear, ...params],
     );
@@ -13871,8 +14028,8 @@ END
     await insertActivityLog(
       getActor(req),
       existing ? "edit" : "add",
-      `Investigation #${ saved?.investigation_id || "" } (Complaint #${ complaintId })`,
-      `${ existing ? "Updated" : "Filed" } investigation report — Status: ${ saved?.current_status || nextStatus } `,
+      `Investigation #${saved?.investigation_id || ""} (Complaint #${complaintId})`,
+      `${existing ? "Updated" : "Filed"} investigation report — Status: ${saved?.current_status || nextStatus} `,
     );
     res.status(existing ? 200 : 201).json(decryptInvestigationRecord(saved));
   } catch (error) {
@@ -13975,8 +14132,8 @@ VALUES(?, ?, 'Resolved', ?, CURRENT_TIMESTAMP)`,
     await insertActivityLog(
       getActor(req),
       "edit",
-      `Case Appeal(Complaint #${ complaintId })`,
-      `Recorded appeal status: ${ appealStatus } (${ appealBody || "School Head" })`,
+      `Case Appeal(Complaint #${complaintId})`,
+      `Recorded appeal status: ${appealStatus} (${appealBody || "School Head"})`,
     );
     res.json(decryptInvestigationRecord(updated));
   } catch (error) {
@@ -14020,12 +14177,12 @@ app.put("/api/investigations/:investigationId", async (req, res) => {
     }
     for (const field of updates) {
       if (typeof req.body[field] !== "string") {
-        return res.status(400).json({ error: `${ field } must be a string.` });
+        return res.status(400).json({ error: `${field} must be a string.` });
       }
     }
 
     const result = await runAsync(
-      `UPDATE investigations SET ${ updates.map((field) => `${field} = ?`).join(", ") } WHERE investigation_id = ? `,
+      `UPDATE investigations SET ${updates.map((field) => `${field} = ?`).join(", ")} WHERE investigation_id = ? `,
       [
         ...updates.map((field) =>
           ENCRYPTED_INVESTIGATION_FIELDS.has(field) ? encryptVaultText(req.body[field]) : req.body[field],
@@ -14075,8 +14232,8 @@ END
     await insertActivityLog(
       getActor(req),
       "edit",
-      `Investigation #${ investigationId } (Complaint #${ saved?.complaint_id || "" })`,
-      `Updated investigation report(${ updates.join(", ") }) — Status: ${ saved?.current_status || "" } `,
+      `Investigation #${investigationId} (Complaint #${saved?.complaint_id || ""})`,
+      `Updated investigation report(${updates.join(", ")}) — Status: ${saved?.current_status || ""} `,
     );
     res.json(decryptInvestigationRecord(saved));
   } catch (error) {
@@ -14099,71 +14256,71 @@ app.post("/api/evidence-transfer/init", async (req, res) => {
     const expiresAt = Date.now() + 10 * 60 * 1000; // 10-minute TTL for multi-file ingestion
 
     const uploadUrl = `http://${lanIp}:${port}/mobile-evidence?session=${sessionId}&pin=${pin}&max=${maxFiles}`;
-const qrCodeDataUrl = await QRCode.toDataURL(uploadUrl, {
-  width: 320,
-  margin: 2,
-  color: {
-    dark: "#0a2618",
-    light: "#ffffff",
-  },
-});
+    const qrCodeDataUrl = await QRCode.toDataURL(uploadUrl, {
+      width: 320,
+      margin: 2,
+      color: {
+        dark: "#0a2618",
+        light: "#ffffff",
+      },
+    });
 
-const session = {
-  sessionId,
-  pin,
-  lanIp,
-  port,
-  maxFiles,
-  createdAt: Date.now(),
-  expiresAt,
-  status: "PENDING",
-  files: [],
-  fileData: null,
-};
-evidenceUploadSessions.set(sessionId, session);
+    const session = {
+      sessionId,
+      pin,
+      lanIp,
+      port,
+      maxFiles,
+      createdAt: Date.now(),
+      expiresAt,
+      status: "PENDING",
+      files: [],
+      fileData: null,
+    };
+    evidenceUploadSessions.set(sessionId, session);
 
-// Resolve optional authenticated actor from session cookie when available; P2P kiosk portal may also run unauthenticated
-let actor = getActor(req);
-const cookieToken = parseCookie(req.headers.cookie, "svms_session");
-if (cookieToken && !req.auth) {
-  try {
-    const sessionHash = crypto.createHash("sha256").update(cookieToken).digest("hex");
-    const authRow = await getAsync(
-      `SELECT account_type, account_id FROM auth_sessions WHERE session_hash = ? AND datetime(expires_at) > datetime('now') LIMIT 1`,
-      [sessionHash],
-    );
-    if (authRow?.account_type === "admin") {
-      actor = { adminId: authRow.account_id, ipAddress: getClientIp(req) };
-    } else if (authRow?.account_type === "sub_admin") {
-      actor = { subAdminId: authRow.account_id, ipAddress: getClientIp(req) };
+    // Resolve optional authenticated actor from session cookie when available; P2P kiosk portal may also run unauthenticated
+    let actor = getActor(req);
+    const cookieToken = parseCookie(req.headers.cookie, "svms_session");
+    if (cookieToken && !req.auth) {
+      try {
+        const sessionHash = crypto.createHash("sha256").update(cookieToken).digest("hex");
+        const authRow = await getAsync(
+          `SELECT account_type, account_id FROM auth_sessions WHERE session_hash = ? AND datetime(expires_at) > datetime('now') LIMIT 1`,
+          [sessionHash],
+        );
+        if (authRow?.account_type === "admin") {
+          actor = { adminId: authRow.account_id, ipAddress: getClientIp(req) };
+        } else if (authRow?.account_type === "sub_admin") {
+          actor = { subAdminId: authRow.account_id, ipAddress: getClientIp(req) };
+        }
+      } catch {
+        // Fallback safely to IP-only actor
+      }
     }
-  } catch {
-    // Fallback safely to IP-only actor
-  }
-}
 
-await insertActivityLog(
-  actor,
-  "add",
-  "Evidence Transfer Session",
-  `Initialized multi-evidence QR upload session (${sessionId.slice(0, 8)}, max ${maxFiles})`,
-);
+    await insertActivityLog(
+      actor,
+      "add",
+      "Evidence Transfer Session",
+      `Initialized multi-evidence QR upload session (${sessionId.slice(0, 8)}, max ${maxFiles})`,
+    );
 
-res.json({
-  success: true,
-  sessionId,
-  pin,
-  lanIp,
-  port,
-  maxFiles,
-  uploadUrl,
-  qrCodeDataUrl,
-  expiresAt,
-});
+    res.json({
+      success: true,
+      sessionId,
+      pin,
+      lanIp,
+      port,
+      maxFiles,
+      uploadUrl,
+      qrCodeDataUrl,
+      expiresAt,
+    });
   } catch (err) {
-  console.error("Failed to initialize evidence transfer session:", err);
-  res.status(500).json({ error: "Failed to initialize evidence transfer session." });
-}
+    console.error("Failed to initialize evidence transfer session:", err);
+    res.status(500).json({ error: "Failed to initialize evidence transfer session." });
+  }
 });
 
 app.get("/api/evidence-transfer/session/:sessionId", (req, res) => {
