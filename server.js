@@ -16,7 +16,6 @@ import os from "os";
 import dgram from "node:dgram";
 import https from "node:https";
 import util from "node:util";
-import QRCode from "qrcode";
 import { createStudentIdHelpers } from "./server/lib/studentIds.js";
 import { renderMobileEvidencePage } from "./server/lib/mobileEvidencePage.js";
 
@@ -25,22 +24,31 @@ Object.defineProperty(util, "_extend", {
   writable: true,
   configurable: true,
 });
-import mammoth from "mammoth";
-import {
-  AlignmentType,
-  BorderStyle,
-  Document,
-  HeadingLevel,
-  Packer,
-  Paragraph,
-  ShadingType,
-  Table,
-  TableCell,
-  TableRow,
-  TextRun,
-  WidthType,
-} from "docx";
 import { fileURLToPath } from "url";
+
+let _qrcodeModulePromise = null;
+const getQrCode = async () => {
+  if (!_qrcodeModulePromise) {
+    _qrcodeModulePromise = import("qrcode").then((m) => m.default || m);
+  }
+  return _qrcodeModulePromise;
+};
+
+let _mammothModulePromise = null;
+const getMammoth = async () => {
+  if (!_mammothModulePromise) {
+    _mammothModulePromise = import("mammoth").then((m) => m.default || m);
+  }
+  return _mammothModulePromise;
+};
+
+let _docxModulePromise = null;
+const getDocx = async () => {
+  if (!_docxModulePromise) {
+    _docxModulePromise = import("docx");
+  }
+  return _docxModulePromise;
+};
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -209,8 +217,6 @@ async function refreshAuthoritativeUtcOffset(force = false) {
 }
 
 const getAuthoritativeNowMs = () => Date.now() + authoritativeUtcOffsetMs;
-
-void refreshAuthoritativeUtcOffset(true);
 
 app.get("/api/health", (_req, res) => {
   res.json({
@@ -418,9 +424,14 @@ const DATA_VAULT_PRIMARY_KEY = deriveTotpVaultKey(
   DATA_VAULT_PRIMARY_SEED,
   "SVMS-DATA-VAULT-SALT::MFMC-V1",
 );
-const DATA_VAULT_FALLBACK_KEYS = Array.from(
-  new Set([DATA_VAULT_PRIMARY_SEED, PORTABLE_APP_DB_SEED, TOTP_SEED_DEFAULT].filter(Boolean)),
-).map((seed) => deriveTotpVaultKey(seed, "SVMS-DATA-VAULT-SALT::MFMC-V1"));
+let _cachedDataVaultFallbackKeys = null;
+const getDataVaultFallbackKeys = () => {
+  if (_cachedDataVaultFallbackKeys) return _cachedDataVaultFallbackKeys;
+  _cachedDataVaultFallbackKeys = Array.from(
+    new Set([PORTABLE_APP_DB_SEED, TOTP_SEED_DEFAULT].filter((seed) => seed && seed !== DATA_VAULT_PRIMARY_SEED)),
+  ).map((seed) => deriveTotpVaultKey(seed, "SVMS-DATA-VAULT-SALT::MFMC-V1"));
+  return _cachedDataVaultFallbackKeys;
+};
 
 const isEncryptedWithCurrentDataVaultText = (storedValue) => {
   const raw = String(storedValue || "");
@@ -484,7 +495,7 @@ const decryptVaultText = (storedValue) => {
   const iv = Buffer.from(parts[0], "hex");
   const authTag = Buffer.from(parts[1], "hex");
   const ciphertext = Buffer.from(parts[2], "hex");
-  for (const key of DATA_VAULT_FALLBACK_KEYS) {
+  for (const key of [DATA_VAULT_PRIMARY_KEY, ...getDataVaultFallbackKeys()]) {
     try {
       const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
       decipher.setAuthTag(authTag);
@@ -524,7 +535,7 @@ const decryptVaultFileBuffer = (storedBuffer) => {
   const iv = storedBuffer.subarray(ivStart, tagStart);
   const authTag = storedBuffer.subarray(tagStart, dataStart);
   const ciphertext = storedBuffer.subarray(dataStart);
-  for (const key of DATA_VAULT_FALLBACK_KEYS) {
+  for (const key of [DATA_VAULT_PRIMARY_KEY, ...getDataVaultFallbackKeys()]) {
     try {
       const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
       decipher.setAuthTag(authTag);
@@ -556,8 +567,10 @@ const decryptInvestigationRecord = (inv) => {
   };
 };
 
-// Legacy __dirname-salted, portable-seed, and default-seed fallback keys so older DB rows can still be decrypted and auto-migrated transparently.
-const LEGACY_TOTP_AT_REST_KEYS = (() => {
+// Legacy __dirname-salted, portable-seed, and default-seed fallback keys computed lazily only if primary TOTP decryption fails.
+let _cachedLegacyTotpKeys = null;
+const getLegacyTotpAtRestKeys = () => {
+  if (_cachedLegacyTotpKeys) return _cachedLegacyTotpKeys;
   const keys = [];
   for (const portableOrDefault of new Set([PORTABLE_APP_DB_SEED, TOTP_SEED_DEFAULT])) {
     if (portableOrDefault && portableOrDefault !== TOTP_AT_REST_SECRET_SEED) {
@@ -582,8 +595,9 @@ const LEGACY_TOTP_AT_REST_KEYS = (() => {
       keys.push(deriveTotpVaultKey(seed, `SVMS-TOTP-SALT::${dir}`));
     }
   }
+  _cachedLegacyTotpKeys = keys;
   return keys;
-})();
+};
 
 const encryptTotpSecret = (plainOrEncrypted) => {
   const raw = String(plainOrEncrypted || "").trim();
@@ -632,7 +646,12 @@ const decryptTotpSecret = (storedValue) => {
     throw new Error("Malformed encrypted TOTP secret.");
   }
   let lastError = null;
-  for (const key of [TOTP_AT_REST_KEY, ...LEGACY_TOTP_AT_REST_KEYS]) {
+  try {
+    return decryptTotpWithKey(parts, TOTP_AT_REST_KEY);
+  } catch (err) {
+    lastError = err;
+  }
+  for (const key of getLegacyTotpAtRestKeys()) {
     try {
       return decryptTotpWithKey(parts, key);
     } catch (err) {
@@ -2189,9 +2208,65 @@ const getTableColumnsCached = (tableName) => {
   return tableColumnCache.get(tableName);
 };
 
+const SVMS_SCHEMA_VERSION = "2026.12.02.v1";
+
 const initializeDatabase = () =>
   new Promise((resolve, reject) => {
-    const initSql = `
+    const runFastPathCheck = async () => {
+      try {
+        await runAsync("PRAGMA journal_mode = WAL");
+        await runAsync("PRAGMA synchronous = NORMAL");
+        await runAsync("PRAGMA temp_store = MEMORY");
+        await runAsync("PRAGMA cache_size = -32000");
+        await runAsync("PRAGMA mmap_size = 67108864");
+      } catch (_) {}
+
+      const expectedStamp = `${SVMS_SCHEMA_VERSION}::${crypto
+        .createHash("sha256")
+        .update(Buffer.concat([TOTP_AT_REST_KEY, DATA_VAULT_PRIMARY_KEY]))
+        .digest("hex")
+        .slice(0, 12)}`;
+
+      try {
+        const appSettingsExists = await getAsync(
+          "SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'app_settings'",
+        );
+        if (appSettingsExists) {
+          const stampRow = await getAsync(
+            "SELECT setting_value FROM app_settings WHERE setting_key = 'schema_migration_version'",
+          );
+          if (stampRow?.setting_value === expectedStamp) {
+            const coreTablesRow = await getAsync(
+              `SELECT COUNT(*) AS cnt FROM sqlite_master
+               WHERE type = 'table'
+                 AND name IN ('admin', 'sub_admin', 'activity_logs', 'auth_sessions', 'students', 'complaints', 'investigations', 'violations', 'simple_handbook_rules', 'guidance_calendar_events')`,
+            );
+            if (Number(coreTablesRow?.cnt || 0) === 10) {
+              const nowMsForCleanup = Date.now();
+              await runAsync(
+                `DELETE FROM login_rate_limits
+                 WHERE (locked_until > 0 AND locked_until <= ?)
+                    OR (locked_until = 0 AND COALESCE(updated_at, 0) <= ?)`,
+                [nowMsForCleanup, nowMsForCleanup - LOGIN_LOCKOUT_MS],
+              );
+              await runAsync("DELETE FROM auth_sessions WHERE expires_at <= ?", [new Date().toISOString()]);
+              ensureHandbookBaselineFiles();
+              await refreshHandbookTierCache();
+              return { fastPath: true, expectedStamp };
+            }
+          }
+        }
+      } catch (_) {}
+      return { fastPath: false, expectedStamp };
+    };
+
+    runFastPathCheck()
+      .then(({ fastPath, expectedStamp }) => {
+        if (fastPath) {
+          resolve();
+          return;
+        }
+        const initSql = `
       ${createAdminTableSql}
       ${createSubAdminTableSql}
 
@@ -3150,7 +3225,6 @@ const initializeDatabase = () =>
           await runAsync("PRAGMA temp_store = MEMORY");
           await runAsync("PRAGMA cache_size = -32000");
           await runAsync("PRAGMA mmap_size = 67108864");
-          await runAsync("PRAGMA optimize");
         } catch (pragmaErr) {
           console.warn("Could not apply optional SQLite performance PRAGMAs:", pragmaErr);
         }
@@ -3343,12 +3417,27 @@ const initializeDatabase = () =>
           console.warn("At-rest vault migration warning:", vaultMigErr?.message || vaultMigErr);
         }
 
+        try {
+          await runAsync(
+            `INSERT INTO app_settings (setting_key, setting_value, updated_at)
+             VALUES ('schema_migration_version', ?, CURRENT_TIMESTAMP)
+             ON CONFLICT(setting_key) DO UPDATE SET
+               setting_value = excluded.setting_value,
+               updated_at = CURRENT_TIMESTAMP`,
+            [expectedStamp],
+          );
+        } catch (stampErr) {
+          console.warn("Could not persist schema_migration_version:", stampErr);
+        }
+
         resolve();
       } catch (migrationError) {
         console.error("Database migration failed", migrationError);
         reject(migrationError);
       }
     });
+      })
+      .catch(reject);
   });
 
 const getAcademicYear = (createdAt) => {
@@ -9549,6 +9638,7 @@ app.post("/api/auth/2fa/migrate-init", async (req, res) => {
 
     const appTitle = "SVMS MFMC";
     const otpauthUrl = `otpauth://totp/${encodeURIComponent(appTitle)}:${encodeURIComponent(req.auth.username)}?secret=${newSecret}&issuer=${encodeURIComponent(appTitle)}&algorithm=SHA1&digits=6&period=30`;
+    const QRCode = await getQrCode();
     const qrCodeDataUrl = await QRCode.toDataURL(otpauthUrl, { width: 220, margin: 1 });
 
     await insertActivityLog(
@@ -14256,6 +14346,7 @@ app.post("/api/evidence-transfer/init", async (req, res) => {
     const expiresAt = Date.now() + 10 * 60 * 1000; // 10-minute TTL for multi-file ingestion
 
     const uploadUrl = `http://${lanIp}:${port}/mobile-evidence?session=${sessionId}&pin=${pin}&max=${maxFiles}`;
+    const QRCode = await getQrCode();
     const qrCodeDataUrl = await QRCode.toDataURL(uploadUrl, {
       width: 320,
       margin: 2,
@@ -15869,7 +15960,8 @@ const parseOffenseTablesFromMammothHtml = (html) => {
   return extracted;
 };
 
-const convertHtmlToDocxNodes = (html) => {
+const convertHtmlToDocxNodes = (html, docxMod) => {
+  const { HeadingLevel, Paragraph, ShadingType, Table, TableCell, TableRow, TextRun, WidthType } = docxMod;
   const nodes = [];
   const cleaned = sanitizeHandbookHtml(html);
   const blockRegex =
@@ -16389,6 +16481,7 @@ app.post("/api/handbook/upload-docx", (req, res) => {
       }
       const vaultFilePath = path.join(HANDBOOK_DOCX_VAULT_DIR, storedFilename);
 
+      const mammoth = await getMammoth();
       const { value: mammothHtml } = await mammoth.convertToHtml({ buffer: file.buffer });
       if (!mammothHtml || !stripHtmlTags(mammothHtml)) {
         return res.status(400).json({
@@ -16520,6 +16613,21 @@ app.get("/api/handbook/export-docx", async (req, res) => {
   if (denied) return;
 
   try {
+    const docxMod = await getDocx();
+    const {
+      AlignmentType,
+      BorderStyle,
+      Document,
+      HeadingLevel,
+      Packer,
+      Paragraph,
+      ShadingType,
+      Table,
+      TableCell,
+      TableRow,
+      TextRun,
+      WidthType,
+    } = docxMod;
     const [sections, offenses, activeVersion] = await Promise.all([
       allAsync("SELECT * FROM handbook_sections ORDER BY section_order ASC, id ASC"),
       allAsync(
@@ -16575,7 +16683,7 @@ app.get("/api/handbook/export-docx", async (req, res) => {
           spacing: { before: 280, after: 120 },
         }),
       );
-      docChildren.push(...convertHtmlToDocxNodes(sec.content_html || ""));
+      docChildren.push(...convertHtmlToDocxNodes(sec.content_html || "", docxMod));
     }
 
     // Structured Offense & Sanction Matrix Appendix (round-trip compatible with mammoth uploader)
@@ -17083,6 +17191,7 @@ app.post("/api/handbook/simple/upload-docx", (req, res) => {
         "utf8",
       );
 
+      const mammoth = await getMammoth();
       const { value: rawText } = await mammoth.extractRawText({ buffer: file.buffer });
       const detectedRules = extractSimpleRulesFromDocxText(rawText);
 
@@ -17236,16 +17345,20 @@ const PORT = process.env.PORT || 5175;
 initializeDatabase()
   .then(() => {
     tableColumnCache.clear();
-    // Run periodic log archival in the background instead of blocking activity log reads.
-    void archiveExpiredActivityLogs(true).catch(() => { });
+    const serverInstance = app.listen(PORT, "0.0.0.0", () => {
+      console.log(`SVMS backend listening on http://127.0.0.1:${PORT}`);
+      // Defer background maintenance, UTC sync, and SQLite query-planner optimization until after port bind.
+      const startupBgTimer = setTimeout(() => {
+        void archiveExpiredActivityLogs(true).catch(() => { });
+        void refreshAuthoritativeUtcOffset(true).catch(() => { });
+        void runAsync("PRAGMA optimize").catch(() => { });
+      }, 150);
+      startupBgTimer.unref?.();
+    });
     const archiveTimer = setInterval(() => {
       void archiveExpiredActivityLogs().catch(() => { });
     }, ACTIVITY_LOG_ARCHIVE_INTERVAL_MS);
     archiveTimer.unref?.();
-
-    const serverInstance = app.listen(PORT, "0.0.0.0", () => {
-      console.log(`SVMS backend listening on http://127.0.0.1:${PORT}`);
-    });
     serverInstance.on("error", (err) => {
       if (err.code === "EADDRINUSE") {
         console.log(`[SVMS] Backend port ${PORT} already active. Connected to existing instance.`);

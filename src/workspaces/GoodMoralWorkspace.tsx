@@ -1,4 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import "@fontsource/eb-garamond/latin-400.css";
+import "@fontsource/eb-garamond/latin-ext-400.css";
+import "@fontsource/eb-garamond/latin-600.css";
+import "@fontsource/eb-garamond/latin-ext-600.css";
+import "@fontsource/eb-garamond/latin-700.css";
+import "@fontsource/eb-garamond/latin-ext-700.css";
 import { useNavigate } from "react-router-dom";
 import {
   AlertTriangle,

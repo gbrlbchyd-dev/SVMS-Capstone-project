@@ -23,6 +23,7 @@ function autoStartBackendServer(): Plugin {
   function checkServerHealth(port = 5175): Promise<boolean> {
     return new Promise((resolve) => {
       const req = http.get(`http://127.0.0.1:${port}/api/health`, (res) => {
+        res.resume()
         if (res.statusCode && res.statusCode < 500) {
           resolve(true)
         } else {
@@ -39,25 +40,38 @@ function autoStartBackendServer(): Plugin {
 
   async function ensureServerRunning(watch = false) {
     const port = 5175
-    const isRunning = await checkServerHealth(port)
-    if (isRunning) {
+    if (await checkServerHealth(port)) {
       console.log(`\x1b[32m[SVMS]\x1b[0m Express backend is already running on http://127.0.0.1:${port}`)
       return
     }
 
-    console.log(`\x1b[33m[SVMS]\x1b[0m Express backend not running on port ${port}. Automatically launching node ${watch ? '--watch ' : ''}server.js...`)
+    // Give a concurrently launched `npm run server` process a brief grace window
+    // to finish SQLite initialization and bind 5175 before spawning a fallback child.
+    for (let i = 0; i < 14; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 250))
+      if (await checkServerHealth(port)) {
+        console.log(`\x1b[32m[SVMS]\x1b[0m Express backend connected cleanly on http://127.0.0.1:${port}`)
+        return
+      }
+    }
+
+    console.log(`\x1b[33m[SVMS]\x1b[0m Express backend not detected on port ${port}. Starting fallback node ${watch ? '--watch ' : ''}server.js...`)
     const serverScript = path.resolve(__dirname, 'server.js')
 
-    serverProcess = spawn(process.execPath, watch ? ['--watch', serverScript] : [serverScript], {
+    const serverArgs = watch
+      ? ['--watch-path=server.js', '--watch-path=server', serverScript]
+      : [serverScript]
+
+    serverProcess = spawn(process.execPath, serverArgs, {
       stdio: 'inherit',
       shell: false,
     })
 
     serverProcess.on('error', (err) => {
-      console.error('\x1b[31m[SVMS] Failed to automatically start backend server:\x1b[0m', err)
+      console.error('\x1b[31m[SVMS] Failed to start fallback backend server:\x1b[0m', err)
     })
 
-    // Poll until backend finishes initialization
+    // Poll until backend finishes initialization before Vite begins serving requests
     for (let i = 0; i < 40; i++) {
       await new Promise((resolve) => setTimeout(resolve, 250))
       if (await checkServerHealth(port)) {

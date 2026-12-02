@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import type { ChangeEvent, DragEvent, FormEvent } from "react";
 import logo from "./assets/marcellino.png";
@@ -25,9 +25,7 @@ import {
 import { SHS_STRAND_OPTIONS, isSeniorHighDepartment } from "./lib/shsStrands";
 import StagePipelineRail from "./components/StagePipelineRail";
 import UnifiedSelect from "./components/UnifiedSelect";
-import { UnifiedDatePicker, UnifiedTimePicker } from "./components/UnifiedDateTimePicker";
 import { useHandbookOffenseOptions } from "./lib/handbookOffensesClient";
-import NatureOfComplaintSelector from "./components/NatureOfComplaintSelector";
 import {
   AlertCircle,
   ArrowLeft,
@@ -59,10 +57,19 @@ import {
   Wifi,
   X,
 } from "lucide-react";
-import InitialSuperAdminSetup from "./components/auth/InitialSuperAdminSetup";
-import AuthenticatorEnrollment from "./components/auth/AuthenticatorEnrollment";
-import EvidencePhoneUploadModal, { type TransferredEvidenceFile } from "./components/EvidencePhoneUploadModal";
+import type { TransferredEvidenceFile } from "./components/EvidencePhoneUploadModal";
 import { FloatingPopupToast, type PopupKind } from "./components/PopupSystem";
+
+const UnifiedDatePicker = lazy(() =>
+  import("./components/UnifiedDateTimePicker").then((m) => ({ default: m.UnifiedDatePicker })),
+);
+const UnifiedTimePicker = lazy(() =>
+  import("./components/UnifiedDateTimePicker").then((m) => ({ default: m.UnifiedTimePicker })),
+);
+const NatureOfComplaintSelector = lazy(() => import("./components/NatureOfComplaintSelector"));
+const InitialSuperAdminSetup = lazy(() => import("./components/auth/InitialSuperAdminSetup"));
+const AuthenticatorEnrollment = lazy(() => import("./components/auth/AuthenticatorEnrollment"));
+const EvidencePhoneUploadModal = lazy(() => import("./components/EvidencePhoneUploadModal"));
 
 type EnrollmentFlow = {
   challengeToken: string;
@@ -91,6 +98,8 @@ const normalizeAccountType = (role: unknown): "admin" | "sub_admin" | null => {
   }
   return null;
 };
+
+const MAX_INFORMANT_EVIDENCE_FILES = 10;
 
 const formatFileSize = (bytes: number) => {
   if (bytes < 1024) return `${bytes} B`;
@@ -225,7 +234,7 @@ const App: React.FC = () => {
     commonTitles: commonNatureTitles,
     otherRules: otherNatureRules,
     resolveOffenseTheme,
-  } = useHandbookOffenseOptions();
+  } = useHandbookOffenseOptions(undefined, portalMode === "informant");
   const [narration, setNarration] = useState("");
   const [additionalRemarks, setAdditionalRemarks] = useState("");
   const [evidenceFiles, setEvidenceFiles] = useState<File[]>([]);
@@ -287,7 +296,13 @@ const App: React.FC = () => {
   const [passwordRecoveryResult, setPasswordRecoveryResult] = useState<PasswordRecoveryResult | null>(null);
   const [copiedKey, setCopiedKey] = useState(false);
   const [enrollmentFlow, setEnrollmentFlow] = useState<EnrollmentFlow | null>(null);
-  const [bootstrapRequired, setBootstrapRequired] = useState<boolean | null>(null);
+  const [bootstrapRequired, setBootstrapRequired] = useState<boolean | null>(() => {
+    try {
+      return localStorage.getItem("svms_has_admin") === "1" ? false : null;
+    } catch {
+      return null;
+    }
+  });
   const [activeSchoolYear, setActiveSchoolYear] = useState<string>("2026-2027");
 
   useEffect(() => {
@@ -306,7 +321,14 @@ const App: React.FC = () => {
         setTotpSyncInfo(getTotpUtcSyncStatus());
       }
         if (!cancelled) {
-          setBootstrapRequired(Boolean(data.required));
+          const isRequired = Boolean(data.required);
+          try {
+            if (isRequired) localStorage.removeItem("svms_has_admin");
+            else localStorage.setItem("svms_has_admin", "1");
+          } catch {
+            // Ignore localStorage restrictions
+          }
+          setBootstrapRequired(isRequired);
           if (data.activeSchoolYear) setActiveSchoolYear(data.activeSchoolYear);
         }
       })
@@ -519,12 +541,12 @@ const App: React.FC = () => {
       }
       return true;
     });
-    applyEvidenceFiles([...evidenceFiles, ...validFiles].slice(0, 5));
+    applyEvidenceFiles([...evidenceFiles, ...validFiles].slice(0, MAX_INFORMANT_EVIDENCE_FILES));
   };
 
   const handlePhoneEvidencesAttached = (files: TransferredEvidenceFile[]) => {
     if (!files || files.length === 0) return;
-    applyEvidenceFiles([...evidenceFiles, ...files].slice(0, 5));
+    applyEvidenceFiles([...evidenceFiles, ...files].slice(0, MAX_INFORMANT_EVIDENCE_FILES));
     setPortalToast({
       kind: "success",
       title: files.length === 1 ? "Evidence Attached" : "Multiple Evidences Attached",
@@ -972,10 +994,27 @@ const App: React.FC = () => {
     return <SvmsBootSplashPanel statusLabel="Verifying vault" progressPercent={96} />;
   }
   if (bootstrapRequired) {
-    return <InitialSuperAdminSetup onComplete={() => setBootstrapRequired(false)} />;
+    return (
+      <Suspense fallback={<SvmsBootSplashPanel statusLabel="Loading initial setup" progressPercent={96} />}>
+        <InitialSuperAdminSetup
+          onComplete={() => {
+            try {
+              localStorage.setItem("svms_has_admin", "1");
+            } catch {
+              // Ignore localStorage restrictions
+            }
+            setBootstrapRequired(false);
+          }}
+        />
+      </Suspense>
+    );
   }
   if (enrollmentFlow) {
-    return <AuthenticatorEnrollment {...enrollmentFlow} />;
+    return (
+      <Suspense fallback={<SvmsBootSplashPanel statusLabel="Loading security setup" progressPercent={96} />}>
+        <AuthenticatorEnrollment {...enrollmentFlow} />
+      </Suspense>
+    );
   }
 
   const formatRecoveryKeyInput = (raw: string) =>
@@ -1711,12 +1750,14 @@ const App: React.FC = () => {
                                         </button>
                                       </div>
                                       <div style={{ marginTop: 4 }}>
-                                        <UnifiedDatePicker
-                                          id="incident-date"
-                                          value={incidentDate}
-                                          onChange={(e) => setIncidentDate(e.target.value)}
-                                          required
-                                        />
+                                        <Suspense fallback={<input className="informant-input" readOnly value={incidentDate} placeholder="YYYY-MM-DD" />}>
+                                          <UnifiedDatePicker
+                                            id="incident-date"
+                                            value={incidentDate}
+                                            onChange={(e) => setIncidentDate(e.target.value)}
+                                            required
+                                          />
+                                        </Suspense>
                                       </div>
                                     </div>
 
@@ -1739,11 +1780,13 @@ const App: React.FC = () => {
                                         </button>
                                       </div>
                                       <div style={{ marginTop: 4 }}>
-                                        <UnifiedTimePicker
-                                          id="incident-time"
-                                          value={incidentTime}
-                                          onChange={(e) => setIncidentTime(e.target.value)}
-                                        />
+                                        <Suspense fallback={<input className="informant-input" readOnly value={incidentTime} placeholder="HH:MM" />}>
+                                          <UnifiedTimePicker
+                                            id="incident-time"
+                                            value={incidentTime}
+                                            onChange={(e) => setIncidentTime(e.target.value)}
+                                          />
+                                        </Suspense>
                                       </div>
                                     </div>
                                   </div>
@@ -1778,17 +1821,19 @@ const App: React.FC = () => {
                                       <span>Violation Category <span className="auth-label-required">*</span></span>
                                     </label>
                                     <div style={{ marginTop: 4 }}>
-                                      <NatureOfComplaintSelector
-                                        mode="single"
-                                        selectId="complaint-category"
-                                        selectClassName="informant-select"
-                                        commonTitles={commonNatureTitles}
-                                        otherRules={otherNatureRules}
-                                        resolveOffenseTheme={resolveOffenseTheme}
-                                        selectedValue={natureOfComplaint}
-                                        onChangeValue={setNatureOfComplaint}
-                                        required
-                                      />
+                                      <Suspense fallback={<select className="informant-select" disabled><option>{natureOfComplaint}</option></select>}>
+                                        <NatureOfComplaintSelector
+                                          mode="single"
+                                          selectId="complaint-category"
+                                          selectClassName="informant-select"
+                                          commonTitles={commonNatureTitles}
+                                          otherRules={otherNatureRules}
+                                          resolveOffenseTheme={resolveOffenseTheme}
+                                          selectedValue={natureOfComplaint}
+                                          onChangeValue={setNatureOfComplaint}
+                                          required
+                                        />
+                                      </Suspense>
                                     </div>
                                   </div>
 
@@ -1847,7 +1892,7 @@ const App: React.FC = () => {
                                         fontVariantNumeric: "tabular-nums",
                                       }}
                                     >
-                                      {evidenceFiles.length} / 5 attached
+                                      {evidenceFiles.length} / {MAX_INFORMANT_EVIDENCE_FILES} attached
                                     </span>
                                   </div>
 
@@ -1892,7 +1937,7 @@ const App: React.FC = () => {
                                       Drag &amp; drop evidence here or <span style={{ color: "#0f766e", fontWeight: 600, textDecoration: "underline" }}>browse computer</span>
                                     </p>
                                     <span style={{ fontSize: "0.71rem", color: "#94a3b8", display: "block", marginTop: 3 }}>
-                                      JPG, PNG, PDF, MP4 · Max 10 MB each · Up to 5 files
+                                      JPG, PNG, PDF, MP4 · Max 10 MB each · Up to {MAX_INFORMANT_EVIDENCE_FILES} files
                                     </span>
                                     <input
                                       ref={fileInputRef}
@@ -2697,13 +2742,17 @@ const App: React.FC = () => {
         </div>
       </div>
 
-      <EvidencePhoneUploadModal
-        isOpen={phoneModalOpen}
-        onClose={() => setPhoneModalOpen(false)}
-        onEvidencesAttached={handlePhoneEvidencesAttached}
-        maxFiles={5}
-        existingCount={evidenceFiles.length}
-      />
+      {phoneModalOpen && (
+        <Suspense fallback={null}>
+          <EvidencePhoneUploadModal
+            isOpen={phoneModalOpen}
+            onClose={() => setPhoneModalOpen(false)}
+            onEvidencesAttached={handlePhoneEvidencesAttached}
+            maxFiles={MAX_INFORMANT_EVIDENCE_FILES}
+            existingCount={evidenceFiles.length}
+          />
+        </Suspense>
+      )}
     </>
   );
 };

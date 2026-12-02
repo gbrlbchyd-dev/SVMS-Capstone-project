@@ -517,6 +517,8 @@ function Step1({
   );
 }
 
+const MAX_COMPLAINT_EVIDENCE_FILES = 10;
+
 // ── Step 2 ─────────────────────────────────────────────────────────────────────
 function Step2({
   data,
@@ -555,7 +557,7 @@ function Step2({
     const valid = arr.filter((f) => f.size <= 10 * 1024 * 1024);
     onChange({
       ...data,
-      evidenceFiles: [...(data.evidenceFiles || []), ...(valid as TransferredEvidenceFile[])].slice(0, 5),
+      evidenceFiles: [...(data.evidenceFiles || []), ...(valid as TransferredEvidenceFile[])].slice(0, MAX_COMPLAINT_EVIDENCE_FILES),
     });
   };
 
@@ -625,6 +627,9 @@ function Step2({
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
             <PaperclipIcon /> Supporting evidence
           </div>
+          <span style={{ fontSize: "0.72rem", fontWeight: 700, color: "#15803d", fontVariantNumeric: "tabular-nums" }}>
+            {(data.evidenceFiles || []).length} / {MAX_COMPLAINT_EVIDENCE_FILES} attached
+          </span>
         </div>
 
         {/* Dedicated P2P Wi-Fi Transfer Card */}
@@ -680,7 +685,7 @@ function Step2({
                 Drag &amp; drop files here or <a>click to upload</a>
               </p>
               <small>
-                Photos, screenshots, videos · Max 10 MB each · JPG / PNG / MP4 / PDF
+                Photos, screenshots, videos · Max 10 MB each · Up to {MAX_COMPLAINT_EVIDENCE_FILES} files · JPG / PNG / MP4 / PDF
               </small>
               <input
                 ref={fileInputRef}
@@ -821,7 +826,7 @@ export default function ComplaintForm() {
     if (!files || files.length === 0) return;
     setStep2((prev) => ({
       ...prev,
-      evidenceFiles: [...(prev.evidenceFiles || []), ...files].slice(0, 5),
+      evidenceFiles: [...(prev.evidenceFiles || []), ...files].slice(0, MAX_COMPLAINT_EVIDENCE_FILES),
     }));
     setToastNotice({
       kind: "success",
@@ -1046,7 +1051,7 @@ export default function ComplaintForm() {
         isOpen={phoneModalOpen}
         onClose={() => setPhoneModalOpen(false)}
         onEvidencesAttached={handlePhoneEvidencesAttached}
-        maxFiles={5}
+        maxFiles={MAX_COMPLAINT_EVIDENCE_FILES}
         existingCount={(step2.evidenceFiles || []).length}
       />
 

@@ -32,6 +32,7 @@ const {
 const path = require("node:path");
 const fs = require("node:fs");
 const http = require("node:http");
+const netNode = require("node:net");
 const os = require("node:os");
 const crypto = require("node:crypto");
 const { spawn, execFileSync } = require("node:child_process");
@@ -158,8 +159,7 @@ function computeFileSignature(filePath) {
   try {
     if (fs.existsSync(filePath)) {
       const stat = fs.statSync(filePath);
-      const hash = crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex").slice(0, 16);
-      return `${stat.size}:${hash}`;
+      return `${stat.size}:${Math.round(stat.mtimeMs)}`;
     }
   } catch (_) {}
   return "missing";
@@ -169,8 +169,7 @@ function getSeedDatabaseSignature(seedDbPath) {
   if (!fs.existsSync(seedDbPath)) return "";
   try {
     const stat = fs.statSync(seedDbPath);
-    const hash = crypto.createHash("sha256").update(fs.readFileSync(seedDbPath)).digest("hex").slice(0, 16);
-    return JSON.stringify({ size: stat.size, hash });
+    return JSON.stringify({ size: stat.size, mtimeMs: Math.round(stat.mtimeMs) });
   } catch (_) {
     return "";
   }
@@ -449,8 +448,13 @@ function ensureWritableDatabase(paths, forceOverwrite = false) {
     );
   }
 
-  // Ensure an up-to-date encrypted rolling snapshot exists (refreshed at most every 12 hours on launch).
-  createRollingRecoverySnapshot(paths.activeDbPath, { minIntervalMs: 12 * 60 * 60 * 1000 });
+  // Defer rolling snapshot off the synchronous boot critical path (exit hooks also snapshot).
+  if (!IS_SMOKE_TEST && (app.isPackaged || process.env.SVMS_ENABLE_SNAPSHOTS === "1")) {
+    const deferredSnapshotTimer = setTimeout(() => {
+      createRollingRecoverySnapshot(paths.activeDbPath, { minIntervalMs: 12 * 60 * 60 * 1000 });
+    }, 5000);
+    deferredSnapshotTimer.unref?.();
+  }
 }
 
 function checkBackendHealth(timeoutMs = 1000) {
@@ -467,17 +471,20 @@ function checkBackendHealth(timeoutMs = 1000) {
   });
 }
 
-function isPortOccupied(port, timeoutMs = 600) {
+function isPortOccupied(port, timeoutMs = 150) {
   return new Promise((resolve) => {
-    const req = http.get(`http://127.0.0.1:${port}/api/health`, (res) => {
-      res.resume();
-      resolve(true);
-    });
-    req.on("error", () => resolve(false));
-    req.setTimeout(timeoutMs, () => {
-      req.destroy();
-      resolve(false);
-    });
+    const socket = netNode.connect({ port, host: "127.0.0.1" });
+    let settled = false;
+    const done = (occupied) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(occupied);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.on("connect", () => done(true));
+    socket.on("timeout", () => done(false));
+    socket.on("error", () => done(false));
   });
 }
 
@@ -512,6 +519,7 @@ function fetchJson(endpointPath, timeoutMs = 4000) {
 // In-memory cookie jar for same-origin `file://` -> local embedded Express bridge
 const desktopCookieJar = new Map();
 let offlineFileBridgeRegistered = false;
+let activeBackendReadyPromise = null;
 
 function getBundleBuildSignature(distDir) {
   const indexHtmlPath = path.join(distDir, "index.html");
@@ -618,6 +626,10 @@ function registerOfflineFileApiBridge() {
       return net.fetch(request, { bypassCustomProtocolHandlers: true });
     }
 
+    if (activeBackendReadyPromise) {
+      await activeBackendReadyPromise;
+    }
+
     const forwardHeaders = new Headers(request.headers);
     forwardHeaders.delete("host");
     if (desktopCookieJar.size > 0) {
@@ -691,6 +703,7 @@ async function startBackendServer(onBootStage) {
   const backendEnv = {
     ...process.env,
     ELECTRON_RUN_AS_NODE: "1",
+    NODE_COMPILE_CACHE: path.join(app.getPath("userData"), "v8-compile-cache"),
     PORT: String(BACKEND_PORT),
     SVMS_DB_PATH: paths.activeDbPath,
     SVMS_SEED_DB_PATH: paths.seedDbPath,
@@ -709,6 +722,12 @@ async function startBackendServer(onBootStage) {
     }
   }
 
+  let notifyListeningSignal = null;
+  let exitedEarly = false;
+  const listeningPromise = new Promise((resolve) => {
+    notifyListeningSignal = resolve;
+  });
+
   serverProcess = spawn(process.execPath, [paths.serverScript], {
     cwd: paths.appRoot,
     env: backendEnv,
@@ -717,7 +736,11 @@ async function startBackendServer(onBootStage) {
   });
 
   serverProcess.stdout?.on("data", (data) => {
-    pushBackendLog("STDOUT", data.toString());
+    const text = data.toString();
+    pushBackendLog("STDOUT", text);
+    if (/listening\s+on/i.test(text)) {
+      notifyListeningSignal?.("listening");
+    }
   });
 
   serverProcess.stderr?.on("data", (data) => {
@@ -729,6 +752,8 @@ async function startBackendServer(onBootStage) {
   serverProcess.on("exit", (code, signal) => {
     pushBackendLog("WARN", `[Desktop] Backend server process exited (code=${code}, signal=${signal})`);
     if (!isQuitting && code !== 0 && code !== null) {
+      exitedEarly = true;
+      notifyListeningSignal?.("exit");
       pushRuntimeError("backend-exit", {
         message: `Backend server exited unexpectedly with code ${code} (${signal || "no signal"})`,
       });
@@ -736,12 +761,19 @@ async function startBackendServer(onBootStage) {
     serverProcess = null;
   });
 
-  for (let i = 0; i < 60; i++) {
-    await new Promise((r) => setTimeout(r, 250));
-    if (await checkBackendHealth(800)) {
+  const deadlineMs = Date.now() + 15_000;
+  let pollDelayMs = 45;
+  while (Date.now() < deadlineMs && !exitedEarly) {
+    const signal = await Promise.race([
+      listeningPromise,
+      new Promise((r) => setTimeout(() => r("poll"), pollDelayMs)),
+    ]);
+    if (exitedEarly) break;
+    if (signal === "listening" || (await checkBackendHealth(500))) {
       pushBackendLog("INFO", `[Desktop] Backend server healthy on ${BACKEND_URL}`);
       return true;
     }
+    pollDelayMs = Math.min(120, pollDelayMs + 25);
   }
 
   pushRuntimeError("backend-timeout", {
@@ -1320,8 +1352,9 @@ async function createMainWindow() {
   nativeTheme.themeSource = "light";
   const paths = resolveAppPaths();
   registerOfflineFileApiBridge();
-  await clearStaleBundleCacheIfNeeded(paths.distDir);
   buildApplicationMenu();
+
+  const cacheCleanupPromise = clearStaleBundleCacheIfNeeded(paths.distDir);
 
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -1410,27 +1443,47 @@ async function createMainWindow() {
     } catch (_) {}
   };
 
-  await mainWindow.loadURL(
-    `data:text/html;charset=utf-8,${encodeURIComponent(getLoadingSplashHtml(paths))}`,
-  );
-
-  const backendReady = await startBackendServer((stage, statusText) => {
+  activeBackendReadyPromise = startBackendServer((stage, statusText) => {
     void pushBootStage(stage, statusText);
   });
-  createOrUpdateSystemTray(paths);
 
-  if (backendReady) {
-    await pushBootStage(3, `Launching :${BACKEND_PORT}`);
-    if (!IS_SMOKE_TEST) {
-      await new Promise((r) => setTimeout(r, 220));
-    }
+  const packagedBundlePath = path.join(__dirname, "../dist/index.html");
+  const useFileBundle =
+    (app.isPackaged || process.env.SVMS_FORCE_FILE_LOAD === "1") &&
+    fs.existsSync(packagedBundlePath);
 
-    const packagedBundlePath = path.join(__dirname, "../dist/index.html");
-    if (app.isPackaged || process.env.SVMS_FORCE_FILE_LOAD === "1") {
-      await mainWindow.loadFile(packagedBundlePath);
-    } else {
+  await cacheCleanupPromise;
+
+  let backendReady = false;
+  if (IS_SMOKE_TEST) {
+    backendReady = await activeBackendReadyPromise;
+    if (backendReady) {
       await mainWindow.loadURL(BACKEND_URL);
     }
+  } else if (useFileBundle) {
+    // Load the built React bundle immediately in parallel with backend startup:
+    // index.html paints #svms-preboot on frame 1 and registerOfflineFileApiBridge waits seamlessly on activeBackendReadyPromise.
+    const [fileLoaded, isBackendUp] = await Promise.all([
+      mainWindow.loadFile(packagedBundlePath).then(() => true).catch(() => false),
+      activeBackendReadyPromise,
+    ]);
+    backendReady = Boolean(isBackendUp);
+    if (fileLoaded && backendReady) {
+      createOrUpdateSystemTray(paths);
+    }
+  } else {
+    await mainWindow.loadURL(
+      `data:text/html;charset=utf-8,${encodeURIComponent(getLoadingSplashHtml(paths))}`,
+    );
+    backendReady = await activeBackendReadyPromise;
+    createOrUpdateSystemTray(paths);
+    if (backendReady) {
+      await pushBootStage(3, `Launching :${BACKEND_PORT}`);
+      await mainWindow.loadURL(BACKEND_URL);
+    }
+  }
+
+  if (backendReady) {
     if (pendingDatabaseRecoveryNotice && !IS_SMOKE_TEST) {
       const notice = pendingDatabaseRecoveryNotice;
       pendingDatabaseRecoveryNotice = null;

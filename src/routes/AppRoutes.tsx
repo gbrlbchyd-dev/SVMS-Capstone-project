@@ -7,7 +7,7 @@ import {
   SuperAdminOnly,
 } from "./RouteGuards";
 
-const App = lazy(() => import("../App"));
+import App from "../App";
 const Dashboard = lazy(() => import("../pages/dash"));
 const Logout = lazy(() => import("../pages/logout"));
 const Profile = lazy(() => import("../pages/profile"));

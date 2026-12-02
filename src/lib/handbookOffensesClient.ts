@@ -84,11 +84,15 @@ export function mapHandbookCategoryToTheme(category?: SimpleHandbookCategory | s
   return CASE_OFFENSE_THEMES.LO;
 }
 
-export function useHandbookOffenseOptions(extraFallbacks: string[] = FALLBACK_VIOLATION_TITLES) {
+export function useHandbookOffenseOptions(
+  extraFallbacks: string[] = FALLBACK_VIOLATION_TITLES,
+  enabled = true,
+) {
   const [rules, setRules] = useState<SimpleHandbookRule[]>([]);
   const [serverCommonTitles, setServerCommonTitles] = useState<string[]>([]);
 
   useEffect(() => {
+    if (!enabled) return;
     let cancelled = false;
     fetch("/api/handbook/simple", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
@@ -119,7 +123,7 @@ export function useHandbookOffenseOptions(extraFallbacks: string[] = FALLBACK_VI
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [enabled]);
 
   const derived = useMemo(() => {
     const cleanFallbacks = extraFallbacks
