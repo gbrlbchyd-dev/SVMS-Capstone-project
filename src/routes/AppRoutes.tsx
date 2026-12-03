@@ -1,8 +1,12 @@
 import { lazy } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import {
+  CollegeRoute,
+  ElementaryRoute,
   JuniorHighDashboardRoute,
   JuniorHighRoute,
+  RequireAuthenticated,
+  SeniorHighRoute,
   SubAdminDepartmentGuard,
   SuperAdminOnly,
 } from "./RouteGuards";
@@ -133,28 +137,28 @@ export default function AppRoutes() {
       <Route path="/c_good_moral" element={<CollegeReportsLayout><GoodMoralWorkspace role="college" /></CollegeReportsLayout>} />
       <Route path="/c_investigationReport/:caseId?" element={<CollegeReportsLayout><CollegeInvestigationReport /></CollegeReportsLayout>} />
       <Route path="/college" element={<SuperAdminOnly><College /></SuperAdminOnly>} />
-      <Route path="/ccollege" element={<CCollege />} />
-      <Route path="/c_handbook" element={<CollegeHandbook />} />
+      <Route path="/ccollege" element={<CollegeRoute><CCollege /></CollegeRoute>} />
+      <Route path="/c_handbook" element={<CollegeRoute><CollegeHandbook /></CollegeRoute>} />
       <Route path="/c_profile" element={<CollegeReportsLayout><CollegeProfile /></CollegeReportsLayout>} />
       <Route path="/c_log" element={<CollegeReportsLayout><CollegeActivityLog /></CollegeReportsLayout>} />
       <Route path="/c_acadsettings" element={<CollegeReportsLayout><CollegeAcademicSettings /></CollegeReportsLayout>} />
 
       {/* SENIOR HIGH SIDEBAR ROUTES */}
-      <Route path="/sh_sv" element={<ShStudentViolation />} />
-      <Route path="/sh_complain" element={<ShComplain />} />
-      <Route path="/sh_investigation" element={<ShInvestigation />} />
-      <Route path="/sh_resolved" element={<ResolvedCasesWorkspace role="senior-high" />} />
-      <Route path="/sh_good_moral" element={<GoodMoralWorkspace role="senior-high" />} />
-      <Route path="/sh_investigationReport/:caseId?" element={<ShInvestigationReport />} />
-      <Route path="/senior_high" element={<SeniorHighDepartment />} />
-      <Route path="/sh_handbook" element={<ShHandbook />} />
-      <Route path="/sh_profile" element={<ShProfile />} />
-      <Route path="/sh_log" element={<ShLog />} />
-      <Route path="/sh_acadsettings" element={<ShAcademicSettings />} />
+      <Route path="/sh_sv" element={<SeniorHighRoute><ShStudentViolation /></SeniorHighRoute>} />
+      <Route path="/sh_complain" element={<SeniorHighRoute><ShComplain /></SeniorHighRoute>} />
+      <Route path="/sh_investigation" element={<SeniorHighRoute><ShInvestigation /></SeniorHighRoute>} />
+      <Route path="/sh_resolved" element={<SeniorHighRoute><ResolvedCasesWorkspace role="senior-high" /></SeniorHighRoute>} />
+      <Route path="/sh_good_moral" element={<SeniorHighRoute><GoodMoralWorkspace role="senior-high" /></SeniorHighRoute>} />
+      <Route path="/sh_investigationReport/:caseId?" element={<SeniorHighRoute><ShInvestigationReport /></SeniorHighRoute>} />
+      <Route path="/senior_high" element={<SeniorHighRoute><SeniorHighDepartment /></SeniorHighRoute>} />
+      <Route path="/sh_handbook" element={<SeniorHighRoute><ShHandbook /></SeniorHighRoute>} />
+      <Route path="/sh_profile" element={<SeniorHighRoute><ShProfile /></SeniorHighRoute>} />
+      <Route path="/sh_log" element={<SeniorHighRoute><ShLog /></SeniorHighRoute>} />
+      <Route path="/sh_acadsettings" element={<SeniorHighRoute><ShAcademicSettings /></SeniorHighRoute>} />
 
       {/* PROFILE */}
-      <Route path="/profile" element={<Profile />} />
-      <Route path="/profile/:studentId" element={<Profile />} />
+      <Route path="/profile" element={<RequireAuthenticated><Profile /></RequireAuthenticated>} />
+      <Route path="/profile/:studentId" element={<RequireAuthenticated><Profile /></RequireAuthenticated>} />
 
       {/* STUDENT VIOLATION */}
       <Route path="/sv" element={<SuperAdminOnly><SV /></SuperAdminOnly>} />
@@ -195,19 +199,19 @@ export default function AppRoutes() {
 
       {/* ELEMENTARY */}
       <Route path="/elementary" element={<SuperAdminOnly><Elementary /></SuperAdminOnly>} />
-      <Route path="/elem" element={<ElementaryDepartment />} />
-      <Route path="/svelem" element={<ElementaryStudentViolation />} />
-      <Route path="/elementary_profile/:studentId" element={<Profile />} />
-      <Route path="/investigation_elem" element={<ElementaryInvestigation />} />
-      <Route path="/resolved_elem" element={<ResolvedCasesWorkspace role="elementary" />} />
-      <Route path="/good_moral_elem" element={<GoodMoralWorkspace role="elementary" />} />
-      <Route path="/reportinvestigation_elem" element={<ElementaryInvestigationReport />} />
-      <Route path="/complain_elem" element={<ElementaryComplaintForm />} />
-      <Route path="/handbook_elem" element={<ElementaryHandbook />} />
-      <Route path="/profile_elem" element={<ElementaryProfile />} />
-      <Route path="/profile_elem/:teacher_id" element={<ElementaryProfile />} />
-      <Route path="/elem_log" element={<ElementaryActivityLog />} />
-      <Route path="/elem_acad" element={<ElementarySettingsProfile />} />
+      <Route path="/elem" element={<ElementaryRoute><ElementaryDepartment /></ElementaryRoute>} />
+      <Route path="/svelem" element={<ElementaryRoute><ElementaryStudentViolation /></ElementaryRoute>} />
+      <Route path="/elementary_profile/:studentId" element={<ElementaryRoute><Profile /></ElementaryRoute>} />
+      <Route path="/investigation_elem" element={<ElementaryRoute><ElementaryInvestigation /></ElementaryRoute>} />
+      <Route path="/resolved_elem" element={<ElementaryRoute><ResolvedCasesWorkspace role="elementary" /></ElementaryRoute>} />
+      <Route path="/good_moral_elem" element={<ElementaryRoute><GoodMoralWorkspace role="elementary" /></ElementaryRoute>} />
+      <Route path="/reportinvestigation_elem" element={<ElementaryRoute><ElementaryInvestigationReport /></ElementaryRoute>} />
+      <Route path="/complain_elem" element={<ElementaryRoute><ElementaryComplaintForm /></ElementaryRoute>} />
+      <Route path="/handbook_elem" element={<ElementaryRoute><ElementaryHandbook /></ElementaryRoute>} />
+      <Route path="/profile_elem" element={<ElementaryRoute><ElementaryProfile /></ElementaryRoute>} />
+      <Route path="/profile_elem/:teacher_id" element={<ElementaryRoute><ElementaryProfile /></ElementaryRoute>} />
+      <Route path="/elem_log" element={<ElementaryRoute><ElementaryActivityLog /></ElementaryRoute>} />
+      <Route path="/elem_acad" element={<ElementaryRoute><ElementarySettingsProfile /></ElementaryRoute>} />
 
       {/* INVESTIGATION */}
       <Route path="/investigation" element={<SuperAdminOnly><Investigation /></SuperAdminOnly>} />

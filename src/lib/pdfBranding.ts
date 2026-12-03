@@ -17,6 +17,17 @@ import {
   type PdfMetaField,
   type PdfKpiItem,
 } from "./pdfMetadata";
+import {
+  applyPdfWatermarkMetadata,
+  applyRobustPdfWatermarkToPage,
+  createPdfWatermarkProvenance,
+  generatePdfOwnerSecret,
+  preparePdfWatermarkAssets,
+  registerPdfWatermarkVerification,
+  stampEvidenceCardAuthenticityMark,
+  type PdfWatermarkMode,
+  type PdfWatermarkProvenance,
+} from "./pdfWatermark";
 
 export {
   PDF_FONT_FAMILY,
@@ -27,10 +38,14 @@ export {
   getExportActorDisplayName,
   fetchSignatoryContext,
   fetchSuperAdminSignatory,
+  mfmcLogoData,
+  alaminosLogoData,
   type SignatoryDetails,
   type SignatoryContext,
   type PdfMetaField,
   type PdfKpiItem,
+  type PdfWatermarkMode,
+  type PdfWatermarkProvenance,
 };
 
 /**
@@ -231,12 +246,20 @@ export interface OfficialDocumentOptions {
   suppressHeaderCard?: boolean;
   footerTitle: string;
   watermarkOpacity?: number;
+  watermarkMode?: PdfWatermarkMode;
+  watermarkDocumentRef?: string;
+  lockPermissions?: boolean;
+  allowCopy?: boolean;
+  hideVerificationQr?: boolean;
 }
 
 export interface FinalizeOfficialPdfOptions {
   classification?: string;
   secondarySignatory?: SignatoryDetails | null;
   superAdminOnlySignatory?: boolean;
+  watermarkMode?: PdfWatermarkMode;
+  watermarkDocumentRef?: string;
+  hideVerificationQr?: boolean;
 }
 
 function buildDeduplicatedFooterClassification(footerTitle: string, classification: string): string {
@@ -279,6 +302,7 @@ export interface OfficialPdfContext {
   contentWidth: number;
   startY: number;
   watermarkData: string;
+  watermarkProvenance: PdfWatermarkProvenance;
   superAdminSignatory: SignatoryDetails;
   secondarySignatory: SignatoryDetails | null;
   drawPageChrome: (pageNumber: number) => void;
@@ -293,23 +317,57 @@ export interface OfficialPdfContext {
 export async function createOfficialPdfDocument(
   options: OfficialDocumentOptions,
 ): Promise<OfficialPdfContext> {
+  const shouldLockPermissions = options.lockPermissions !== false;
+  const userPermissions: ("print" | "modify" | "copy" | "annot-forms")[] =
+    options.allowCopy === false ? ["print"] : ["print", "copy"];
+
   const pdf = new jsPDF({
     unit: "mm",
     format: OFFICIAL_PDF_FORMAT,
     orientation: "portrait",
+    compress: true,
+    ...(shouldLockPermissions
+      ? {
+        encryption: {
+          userPassword: "",
+          ownerPassword: generatePdfOwnerSecret(),
+          userPermissions,
+        },
+      }
+      : {}),
   });
   const margin = OFFICIAL_PDF_MARGIN;
   const pageWidth = pdf.internal.pageSize.getWidth();
   const pageHeight = pdf.internal.pageSize.getHeight();
   const contentWidth = pageWidth - margin * 2;
   const watermarkOpacity = options.watermarkOpacity ?? 0.16;
+  const defaultWatermarkMode: PdfWatermarkMode = options.watermarkMode ?? "standard";
+  const actorDisplayName = getExportActorDisplayName();
 
-  const [{ registerArialFontOnPdf }, watermarkData, signatoryContext] = await Promise.all([
-    import("./arialPdfFont"),
+  const [
+    { registerArialFontOnPdf },
+    watermarkData,
+    watermarkAssets,
+    watermarkProvenance,
+    signatoryContext,
+  ] = await Promise.all([
+    import("./arialPdfFont").then(async (mod) => {
+      await mod.ensureArialPdfFontsLoaded();
+      return mod;
+    }),
     createFadedLogoDataUrl(mfmcLogoData, 0.22),
+    preparePdfWatermarkAssets(mfmcLogoData),
+    createPdfWatermarkProvenance({
+      title: options.title,
+      eyebrow: options.eyebrow,
+      department: options.department,
+      actorDisplayName,
+      documentRef: options.watermarkDocumentRef,
+    }),
     fetchSignatoryContext(options.department),
   ]);
   registerArialFontOnPdf(pdf);
+  applyPdfWatermarkMetadata(pdf, watermarkProvenance);
   const { superAdminSignatory, secondarySignatory: defaultSecondarySignatory } = signatoryContext;
 
   const generatedStamp = new Date().toLocaleString("en-US", {
@@ -600,6 +658,15 @@ export async function createOfficialPdfDocument(
         : classificationOrOpts || {};
     const classification = resolvedOpts.classification || "Confidential Institutional Record";
     const uniqueClassification = buildDeduplicatedFooterClassification(options.footerTitle, classification);
+    const effectiveMode: PdfWatermarkMode = resolvedOpts.watermarkMode ?? defaultWatermarkMode;
+    const hideQr = Boolean(resolvedOpts.hideVerificationQr ?? options.hideVerificationQr ?? effectiveMode === "off");
+    const effectiveProvenance: PdfWatermarkProvenance = resolvedOpts.watermarkDocumentRef
+      ? { ...watermarkProvenance, documentRef: resolvedOpts.watermarkDocumentRef.trim() || undefined }
+      : watermarkProvenance;
+    if (resolvedOpts.watermarkDocumentRef) {
+      applyPdfWatermarkMetadata(pdf, effectiveProvenance);
+    }
+
     const totalPages = pdf.getNumberOfPages();
     const sigDate = new Date().toLocaleDateString("en-US", {
       year: "numeric",
@@ -609,9 +676,23 @@ export async function createOfficialPdfDocument(
 
     for (let page = 1; page <= totalPages; page += 1) {
       pdf.setPage(page);
+      const curPageWidth = pdf.internal.pageSize.getWidth();
+      const curPageHeight = pdf.internal.pageSize.getHeight();
+      const curContentWidth = curPageWidth - margin * 2;
 
-      // Stamp embedded digital watermark with true PDF alpha GState behind foreground evidence photographs
-      addLogoWatermark(pdf, mfmcLogoData, watermarkOpacity);
+      // Stamp multi-layer robust digital watermark (vector grid, diagonal tiled lattice, framed seal, corner micro-seals & QR)
+      applyRobustPdfWatermarkToPage(pdf, {
+        pageNumber: page,
+        totalPages,
+        pageWidth: curPageWidth,
+        pageHeight: curPageHeight,
+        margin,
+        provenance: effectiveProvenance,
+        assets: watermarkAssets,
+        mode: effectiveMode,
+        watermarkOpacity,
+        hideVerificationQr: hideQr,
+      });
 
       // Render evidence photographs above the watermark on an opaque mat so the watermark never blends into or obscures them
       const pageEvidence = evidenceOverlays.get(page);
@@ -623,12 +704,15 @@ export async function createOfficialPdfDocument(
           pdf.setDrawColor(...OFFICIAL_PDF_COLORS.forest);
           pdf.setLineWidth(0.45);
           pdf.rect(item.imgX, item.imgY, item.drawW, item.drawH);
+          if (effectiveMode !== "off") {
+            stampEvidenceCardAuthenticityMark(pdf, item, effectiveProvenance);
+          }
         }
       }
 
       // Render signatories on the final page (bottom-right Super Admin, plus bottom-left secondary unless disabled)
       if (page === totalPages) {
-        const sigBaseY = pageHeight - 31.5;
+        const sigBaseY = curPageHeight - 31.5;
         const resolvedSecondary = resolvedOpts.superAdminOnlySignatory
           ? null
           : (resolvedOpts.secondarySignatory ?? defaultSecondarySignatory);
@@ -657,36 +741,51 @@ export async function createOfficialPdfDocument(
             signatureDataUrl: superAdminSignatory.signatureDataUrl,
             date: sigDate,
           },
-          { y: sigBaseY, x: pageWidth - margin - 76, width: 76 },
+          { y: sigBaseY, x: curPageWidth - margin - 76, width: 76 },
         );
       }
 
-      const footerRuleY = pageHeight - 14.5;
+      const footerRuleY = curPageHeight - 14.5;
+      const rightTextX = hideQr ? curPageWidth - margin : curPageWidth - margin - 11.4;
+      const leftMaxW = hideQr ? curContentWidth - 44 : curContentWidth - 62;
+
       pdf.setDrawColor(...OFFICIAL_PDF_COLORS.border);
       pdf.setLineWidth(0.35);
-      pdf.line(margin, footerRuleY, pageWidth - margin, footerRuleY);
+      pdf.line(margin, footerRuleY, curPageWidth - margin, footerRuleY);
 
       pdf.setFont(PDF_FONT_FAMILY, "normal");
       pdf.setFontSize(7.4);
       pdf.setTextColor(...OFFICIAL_PDF_COLORS.muted);
       pdf.text(options.footerTitle, margin, footerRuleY + 4.3, {
-        maxWidth: contentWidth - 40,
+        maxWidth: leftMaxW,
       });
 
       pdf.setFont(PDF_FONT_FAMILY, "bold");
-      pdf.text(`Page ${page} of ${totalPages}`, pageWidth - margin, footerRuleY + 4.3, {
+      pdf.text(`Page ${page} of ${totalPages}`, rightTextX, footerRuleY + 4.3, {
         align: "right",
       });
 
       pdf.setFont(PDF_FONT_FAMILY, "normal");
       pdf.setFontSize(6.8);
-      if (uniqueClassification) {
-        pdf.text(uniqueClassification, margin, footerRuleY + 8.3, {
-          maxWidth: contentWidth - 52,
+      const footerSubLeft = [
+        uniqueClassification,
+        effectiveMode !== "off" ? `WM: ${effectiveProvenance.watermarkId}` : "",
+      ]
+        .filter(Boolean)
+        .join(" • ");
+      if (footerSubLeft) {
+        pdf.text(footerSubLeft, margin, footerRuleY + 8.3, {
+          maxWidth: leftMaxW - 6,
         });
       }
-      pdf.text(`Generated ${generatedStamp}`, pageWidth - margin, footerRuleY + 8.3, {
+      pdf.text(`Generated ${generatedStamp}`, rightTextX, footerRuleY + 8.3, {
         align: "right",
+      });
+    }
+
+    if (effectiveMode !== "off") {
+      void registerPdfWatermarkVerification(effectiveProvenance, {
+        docType: options.eyebrow,
       });
     }
   };
@@ -699,6 +798,7 @@ export async function createOfficialPdfDocument(
     contentWidth,
     startY: curY,
     watermarkData,
+    watermarkProvenance,
     superAdminSignatory,
     secondarySignatory: defaultSecondarySignatory,
     drawPageChrome,

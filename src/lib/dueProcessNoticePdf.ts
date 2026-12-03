@@ -95,6 +95,7 @@ export async function exportWrittenNoticePdf(payload: WrittenNoticePayload): Pro
       { label: "Issued Date", value: formatNoticeDate(new Date().toISOString()) },
     ],
     footerTitle: `Official Written Notice & Hearing Summons (${caseRef})`,
+    watermarkDocumentRef: caseRef,
   });
 
   const sec1Y = doc.addSectionBar("I. Notice of Specific Acts & Rules Violated", doc.startY);

@@ -1,10 +1,10 @@
 import type { jsPDF } from "jspdf";
-import mfmcLogoData from "../assets/marcellino.png?inline";
-import alaminosLogoData from "../assets/alaminos.png?inline";
 import {
   addSignatoryBlock,
+  alaminosLogoData,
   createOfficialPdfDocument,
   downloadPdf,
+  mfmcLogoData,
   OFFICIAL_PDF_COLORS,
   OFFICIAL_PDF_FORMAT,
   PDF_FONT_FAMILY,
@@ -103,10 +103,28 @@ function getOrdinalSuffix(day: number): string {
   }
 }
 
-export function formatCertificateControlNo(student: GoodMoralStudentRecord, date = new Date()): string {
+export function formatCertificateControlNo(
+  student: GoodMoralStudentRecord,
+  date = new Date(),
+  uniqueSuffix?: string,
+): string {
   const year = date.getFullYear();
   const idPart = String(student.student_id || 0).padStart(4, "0");
-  return `GMC-${year}-${idPart}`;
+  return uniqueSuffix ? `GMC-${year}-${idPart}-${uniqueSuffix}` : `GMC-${year}-${idPart}`;
+}
+
+function generateUniqueControlSuffix(date = new Date()): string {
+  const mm = String(date.getMonth() + 1).padStart(2, "0");
+  const dd = String(date.getDate()).padStart(2, "0");
+  const randBytes = new Uint8Array(2);
+  if (typeof globalThis.crypto?.getRandomValues === "function") {
+    globalThis.crypto.getRandomValues(randBytes);
+  } else {
+    randBytes[0] = Math.floor(Math.random() * 256);
+    randBytes[1] = Math.floor(Math.random() * 256);
+  }
+  const hex = Array.from(randBytes, (b) => b.toString(16).padStart(2, "0")).join("").toUpperCase();
+  return `${mm}${dd}${hex}`;
 }
 
 function getGoodMoralPronouns(gender?: string) {
@@ -871,7 +889,11 @@ export async function createGoodMoralCertificatePdfDoc(
   options: GoodMoralCertificateOptions,
 ): Promise<{ pdf: jsPDF; filename: string; controlNo: string }> {
   const issuedDate = options.issuedDate || new Date();
-  const controlNo = formatCertificateControlNo(options.student, issuedDate);
+  const controlNo = formatCertificateControlNo(
+    options.student,
+    issuedDate,
+    generateUniqueControlSuffix(issuedDate),
+  );
   const standingLabel = getGoodMoralStandingLabel(options.student);
 
   const doc = await createOfficialPdfDocument({
@@ -882,6 +904,7 @@ export async function createGoodMoralCertificatePdfDoc(
     department: options.student.department,
     footerTitle: "Certificate of Good Moral Character • MFMC Guidance Office",
     watermarkOpacity: 0.14,
+    watermarkDocumentRef: controlNo,
   });
 
   const bodyStartY = drawGoodMoralHeaderAndParticulars(
@@ -940,8 +963,9 @@ export async function generateGoodMoralBatchPdf(
   }
 
   const issuedDate = new Date();
+  const batchSuffix = generateUniqueControlSuffix(issuedDate);
   const firstStudent = students[0];
-  const firstControlNo = formatCertificateControlNo(firstStudent, issuedDate);
+  const firstControlNo = formatCertificateControlNo(firstStudent, issuedDate, batchSuffix);
   const firstBadge = getGoodMoralStandingLabel(firstStudent);
 
   const doc = await createOfficialPdfDocument({
@@ -952,6 +976,7 @@ export async function generateGoodMoralBatchPdf(
     department: sharedOptions.departmentFilter || firstStudent.department,
     footerTitle: "Certificate of Good Moral Character • MFMC Guidance Office",
     watermarkOpacity: 0.14,
+    watermarkDocumentRef: `BATCH-${students.length}-${firstControlNo}`,
   });
 
   const controlNos: string[] = [firstControlNo];
@@ -1008,7 +1033,11 @@ export async function generateGoodMoralBatchPdf(
     }
 
     const student = students[idx];
-    const ctrlNo = formatCertificateControlNo(student, issuedDate);
+    const ctrlNo = formatCertificateControlNo(
+      student,
+      issuedDate,
+      `${batchSuffix.slice(0, 4)}${String(idx + 1).padStart(2, "0")}`,
+    );
     controlNos.push(ctrlNo);
     const badge = getGoodMoralStandingLabel(student);
 

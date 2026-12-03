@@ -700,6 +700,7 @@ export async function downloadDisciplinaryResolutionPdf(
       },
     ],
     footerTitle: `SVMS Official Disciplinary Resolution • ${resolution.resolution_number}`,
+    watermarkDocumentRef: resolution.resolution_number,
   });
 
   const { pdf, margin, pageHeight, contentWidth, addPageWithChrome, addSectionBar } = doc;

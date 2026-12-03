@@ -86,6 +86,7 @@ export async function exportResolvedCaseSoftCopyPdf(
       { label: "Date Resolved", value: formatDisplayDate(dossier.dateResolved) },
     ],
     footerTitle: `Official Resolved Case Soft Copy (${formattedCaseRef})`,
+    watermarkDocumentRef: formattedCaseRef,
   });
 
   // Section 1: Case Metadata Grid
@@ -321,6 +322,7 @@ export async function exportResolvedCasesArchivePdf(
       { label: "Sanctions Recorded", value: String(withSanctions) },
     ],
     footerTitle: `Official Resolved Cases Archive (${scopeLabel})`,
+    watermarkDocumentRef: `ARCHIVE-${scopeLabel}`,
   });
 
   const bodyStartY = doc.addSectionBar("Resolved Case Register", doc.startY);
@@ -405,6 +407,7 @@ export async function exportResolvedViolationsSoftCopyPdf(
       { label: "Standing", value: "Cleared / Closed" },
     ],
     footerTitle: `Official Resolved Violations Soft Copy (${scopeLabel})`,
+    watermarkDocumentRef: `VIOLATIONS-${scopeLabel}`,
   });
 
   const bodyStartY = doc.addSectionBar("Resolved Student Violation Entries", doc.startY);

@@ -11,6 +11,7 @@ import {
   getStudentIdPlaceholder,
   isDepEdDepartment,
   sanitizeStudentNumber,
+  validateStudentNumberForDepartment,
 } from "../lib/studentNumber";
 import { SHS_STRAND_OPTIONS, isSeniorHighDepartment } from "../lib/shsStrands";
 import { UnifiedDatePicker, UnifiedTimePicker } from "../components/UnifiedDateTimePicker";
@@ -45,11 +46,16 @@ interface Step2Data {
   evidenceFiles?: TransferredEvidenceFile[];
 }
 
-// ── Styles ─────────────────────────────────────────────────────────────────────
+// ── Styles (Scoped to .svms-standalone-complaint-page so SPA routes are unaffected) ──
 const css = `
-  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  .svms-standalone-complaint-page,
+  .svms-standalone-complaint-page *,
+  .svms-standalone-complaint-page *::before,
+  .svms-standalone-complaint-page *::after {
+    box-sizing: border-box;
+  }
 
-  body {
+  .svms-standalone-complaint-page {
     font-family: var(--font-sans, 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif);
     background: #f4f6f8;
     min-height: 100vh;
@@ -59,14 +65,14 @@ const css = `
     padding: 24px;
   }
 
-  .topbar {
+  .svms-standalone-complaint-page .topbar {
     position: fixed; top: 0; left: 0; right: 0;
     height: 6px;
     background: #12472d;
     z-index: 100;
   }
 
-  .card {
+  .svms-standalone-complaint-page .card {
     background: #fff;
     border: 1px solid #cbd5e1;
     border-radius: 12px;
@@ -82,30 +88,30 @@ const css = `
     to   { opacity:1; transform: translateY(0); }
   }
 
-  .card-title {
+  .svms-standalone-complaint-page .card-title {
     font-family: var(--font-heading, 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif);
     font-size: 1.75rem;
     font-weight: 700;
     letter-spacing: -0.02em;
     color: #0f172a;
-    margin-bottom: 4px;
+    margin: 0 0 4px;
   }
 
-  .card-subtitle {
+  .svms-standalone-complaint-page .card-subtitle {
     font-size: .85rem;
     color: #475569;
-    margin-bottom: 24px;
+    margin: 0 0 24px;
   }
 
   /* Section blocks */
-  .section-block {
+  .svms-standalone-complaint-page .section-block {
     border: 1.5px solid #d8e0cf;
     border-radius: 10px;
     padding: 20px 24px 16px;
     margin-bottom: 20px;
   }
 
-  .section-header {
+  .svms-standalone-complaint-page .section-header {
     display: flex;
     align-items: center;
     gap: 8px;
@@ -117,27 +123,27 @@ const css = `
     margin-bottom: 18px;
   }
 
-  .section-header svg {
+  .svms-standalone-complaint-page .section-header svg {
     width: 16px; height: 16px; flex-shrink: 0;
   }
 
   /* Grid rows */
-  .row-1 { display: grid; grid-template-columns: 1fr; gap: 14px; }
-  .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 20px; }
-  .row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 14px 20px; }
+  .svms-standalone-complaint-page .row-1 { display: grid; grid-template-columns: 1fr; gap: 14px; }
+  .svms-standalone-complaint-page .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 20px; }
+  .svms-standalone-complaint-page .row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 14px 20px; }
 
   /* Field */
-  .field { display: flex; flex-direction: column; gap: 4px; }
+  .svms-standalone-complaint-page .field { display: flex; flex-direction: column; gap: 4px; }
 
-  .field label {
+  .svms-standalone-complaint-page .field label {
     font-size: .78rem;
     font-weight: 600;
     color: #3a4a30;
   }
 
-  .field input,
-  .field select,
-  .field textarea {
+  .svms-standalone-complaint-page .field input,
+  .svms-standalone-complaint-page .field select,
+  .svms-standalone-complaint-page .field textarea {
     border: none;
     border-bottom: 1.5px solid #b8c9a8;
     padding: 6px 0;
@@ -150,22 +156,22 @@ const css = `
     transition: border-color .2s;
     width: 100%;
   }
-  .field input,
-  .field textarea {
+  .svms-standalone-complaint-page .field input,
+  .svms-standalone-complaint-page .field textarea {
     cursor: var(--svms-cursor-text, text);
   }
 
-  .field input::placeholder,
-  .field textarea::placeholder { color: #aab89a; }
+  .svms-standalone-complaint-page .field input::placeholder,
+  .svms-standalone-complaint-page .field textarea::placeholder { color: #aab89a; }
 
-  .field input:focus,
-  .field select:focus,
-  .field textarea:focus { border-bottom-color: #3d7a1f; }
+  .svms-standalone-complaint-page .field input:focus,
+  .svms-standalone-complaint-page .field select:focus,
+  .svms-standalone-complaint-page .field textarea:focus { border-bottom-color: #3d7a1f; }
 
-  .field select { cursor: pointer; color: #aab89a; }
-  .field select.has-value { color: #1a2e10; }
+  .svms-standalone-complaint-page .field select { cursor: pointer; color: #aab89a; }
+  .svms-standalone-complaint-page .field select.has-value { color: #1a2e10; }
 
-  .field textarea {
+  .svms-standalone-complaint-page .field textarea {
     resize: vertical;
     min-height: 72px;
     border: 1.5px solid #b8c9a8;
@@ -173,10 +179,10 @@ const css = `
     padding: 8px 10px;
     margin-top: 2px;
   }
-  .field textarea:focus { border-color: #3d7a1f; }
+  .svms-standalone-complaint-page .field textarea:focus { border-color: #3d7a1f; }
 
   /* Drag & drop */
-  .dropzone {
+  .svms-standalone-complaint-page .dropzone {
     border: 2px dashed #b8c9a8;
     border-radius: 8px;
     padding: 28px 16px;
@@ -185,14 +191,14 @@ const css = `
     transition: border-color .2s, background .2s;
     background: #f7faf4;
   }
-  .dropzone:hover { border-color: #4a8c2a; background: #eef4e8; }
-  .dropzone-icon { font-size: 1.6rem; margin-bottom: 6px; }
-  .dropzone p { font-size: .8rem; color: #6b7a5e; }
-  .dropzone a { color: #3d7a1f; text-decoration: underline; cursor: pointer; }
-  .dropzone small { font-size: .72rem; color: #9aaa88; }
+  .svms-standalone-complaint-page .dropzone:hover { border-color: #4a8c2a; background: #eef4e8; }
+  .svms-standalone-complaint-page .dropzone-icon { font-size: 1.6rem; margin-bottom: 6px; }
+  .svms-standalone-complaint-page .dropzone p { font-size: .8rem; color: #6b7a5e; margin: 0; }
+  .svms-standalone-complaint-page .dropzone a { color: #3d7a1f; text-decoration: underline; cursor: pointer; }
+  .svms-standalone-complaint-page .dropzone small { font-size: .72rem; color: #9aaa88; }
 
   /* Certification */
-  .cert-box {
+  .svms-standalone-complaint-page .cert-box {
     display: flex;
     align-items: flex-start;
     gap: 10px;
@@ -203,17 +209,17 @@ const css = `
     cursor: pointer;
     transition: border-color .2s;
   }
-  .cert-box:hover { border-color: #4a8c2a; }
-  .cert-box input[type="checkbox"] {
+  .svms-standalone-complaint-page .cert-box:hover { border-color: #4a8c2a; }
+  .svms-standalone-complaint-page .cert-box input[type="checkbox"] {
     margin-top: 2px;
     accent-color: #3d7a1f;
     width: 16px; height: 16px; flex-shrink: 0;
     cursor: pointer;
   }
-  .cert-box p { font-size: .82rem; color: #3a4a30; line-height: 1.5; }
+  .svms-standalone-complaint-page .cert-box p { font-size: .82rem; color: #3a4a30; line-height: 1.5; margin: 0; }
 
   /* Footer nav */
-  .footer {
+  .svms-standalone-complaint-page .footer {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -222,14 +228,14 @@ const css = `
     border-top: 1px solid #e6ece2;
   }
 
-  .footer-spacer { flex: 1; }
-  .footer-step-meta {
+  .svms-standalone-complaint-page .footer-spacer { flex: 1; }
+  .svms-standalone-complaint-page .footer-step-meta {
     font-size: .78rem;
     font-weight: 600;
     color: #5b6e52;
   }
 
-  .btn {
+  .svms-standalone-complaint-page .btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -244,41 +250,42 @@ const css = `
     transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
   }
 
-  .btn-primary {
+  .svms-standalone-complaint-page .btn-primary {
     border: 1px solid var(--svms-btn-green-border, #0e3824);
     background: var(--svms-btn-green-bg, #12472d);
     color: #fff;
   }
-  .btn-primary:hover:not(:disabled) {
+  .svms-standalone-complaint-page .btn-primary:hover:not(:disabled) {
     background: var(--svms-btn-green-bg-hover, #0e3824);
     border-color: var(--svms-btn-green-border-hover, #0a2a1b);
   }
-  .btn-primary:active:not(:disabled) {
+  .svms-standalone-complaint-page .btn-primary:active:not(:disabled) {
     background: var(--svms-btn-green-bg-active, #0a2a1b);
   }
 
-  .btn-secondary {
+  .svms-standalone-complaint-page .btn-secondary {
     background: transparent;
     border: 1.5px solid #2d5a1b;
     color: #2d5a1b;
   }
-  .btn-secondary:hover { background: #eef4e8; }
+  .svms-standalone-complaint-page .btn-secondary:hover { background: #eef4e8; }
 
-  .btn-outline {
+  .svms-standalone-complaint-page .btn-outline {
     background: transparent;
     border: 1.5px solid #2d5a1b;
     color: #2d5a1b;
     display: flex; align-items: center; gap: 6px;
   }
-  .btn-outline:hover { background: #eef4e8; }
+  .svms-standalone-complaint-page .btn-outline:hover { background: #eef4e8; }
 
-  .action-btns { display: flex; gap: 10px; }
+  .svms-standalone-complaint-page .action-btns { display: flex; gap: 10px; }
 
   @media (max-width: 600px) {
-    .card { padding: 28px 20px 24px; }
-    .stage-rail { grid-template-columns: 1fr; }
-    .row-2, .row-3 { grid-template-columns: 1fr; }
-    .action-btns { flex-direction: column; }
+    .svms-standalone-complaint-page .card { padding: 28px 20px 24px; }
+    .svms-standalone-complaint-page .stage-rail { grid-template-columns: 1fr; }
+    .svms-standalone-complaint-page .row-2,
+    .svms-standalone-complaint-page .row-3 { grid-template-columns: 1fr; }
+    .svms-standalone-complaint-page .action-btns { flex-direction: column; }
   }
 `;
 
@@ -787,40 +794,118 @@ function Step2({
   );
 }
 
+const COMPLAINT_DRAFT_STORAGE_KEY = "svms_standalone_complaint_draft_v1";
+
+const DEFAULT_STEP1_DATA: Step1Data = {
+  isAnonymous: true,
+  fullName: "",
+  role: "",
+  contactNumber: "",
+  email: "",
+  section: "",
+  respondName: "",
+  respondentDept: "College",
+  respondentStrand: "",
+  respondentStudentNumber: "",
+  witnessNames: "",
+  witnessContact: "",
+};
+
+const DEFAULT_STEP2_DATA: Step2Data = {
+  dateOfIncident: "",
+  timeOfIncident: "",
+  location: "",
+  natureComplaint: "",
+  narration: "",
+  additionalRemarks: "",
+  certified: false,
+  evidenceFiles: [],
+};
+
+function loadSavedComplaintDraft(): { step: number; step1: Step1Data; step2: Step2Data; savedAt?: string } | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(COMPLAINT_DRAFT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      step?: number;
+      step1?: Partial<Step1Data>;
+      step2?: Partial<Step2Data>;
+      savedAt?: string;
+    };
+    if (!parsed || typeof parsed !== "object") return null;
+    return {
+      step: parsed.step === 2 ? 2 : 1,
+      step1: { ...DEFAULT_STEP1_DATA, ...(parsed.step1 || {}) },
+      step2: { ...DEFAULT_STEP2_DATA, ...(parsed.step2 || {}), evidenceFiles: [] },
+      savedAt: parsed.savedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
 // ── Main Component ─────────────────────────────────────────────────────────────
 export default function ComplaintForm() {
-  const [step, setStep] = useState(1);
+  const [initialDraft] = useState(() => loadSavedComplaintDraft());
+
+  const [step, setStep] = useState(initialDraft?.step ?? 1);
+  const [draftRestoredNotice, setDraftRestoredNotice] = useState(Boolean(initialDraft));
   const [phoneModalOpen, setPhoneModalOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitSuccess, setSubmitSuccess] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState("");
   const [toastNotice, setToastNotice] = useState<{ kind: PopupKind; title?: string; message: string } | null>(null);
 
-  const [step1, setStep1] = useState<Step1Data>({
-    isAnonymous: true,
-    fullName: "",
-    role: "",
-    contactNumber: "",
-    email: "",
-    section: "",
-    respondName: "",
-    respondentDept: "College",
-    respondentStrand: "",
-    respondentStudentNumber: "",
-    witnessNames: "",
-    witnessContact: "",
-  });
+  const [step1, setStep1] = useState<Step1Data>(initialDraft?.step1 ?? DEFAULT_STEP1_DATA);
 
-  const [step2, setStep2] = useState<Step2Data>({
-    dateOfIncident: "",
-    timeOfIncident: "",
-    location: "",
-    natureComplaint: "",
-    narration: "",
-    additionalRemarks: "",
-    certified: false,
-    evidenceFiles: [],
-  });
+  const [step2, setStep2] = useState<Step2Data>(initialDraft?.step2 ?? DEFAULT_STEP2_DATA);
+
+  const clearSavedDraft = () => {
+    try {
+      window.localStorage.removeItem(COMPLAINT_DRAFT_STORAGE_KEY);
+    } catch {
+      // Ignore storage failures
+    }
+    setDraftRestoredNotice(false);
+    setStep1(DEFAULT_STEP1_DATA);
+    setStep2(DEFAULT_STEP2_DATA);
+    setStep(1);
+  };
+
+  const validateStep1Fields = (): string | null => {
+    if (!step1.isAnonymous) {
+      if (!step1.fullName.trim()) {
+        return "Please provide the complainant's name.";
+      }
+      if (step1.contactNumber.trim() && !/^09\d{9}$/.test(step1.contactNumber.trim())) {
+        return "Contact number must be 11 digits starting with 09.";
+      }
+      if (step1.email.trim() && !/^[^\s@]+@gmail\.com$/i.test(step1.email.trim())) {
+        return "Contact email must be a valid @gmail.com address.";
+      }
+    }
+    if (!step1.respondName.trim()) {
+      return "Please provide the respondent's name.";
+    }
+    if (step1.respondentStudentNumber.trim()) {
+      const respIdErr = validateStudentNumberForDepartment(
+        step1.respondentStudentNumber,
+        step1.respondentDept,
+      );
+      if (respIdErr) return respIdErr;
+    }
+    return null;
+  };
+
+  const handleNextStep = () => {
+    const err = validateStep1Fields();
+    if (err) {
+      setToastNotice({ kind: "warning", title: "Check Parties Involved", message: err });
+      return;
+    }
+    setStep(2);
+  };
 
   const handlePhoneEvidencesAttached = (files: TransferredEvidenceFile[]) => {
     if (!files || files.length === 0) return;
@@ -839,30 +924,46 @@ export default function ComplaintForm() {
   };
 
   const handleFinalRecord = async () => {
+    const step1Err = validateStep1Fields();
+    if (step1Err) {
+      setToastNotice({
+        kind: "warning",
+        title: "Check Parties Involved",
+        message: step1Err,
+      });
+      setStep(1);
+      return;
+    }
+    if (!step2.dateOfIncident) {
+      setToastNotice({
+        kind: "warning",
+        title: "Missing Incident Date",
+        message: "Please select the date of the incident.",
+      });
+      return;
+    }
+    if (!step2.natureComplaint.trim()) {
+      setToastNotice({
+        kind: "warning",
+        title: "Missing Violation Type",
+        message: "Please select or specify the nature of the complaint.",
+      });
+      return;
+    }
+    if (!step2.narration.trim()) {
+      setToastNotice({
+        kind: "warning",
+        title: "Missing Narration",
+        message: "Please describe what happened in the incident narration.",
+      });
+      return;
+    }
     if (!step2.certified) {
       setToastNotice({
         kind: "warning",
         title: "Certification Required",
         message: "Please check the certification statement before submitting.",
       });
-      return;
-    }
-    if (!step1.isAnonymous && !step1.fullName.trim()) {
-      setToastNotice({
-        kind: "warning",
-        title: "Missing Complainant",
-        message: "Please provide the complainant's name.",
-      });
-      setStep(1);
-      return;
-    }
-    if (!step1.respondName.trim()) {
-      setToastNotice({
-        kind: "warning",
-        title: "Missing Respondent",
-        message: "Please provide the respondent's name.",
-      });
-      setStep(1);
       return;
     }
 
@@ -923,6 +1024,12 @@ export default function ComplaintForm() {
         }
       }
       const successMsg = compId ? `Complaint #${compId} filed and sealed successfully!` : "Complaint filed successfully!";
+      try {
+        window.localStorage.removeItem(COMPLAINT_DRAFT_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+      setDraftRestoredNotice(false);
       setSubmitSuccess(successMsg);
       setToastNotice({
         kind: "success",
@@ -943,22 +1050,76 @@ export default function ComplaintForm() {
     }
   };
 
-  const handleSaveDraft = () =>
-    setToastNotice({
-      kind: "success",
-      title: "Draft Saved",
-      message: "Draft complaint data saved locally.",
-    });
+  const handleSaveDraft = () => {
+    try {
+      const draftPayload = {
+        step,
+        step1,
+        step2: { ...step2, evidenceFiles: [] },
+        savedAt: new Date().toISOString(),
+      };
+      window.localStorage.setItem(COMPLAINT_DRAFT_STORAGE_KEY, JSON.stringify(draftPayload));
+      setToastNotice({
+        kind: "success",
+        title: "Draft Saved",
+        message: "Complaint text fields saved locally on this workstation (re-attach files before submitting).",
+      });
+    } catch {
+      setToastNotice({
+        kind: "error",
+        title: "Draft Save Failed",
+        message: "Could not write draft data to local browser storage.",
+      });
+    }
+  };
 
   return (
-    <>
+    <div className="svms-standalone-complaint-page">
       <style>{css}</style>
+      <div className="topbar" aria-hidden="true" />
 
       <div className="card" key={step}>
         <h1 className="card-title">File a complaint</h1>
         <p className="card-subtitle">
           Complete all required fields marked with * before submitting.
         </p>
+
+        {draftRestoredNotice && (
+          <div
+            style={{
+              marginBottom: "14px",
+              padding: "10px 14px",
+              borderRadius: "8px",
+              background: "#f0fdf4",
+              border: "1px solid #bbf7d0",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "12px",
+              fontSize: "0.82rem",
+              color: "#166534",
+            }}
+          >
+            <span>Restored your previously saved complaint draft. Re-attach any evidence files if needed.</span>
+            <button
+              type="button"
+              onClick={clearSavedDraft}
+              style={{
+                background: "transparent",
+                border: "1px solid #86efac",
+                borderRadius: "6px",
+                padding: "4px 10px",
+                fontSize: "0.76rem",
+                fontWeight: 600,
+                color: "#166534",
+                cursor: "pointer",
+                flexShrink: 0,
+              }}
+            >
+              Discard Draft
+            </button>
+          </div>
+        )}
 
         <div style={{ margin: "0 0 22px", borderRadius: 12, overflow: "hidden", border: "1px solid #d7e3dc" }}>
           <StagePipelineRail
@@ -1029,7 +1190,7 @@ export default function ComplaintForm() {
           </span>
 
           {step === 1 ? (
-            <button type="button" className="btn btn-primary" onClick={() => setStep(2)}>
+            <button type="button" className="btn btn-primary" onClick={handleNextStep}>
               Next
             </button>
           ) : (
@@ -1063,6 +1224,6 @@ export default function ComplaintForm() {
           onDismiss={() => setToastNotice(null)}
         />
       )}
-    </>
+    </div>
   );
 }

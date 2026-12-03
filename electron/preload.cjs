@@ -18,9 +18,16 @@ const desktopApi = {
 
 contextBridge.exposeInMainWorld("svmsDesktop", desktopApi);
 
+let qaToolsEnabled = false;
+try {
+  qaToolsEnabled = Boolean(ipcRenderer.sendSync("svms:get-qa-enabled"));
+} catch {
+  qaToolsEnabled = false;
+}
+
 // ─── IN-APP QA & DEVELOPER BUG INSPECTOR OVERLAY ──────────────────────────────
-// Captures uncaught exceptions, unhandled promise rejections, console.error,
-// and HTTP 4xx/5xx API errors, and provides a 1-click System & API Self-Test UI.
+// Captures uncaught exceptions, unhandled promise rejections, and HTTP 5xx errors
+// only when QA tools are enabled (development or SVMS_ENABLE_QA_TOOLS=1).
 
 const capturedIssues = [];
 let panelVisible = false;
@@ -28,6 +35,7 @@ let badgeElement = null;
 let modalElement = null;
 
 function recordIssue(kind, message, detail = "") {
+  if (!qaToolsEnabled) return;
   const issue = {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     timestamp: new Date().toLocaleTimeString(),
@@ -62,6 +70,8 @@ window.addEventListener("unhandledrejection", (event) => {
 });
 
 window.addEventListener("DOMContentLoaded", () => {
+  if (!qaToolsEnabled) return;
+
   // Hook fetch in renderer to flag 5xx server bugs or network failures automatically
   try {
     const originalFetch = window.fetch.bind(window);
@@ -333,15 +343,18 @@ function mountQaInspectorUi() {
 }
 
 ipcRenderer.on("svms:toggle-qa-panel", () => {
+  if (!qaToolsEnabled) return;
   toggleQaModal();
 });
 
 ipcRenderer.on("svms:open-qa-panel-and-run", () => {
+  if (!qaToolsEnabled) return;
   toggleQaModal(true);
   executeSelfTestInModal();
 });
 
 ipcRenderer.on("svms:runtime-error", (_event, entry) => {
+  if (!qaToolsEnabled) return;
   if (entry && entry.source !== "renderer") {
     capturedIssues.unshift({
       id: entry.id || String(Date.now()),

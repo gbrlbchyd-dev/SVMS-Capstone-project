@@ -47,12 +47,13 @@ import type { jsPDF } from "jspdf";
 import { loadAcademicPeriod } from "../lib/academicPeriod";
 import { CASE_OFFENSE_THEMES, classifyCaseOffense, formatCaseReference } from "../lib/caseSeverity";
 import { cachedFetchJson } from "../lib/fetchCache";
-import type {
-  GoodMoralClearanceState,
-  GoodMoralNarrative,
-  GoodMoralPendingCaseItem,
-  GoodMoralResolvedCaseItem,
-  GoodMoralStudentRecord,
+import {
+  formatCertificateControlNo,
+  type GoodMoralClearanceState,
+  type GoodMoralNarrative,
+  type GoodMoralPendingCaseItem,
+  type GoodMoralResolvedCaseItem,
+  type GoodMoralStudentRecord,
 } from "../lib/goodMoralPdf";
 import type { SignatoryDetails } from "../lib/pdfBranding";
 import { logActivity } from "../lib/logActivity";
@@ -70,9 +71,6 @@ const isResolvedCaseStatus = (status?: string | null): boolean => {
   const s = String(status || "").trim().toLowerCase();
   return s === "resolved" || s === "closed" || s === "dismissed" || s === "completed" || s === "cleared";
 };
-
-const formatCertificateControlNo = (student: GoodMoralStudentRecord, date = new Date()): string =>
-  `GMC-${date.getFullYear()}-${String(student.student_id || 0).padStart(4, "0")}`;
 
 interface GoodMoralWorkspaceProps {
   role: ReportRole;

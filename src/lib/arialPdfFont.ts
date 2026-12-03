@@ -1,33 +1,76 @@
 import type { jsPDF } from "jspdf";
-import arialRegularData from "../assets/fonts/arial.ttf?inline";
-import arialBoldData from "../assets/fonts/arialbd.ttf?inline";
-import arialItalicData from "../assets/fonts/ariali.ttf?inline";
-import arialBoldItalicData from "../assets/fonts/arialbi.ttf?inline";
 
 export const ARIAL_PDF_FONT_FAMILY = "Arial";
 
-const extractBase64 = (dataUri: string): string => {
-  const commaIdx = dataUri.indexOf(",");
-  return commaIdx >= 0 ? dataUri.slice(commaIdx + 1) : dataUri;
-};
+type FontVariantStyle = "normal" | "bold" | "italic" | "bolditalic";
 
-let cachedFontPayloads: {
-  normal: string;
-  bold: string;
-  italic: string;
-  bolditalic: string;
-} | null = null;
+const ARIAL_FONT_VARIANTS: Array<{ vfsName: string; style: FontVariantStyle }> = [
+  { vfsName: "arial.ttf", style: "normal" },
+  { vfsName: "arialbd.ttf", style: "bold" },
+  { vfsName: "ariali.ttf", style: "italic" },
+  { vfsName: "arialbi.ttf", style: "bolditalic" },
+];
 
-function getArialFontPayloads() {
-  if (!cachedFontPayloads) {
-    cachedFontPayloads = {
-      normal: extractBase64(arialRegularData),
-      bold: extractBase64(arialBoldData),
-      italic: extractBase64(arialItalicData),
-      bolditalic: extractBase64(arialBoldItalicData),
-    };
+type FontPayloadMap = Record<FontVariantStyle, string>;
+
+let cachedFontPayloads: FontPayloadMap | null = null;
+let loadingPromise: Promise<FontPayloadMap | null> | null = null;
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...slice);
   }
-  return cachedFontPayloads;
+  return btoa(binary);
+}
+
+async function fetchFontBase64(vfsName: string): Promise<string> {
+  const candidates = [`./fonts/pdf/${vfsName}`, `/api/assets/pdf-font/${vfsName}`];
+  for (const url of candidates) {
+    try {
+      const response = await fetch(url);
+      if (response.ok) {
+        const buffer = await response.arrayBuffer();
+        if (buffer.byteLength > 0) {
+          return arrayBufferToBase64(buffer);
+        }
+      }
+    } catch {
+      // Try next URL candidate (e.g. file:// CORS falls back cleanly to /api/assets/pdf-font)
+    }
+  }
+  throw new Error(`Could not load PDF font asset ${vfsName}.`);
+}
+
+/**
+ * Lazily fetches and caches the four Arial TTF payloads from static/local assets
+ * so the main JS bundle stays compact and fonts load only on PDF export.
+ */
+export function ensureArialPdfFontsLoaded(): Promise<FontPayloadMap | null> {
+  if (cachedFontPayloads) return Promise.resolve(cachedFontPayloads);
+  if (loadingPromise) return loadingPromise;
+
+  loadingPromise = (async () => {
+    try {
+      const entries = await Promise.all(
+        ARIAL_FONT_VARIANTS.map(async (variant) => [
+          variant.style,
+          await fetchFontBase64(variant.vfsName),
+        ] as const),
+      );
+      cachedFontPayloads = Object.fromEntries(entries) as FontPayloadMap;
+      return cachedFontPayloads;
+    } catch (err) {
+      loadingPromise = null;
+      console.warn("Arial PDF TTF preload unavailable, using built-in font fallback:", err);
+      return null;
+    }
+  })();
+
+  return loadingPromise;
 }
 
 const patchedPdfInstances = new WeakSet<object>();
@@ -40,16 +83,23 @@ export function registerArialFontOnPdf(pdf: jsPDF): void {
   if (patchedPdfInstances.has(pdf)) return;
   patchedPdfInstances.add(pdf);
 
-  const payloads = getArialFontPayloads();
-  const variants: Array<{ vfsName: string; style: "normal" | "bold" | "italic" | "bolditalic"; data: string }> = [
-    { vfsName: "arial.ttf", style: "normal", data: payloads.normal },
-    { vfsName: "arialbd.ttf", style: "bold", data: payloads.bold },
-    { vfsName: "ariali.ttf", style: "italic", data: payloads.italic },
-    { vfsName: "arialbi.ttf", style: "bolditalic", data: payloads.bolditalic },
-  ];
+  const payloads = cachedFontPayloads;
+  if (!payloads) {
+    const originalSetFont = pdf.setFont.bind(pdf);
+    pdf.setFont = ((fontName: string, fontStyle?: string, fontWeight?: string) => {
+      const lower = String(fontName || "").trim().toLowerCase();
+      const mappedName =
+        !lower || lower === "arial" || lower === "times" || lower === "sans-serif"
+          ? "helvetica"
+          : fontName;
+      return originalSetFont(mappedName, fontStyle, fontWeight);
+    }) as typeof pdf.setFont;
+    originalSetFont("helvetica", "normal");
+    return;
+  }
 
-  for (const variant of variants) {
-    pdf.addFileToVFS(variant.vfsName, variant.data);
+  for (const variant of ARIAL_FONT_VARIANTS) {
+    pdf.addFileToVFS(variant.vfsName, payloads[variant.style]);
     pdf.addFont(variant.vfsName, ARIAL_PDF_FONT_FAMILY, variant.style);
   }
 

@@ -57,7 +57,14 @@ let mainWindow = null;
 let systemTray = null;
 let serverProcess = null;
 let isQuitting = false;
+let shutdownHandled = false;
 let screenCaptureProtectionEnabled = process.env.SVMS_ALLOW_SCREEN_CAPTURE !== "1";
+const QA_TOOLS_ENABLED = !app.isPackaged || process.env.SVMS_ENABLE_QA_TOOLS === "1";
+const INTERNAL_CONTROL_TOKEN = crypto.randomBytes(24).toString("hex");
+
+ipcMain.on("svms:get-qa-enabled", (event) => {
+  event.returnValue = QA_TOOLS_ENABLED;
+});
 
 // Circular buffer for backend logs & captured runtime errors for developer testing
 const MAX_LOG_ENTRIES = 400;
@@ -711,6 +718,7 @@ async function startBackendServer(onBootStage) {
     SVMS_HANDBOOK_DIR: paths.activeHandbookDir,
     SVMS_BUNDLED_HANDBOOK_DIR: paths.seedHandbookDir,
     SVMS_DIST_DIR: paths.distDir,
+    SVMS_INTERNAL_CONTROL_TOKEN: INTERNAL_CONTROL_TOKEN,
   };
   if (vaultMasterKey) {
     backendEnv.SVMS_MASTER_VAULT_KEY = vaultMasterKey;
@@ -782,18 +790,76 @@ async function startBackendServer(onBootStage) {
   return false;
 }
 
-function stopBackendServer() {
-  if (!serverProcess) return;
-  try {
-    if (process.platform === "win32" && serverProcess.pid) {
-      spawn("taskkill", ["/pid", String(serverProcess.pid), "/f", "/t"], {
-        windowsHide: true,
+function requestBackendWalCheckpoint(timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    try {
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port: BACKEND_PORT,
+          path: "/api/internal/checkpoint-wal",
+          method: "POST",
+          headers: {
+            "x-svms-internal-token": INTERNAL_CONTROL_TOKEN,
+          },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode && res.statusCode < 400);
+        },
+      );
+      req.on("error", () => resolve(false));
+      req.setTimeout(timeoutMs, () => {
+        req.destroy();
+        resolve(false);
       });
-    } else {
-      serverProcess.kill("SIGTERM");
+      req.end();
+    } catch {
+      resolve(false);
     }
-  } catch (_) {}
-  serverProcess = null;
+  });
+}
+
+function stopBackendServer() {
+  const proc = serverProcess;
+  if (!proc) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      if (serverProcess === proc) serverProcess = null;
+      resolve();
+    };
+    const timer = setTimeout(done, 2500);
+    proc.once("exit", () => {
+      clearTimeout(timer);
+      done();
+    });
+    try {
+      if (process.platform === "win32" && proc.pid) {
+        const killer = spawn("taskkill", ["/pid", String(proc.pid), "/f", "/t"], {
+          windowsHide: true,
+        });
+        killer.once("exit", () => {
+          clearTimeout(timer);
+          done();
+        });
+      } else {
+        proc.kill("SIGTERM");
+      }
+    } catch (_) {
+      clearTimeout(timer);
+      done();
+    }
+  });
+}
+
+async function checkpointAndStopBackendServer() {
+  if (serverProcess) {
+    await requestBackendWalCheckpoint(1500);
+  }
+  await stopBackendServer();
 }
 
 async function runComprehensiveDiagnostics() {
@@ -967,89 +1033,93 @@ function buildApplicationMenu() {
         { role: "togglefullscreen" },
       ],
     },
-    {
-      label: "Developer & Bug Testing",
-      submenu: [
-        {
-          label: "Toggle In-App QA & Bug Inspector Panel",
-          accelerator: "CmdOrCtrl+Shift+D",
-          click: () => {
-            mainWindow?.webContents.send("svms:toggle-qa-panel");
+    ...(QA_TOOLS_ENABLED
+      ? [
+          {
+            label: "Developer & Bug Testing",
+            submenu: [
+              {
+                label: "Toggle In-App QA & Bug Inspector Panel",
+                accelerator: "CmdOrCtrl+Shift+D",
+                click: () => {
+                  mainWindow?.webContents.send("svms:toggle-qa-panel");
+                },
+              },
+              {
+                label: "Run Automated System & API Self-Test",
+                accelerator: "CmdOrCtrl+Shift+T",
+                click: async () => {
+                  mainWindow?.webContents.send("svms:open-qa-panel-and-run");
+                },
+              },
+              {
+                label: "Toggle Chrome Developer Tools (Console / Network)",
+                accelerator: "F12",
+                click: () => {
+                  mainWindow?.webContents.toggleDevTools();
+                },
+              },
+              { type: "separator" },
+              {
+                label: "Restart Embedded Backend Server",
+                click: async () => {
+                  await checkpointAndStopBackendServer();
+                  await startBackendServer();
+                  createOrUpdateSystemTray(paths);
+                  mainWindow?.webContents.reload();
+                },
+              },
+              {
+                label: "Reset Writable Database from Bundled Seed...",
+                click: async () => {
+                  const res = await dialog.showMessageBox(mainWindow, {
+                    type: "warning",
+                    buttons: ["Cancel", "Reset Database"],
+                    defaultId: 0,
+                    cancelId: 0,
+                    title: "Reset Local SQLite Database",
+                    message: "Restore local SQLite database from the bundled seed copy?",
+                    detail:
+                      "This replaces your local writable database with the clean seed database and restarts the embedded server.",
+                  });
+                  if (res.response === 1) {
+                    await checkpointAndStopBackendServer();
+                    ensureWritableDatabase(paths, true);
+                    await startBackendServer();
+                    createOrUpdateSystemTray(paths);
+                    mainWindow?.webContents.reload();
+                  }
+                },
+              },
+              {
+                label: "Launch Initial Super Admin Setup Preview (Isolated Sandbox)",
+                click: () => {
+                  const previewScript = path.join(paths.appRoot, "scripts", "preview-initial-setup.mjs");
+                  if (fs.existsSync(previewScript)) {
+                    const cleanEnv = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
+                    spawn(process.execPath, [previewScript], {
+                      cwd: paths.appRoot,
+                      env: cleanEnv,
+                      detached: true,
+                      stdio: "ignore",
+                      windowsHide: true,
+                    }).unref();
+                  }
+                },
+              },
+              { type: "separator" },
+              {
+                label: "OS Screen-Capture Protection (Anti-Exfiltration)",
+                type: "checkbox",
+                checked: screenCaptureProtectionEnabled,
+                click: (menuItem) => {
+                  setScreenCaptureProtection(Boolean(menuItem.checked), paths);
+                },
+              },
+            ],
           },
-        },
-        {
-          label: "Run Automated System & API Self-Test",
-          accelerator: "CmdOrCtrl+Shift+T",
-          click: async () => {
-            mainWindow?.webContents.send("svms:open-qa-panel-and-run");
-          },
-        },
-        {
-          label: "Toggle Chrome Developer Tools (Console / Network)",
-          accelerator: "F12",
-          click: () => {
-            mainWindow?.webContents.toggleDevTools();
-          },
-        },
-        { type: "separator" },
-        {
-          label: "Restart Embedded Backend Server",
-          click: async () => {
-            stopBackendServer();
-            await startBackendServer();
-            createOrUpdateSystemTray(paths);
-            mainWindow?.webContents.reload();
-          },
-        },
-        {
-          label: "Reset Writable Database from Bundled Seed...",
-          click: async () => {
-            const res = await dialog.showMessageBox(mainWindow, {
-              type: "warning",
-              buttons: ["Cancel", "Reset Database"],
-              defaultId: 0,
-              cancelId: 0,
-              title: "Reset Local SQLite Database",
-              message: "Restore local SQLite database from the bundled seed copy?",
-              detail:
-                "This replaces your local writable database with the clean seed database and restarts the embedded server.",
-            });
-            if (res.response === 1) {
-              stopBackendServer();
-              ensureWritableDatabase(paths, true);
-              await startBackendServer();
-              createOrUpdateSystemTray(paths);
-              mainWindow?.webContents.reload();
-            }
-          },
-        },
-        {
-          label: "Launch Initial Super Admin Setup Preview (Isolated Sandbox)",
-          click: () => {
-            const previewScript = path.join(paths.appRoot, "scripts", "preview-initial-setup.mjs");
-            if (fs.existsSync(previewScript)) {
-              const cleanEnv = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
-              spawn(process.execPath, [previewScript], {
-                cwd: paths.appRoot,
-                env: cleanEnv,
-                detached: true,
-                stdio: "ignore",
-                windowsHide: true,
-              }).unref();
-            }
-          },
-        },
-        { type: "separator" },
-        {
-          label: "OS Screen-Capture Protection (Anti-Exfiltration)",
-          type: "checkbox",
-          checked: screenCaptureProtectionEnabled,
-          click: (menuItem) => {
-            setScreenCaptureProtection(Boolean(menuItem.checked), paths);
-          },
-        },
-      ],
-    },
+        ]
+      : []),
   ];
 
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
@@ -1072,7 +1142,7 @@ function navigateMainWindowToRoute(routePath) {
   const safePath = String(routePath || "/").startsWith("/") ? String(routePath) : `/${routePath}`;
   if (app.isPackaged || process.env.SVMS_FORCE_FILE_LOAD === "1") {
     mainWindow.webContents
-      .executeJavaScript(`window.history.pushState({}, '', '${safePath}'); window.dispatchEvent(new PopStateEvent('popstate'));`)
+      .executeJavaScript(`window.history.pushState({}, '', ${JSON.stringify(safePath)}); window.dispatchEvent(new PopStateEvent('popstate'));`)
       .catch(() => {});
   } else {
     mainWindow.loadURL(`${BACKEND_URL}${safePath}`).catch(() => {});
@@ -1369,9 +1439,9 @@ async function createMainWindow() {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       plugins: true,
-      devTools: true,
+      devTools: QA_TOOLS_ENABLED,
     },
   });
 
@@ -1409,8 +1479,14 @@ async function createMainWindow() {
         webPreferences: {
           contextIsolation: true,
           nodeIntegration: false,
+          sandbox: true,
           plugins: true,
         },
+      });
+      popup.webContents.on("will-navigate", (navEvent, navUrl) => {
+        if (!navUrl.startsWith(BACKEND_URL)) {
+          navEvent.preventDefault();
+        }
       });
       popup.loadURL(`${BACKEND_URL}${fileApiRoute}`);
       return { action: "deny" };
@@ -1418,7 +1494,12 @@ async function createMainWindow() {
     if (url.startsWith("http://127.0.0.1") || url.startsWith("http://localhost")) {
       return { action: "allow" };
     }
-    shell.openExternal(url);
+    try {
+      const parsed = new URL(String(url || ""));
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        shell.openExternal(parsed.toString());
+      }
+    } catch (_) {}
     return { action: "deny" };
   });
 
@@ -1622,24 +1703,22 @@ if (!gotLock && !IS_SMOKE_TEST && process.env.SVMS_PREVIEW_INITIAL_SETUP !== "1"
 
   app.whenReady().then(createMainWindow);
 
-  app.on("before-quit", () => {
+  app.on("before-quit", async (event) => {
+    if (shutdownHandled) return;
+    event.preventDefault();
+    shutdownHandled = true;
     isQuitting = true;
     destroySystemTray();
-    stopBackendServer();
+    await checkpointAndStopBackendServer();
     try {
       const paths = resolveAppPaths();
       createRollingRecoverySnapshot(paths.activeDbPath, { minIntervalMs: 0 });
     } catch (_) {}
+    app.exit(0);
   });
 
   app.on("window-all-closed", () => {
     isQuitting = true;
-    destroySystemTray();
-    stopBackendServer();
-    try {
-      const paths = resolveAppPaths();
-      createRollingRecoverySnapshot(paths.activeDbPath, { minIntervalMs: 0 });
-    } catch (_) {}
     if (process.platform !== "darwin") {
       app.quit();
     }

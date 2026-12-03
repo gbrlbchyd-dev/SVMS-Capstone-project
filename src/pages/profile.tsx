@@ -171,6 +171,7 @@ const downloadStudentViolationPdf = async (
     title: `Student Violation Record — ${safeVal(student.full_name, "Student")}`,
     department: student.department || undefined,
     statusBadge: safeVal(record.status, "Recorded"),
+    watermarkDocumentRef: linkedCaseRef || student.student_number || undefined,
     offenseTheme,
     metadata: [
       { label: getStudentIdFieldLabel(student.department), value: safeVal(student.student_number, "—") },

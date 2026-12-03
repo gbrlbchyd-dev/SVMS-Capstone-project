@@ -4,13 +4,55 @@ import { lazy } from "react";
 
 const JhDashboard = lazy(() => import("../departments/junior-high/jhdash"));
 
+function isAuthenticatedSession(): boolean {
+  if (typeof window === "undefined") return false;
+  const token = (sessionStorage.getItem("token") || "").trim();
+  const role = (sessionStorage.getItem("role") || "").trim();
+  return Boolean(token && role);
+}
+
+export function RequireAuthenticated({ children }: { children: ReactNode }) {
+  if (!isAuthenticatedSession()) {
+    return <Navigate to="/" replace />;
+  }
+  return <>{children}</>;
+}
+
 export function JuniorHighRoute({
   children,
 }: {
   activeHref?: string;
   children: ReactNode;
 }) {
-  return <>{children}</>;
+  return (
+    <SubAdminDepartmentGuard expectedDepartment="Junior High School">
+      {children}
+    </SubAdminDepartmentGuard>
+  );
+}
+
+export function ElementaryRoute({ children }: { children: ReactNode }) {
+  return (
+    <SubAdminDepartmentGuard expectedDepartment="Elementary">
+      {children}
+    </SubAdminDepartmentGuard>
+  );
+}
+
+export function SeniorHighRoute({ children }: { children: ReactNode }) {
+  return (
+    <SubAdminDepartmentGuard expectedDepartment="Senior High School">
+      {children}
+    </SubAdminDepartmentGuard>
+  );
+}
+
+export function CollegeRoute({ children }: { children: ReactNode }) {
+  return (
+    <SubAdminDepartmentGuard expectedDepartment="College">
+      {children}
+    </SubAdminDepartmentGuard>
+  );
 }
 
 export function JuniorHighDashboardRoute() {
@@ -46,12 +88,15 @@ export function SubAdminDepartmentGuard({
   expectedDepartment: "Elementary" | "Junior High School" | "Senior High School" | "College";
   children: ReactNode;
 }) {
+  if (!isAuthenticatedSession()) {
+    return <Navigate to="/" replace />;
+  }
   const role = (sessionStorage.getItem("role") || "").trim().toLowerCase().replace(/[-\s]+/g, "_");
   const isSubAdmin = role === "sub_admin" || role === "subadmin";
   if (isSubAdmin) {
     const assigned = normalizeGuardDeptKey(sessionStorage.getItem("department"));
     const expected = normalizeGuardDeptKey(expectedDepartment);
-    if (assigned && expected && assigned !== expected) {
+    if (!assigned || (expected && assigned !== expected)) {
       return <Navigate to={getSubAdminLandingRoute()} replace />;
     }
   }
@@ -59,6 +104,9 @@ export function SubAdminDepartmentGuard({
 }
 
 export function SuperAdminOnly({ children }: { children: ReactNode }) {
+  if (!isAuthenticatedSession()) {
+    return <Navigate to="/" replace />;
+  }
   const role = (sessionStorage.getItem("role") || "").trim().toLowerCase().replace(/[-\s]+/g, "_");
   const isSubAdmin = role === "sub_admin" || role === "subadmin";
 

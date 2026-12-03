@@ -43,6 +43,7 @@ export async function exportHandbookToPdf(
     department: departmentLabel || payload.metadata.department,
     footerTitle: `MFMC Student Handbook (${payload.metadata.edition})`,
     statusBadge: payload.metadata.edition || "Active",
+    watermarkDocumentRef: `HANDBOOK-${payload.metadata.edition || payload.scope}`,
     metadata: [
       { label: "Scope / Department", value: departmentLabel || payload.metadata.department },
       { label: "Active File", value: payload.activeFile },

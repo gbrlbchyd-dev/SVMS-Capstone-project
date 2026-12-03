@@ -69,7 +69,19 @@ app.use(cors({
   },
   credentials: true,
 }));
-app.use(express.json({ limit: "25mb" }));
+const largeJsonParser = express.json({ limit: "25mb" });
+const standardJsonParser = express.json({ limit: "2mb" });
+const largeJsonPaths = new Set([
+  "/api/students/bulk-import",
+  "/api/admin/backup/restore-encrypted",
+  "/api/handbook/restore",
+]);
+app.use((req, res, next) => {
+  if (largeJsonPaths.has(req.path)) {
+    return largeJsonParser(req, res, next);
+  }
+  return standardJsonParser(req, res, next);
+});
 
 // Lightweight built-in HTTP gzip compression for JSON/text responses >= 1 KB
 app.use((req, res, next) => {
@@ -337,11 +349,28 @@ const parseUserAgent = (ua = "") => {
   return { os, browser };
 };
 
+const cleanupEvidenceSessionFiles = (session) => {
+  if (!session) return;
+  const sessionFiles = Array.isArray(session.files) ? session.files : session.fileData ? [session.fileData] : [];
+  for (const item of sessionFiles) {
+    if (!item?.fileName) continue;
+    const targetPath = path.join(EVIDENCE_STORAGE_DIR, path.basename(item.fileName));
+    try {
+      if (fs.existsSync(targetPath)) {
+        fs.rmSync(targetPath, { force: true });
+      }
+    } catch {
+      // Non-fatal temp cleanup error
+    }
+  }
+};
+
 const evidenceUploadSessions = new Map();
 setInterval(() => {
   const now = Date.now();
   for (const [id, session] of evidenceUploadSessions.entries()) {
     if (now > session.expiresAt) {
+      cleanupEvidenceSessionFiles(session);
       evidenceUploadSessions.delete(id);
     }
   }
@@ -3193,6 +3222,22 @@ const initializeDatabase = () =>
           "CREATE INDEX IF NOT EXISTS idx_calendar_events_date_sy ON guidance_calendar_events(event_date, school_year)",
         );
 
+        await runAsync(`
+          CREATE TABLE IF NOT EXISTS document_verifications (
+            verification_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            watermark_id TEXT NOT NULL UNIQUE,
+            document_ref TEXT,
+            doc_type TEXT NOT NULL,
+            department TEXT,
+            digest_prefix TEXT NOT NULL,
+            subject_name TEXT,
+            issued_by TEXT,
+            issued_at TEXT NOT NULL
+          )
+        `);
+        await runAsync("CREATE INDEX IF NOT EXISTS idx_doc_verifications_ref ON document_verifications(document_ref)");
+        await runAsync("CREATE INDEX IF NOT EXISTS idx_doc_verifications_issued ON document_verifications(issued_at DESC)");
+
         // Keep student lookups, session checks, and violation queries fast as tables grow.
         await runAsync("CREATE INDEX IF NOT EXISTS idx_students_enrollment_status ON students(enrollment_status)");
         await runAsync("CREATE INDEX IF NOT EXISTS idx_violations_student_id ON violations(student_id)");
@@ -3204,13 +3249,18 @@ const initializeDatabase = () =>
         await runAsync("CREATE INDEX IF NOT EXISTS idx_students_full_name_nocase ON students(full_name COLLATE NOCASE)");
         await runAsync("CREATE INDEX IF NOT EXISTS idx_students_created_desc ON students(created_at DESC, student_id DESC)");
         await runAsync("CREATE INDEX IF NOT EXISTS idx_violations_dept_status ON violations(department, status)");
+        await runAsync("CREATE INDEX IF NOT EXISTS idx_violations_status ON violations(status)");
+        await runAsync("CREATE INDEX IF NOT EXISTS idx_violations_sy_status ON violations(school_year, status)");
         await runAsync("CREATE INDEX IF NOT EXISTS idx_violations_complaint_id ON violations(complaint_id)");
         await runAsync("CREATE INDEX IF NOT EXISTS idx_complaints_dept ON complaints(complainant_department)");
+        await runAsync("CREATE INDEX IF NOT EXISTS idx_complaints_sy_dept ON complaints(school_year, complainant_department)");
         await runAsync("CREATE INDEX IF NOT EXISTS idx_complaint_victims_cid ON complaint_victims(complaint_id)");
         await runAsync("CREATE INDEX IF NOT EXISTS idx_complaint_victim_details_cid ON complaint_victim_details(complaint_id)");
         await runAsync("CREATE INDEX IF NOT EXISTS idx_complaint_witnesses_cid ON complaint_witnesses(complaint_id)");
         await runAsync("CREATE INDEX IF NOT EXISTS idx_investigations_complaint_id ON investigations(complaint_id)");
         await runAsync("CREATE INDEX IF NOT EXISTS idx_investigations_student_id ON investigations(student_id)");
+        await runAsync("CREATE INDEX IF NOT EXISTS idx_investigations_status ON investigations(current_status)");
+        await runAsync("CREATE INDEX IF NOT EXISTS idx_investigations_cid_status ON investigations(complaint_id, current_status)");
         await runAsync("CREATE INDEX IF NOT EXISTS idx_violations_school_year ON violations(school_year)");
         await runAsync("CREATE INDEX IF NOT EXISTS idx_complaints_school_year ON complaints(school_year)");
         await runAsync("CREATE INDEX IF NOT EXISTS idx_investigations_school_year ON investigations(school_year)");
@@ -4081,13 +4131,24 @@ const isLanP2pAllowedRoute = (req) => {
   if (
     p.startsWith("/evidence-transfer/session/") ||
     p === "/evidence-transfer/upload" ||
-    p.startsWith("/evidence-transfer/file/") ||
     p.startsWith("/qr-upload/") ||
     p.startsWith("/public/")
   ) {
     return true;
   }
   return false;
+};
+
+const hasValidInternalControlToken = (req) => {
+  const configuredToken = String(process.env.SVMS_INTERNAL_CONTROL_TOKEN || "");
+  if (!configuredToken || !isLoopbackAddress(req)) return false;
+  const presented = String(req.headers["x-svms-internal-token"] || "");
+  if (presented.length !== configuredToken.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(presented), Buffer.from(configuredToken));
+  } catch {
+    return false;
+  }
 };
 
 const enforceLoopbackForAdminRoutes = async (req, res, next) => {
@@ -4115,11 +4176,15 @@ app.use("/api", enforceLoopbackForAdminRoutes);
 
 app.use("/api", async (req, res, next) => {
   if (publicAuthPaths.has(req.path)) return next();
+  if (req.path === "/internal/checkpoint-wal" && hasValidInternalControlToken(req)) return next();
   if (req.path.startsWith("/evidence-transfer/")) return next();
   // Allow public/informant portal to read active handbook offense categories and violation types (loopback only)
   if (
     req.method === "GET" &&
-    (req.path === "/handbook/simple" || req.path === "/handbook/offenses" || req.path === "/violation-types")
+    (req.path === "/handbook/simple"
+      || req.path === "/handbook/offenses"
+      || req.path === "/violation-types"
+      || req.path.startsWith("/assets/pdf-font/"))
   ) {
     return next();
   }
@@ -5769,8 +5834,11 @@ app.delete("/api/admin-users/:id", async (req, res) => {
   }
 });
 
-// Debug endpoint to see all sub_admin records
+// Debug endpoint to see all sub_admin records (disabled unless SVMS_ENABLE_DEBUG_ROUTES=1)
 app.get("/api/debug/sub-admin-all", async (req, res) => {
+  if (process.env.SVMS_ENABLE_DEBUG_ROUTES !== "1") {
+    return res.status(404).json({ error: "Not found" });
+  }
   if (req.auth?.accountType !== "admin") {
     return res.status(403).json({ error: "Super Admin privileges required." });
   }
@@ -9231,9 +9299,42 @@ app.post("/api/profile/security", async (req, res) => {
   }
 });
 
+const validateImageDataUrl = (rawValue, { maxBytes, label = "image" }) => {
+  const raw = String(rawValue || "").trim();
+  const match = /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\s]+)$/i.exec(raw);
+  if (!match) {
+    return { ok: false, error: `Invalid ${label} format. Only PNG, JPEG, or WEBP data URLs are allowed.` };
+  }
+  const mime = match[1].toLowerCase() === "image/jpg" ? "image/jpeg" : match[1].toLowerCase();
+  const buf = Buffer.from(match[2].replace(/\s+/g, ""), "base64");
+  if (!buf.length || buf.length > maxBytes) {
+    const maxMb = (maxBytes / (1024 * 1024)).toFixed(1).replace(/\.0$/, "");
+    return { ok: false, error: `${label} exceeds the ${maxMb} MB maximum size limit.` };
+  }
+  const isPng = buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  const isJpeg = buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  const isWebp = buf.length >= 12 && buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WEBP";
+  const validMagic =
+    (mime === "image/png" && isPng) ||
+    (mime === "image/jpeg" && isJpeg) ||
+    (mime === "image/webp" && isWebp);
+  if (!validMagic) {
+    return { ok: false, error: `${label} binary header does not match ${mime}.` };
+  }
+  return { ok: true, dataUrl: `data:${mime};base64,${buf.toString("base64")}` };
+};
+
 app.post("/api/profile/signature", async (req, res) => {
   try {
-    const signatureData = req.body?.signatureData ? String(req.body.signatureData) : null;
+    const rawSig = req.body?.signatureData ? String(req.body.signatureData).trim() : null;
+    let signatureData = null;
+    if (rawSig) {
+      const checked = validateImageDataUrl(rawSig, { maxBytes: 2 * 1024 * 1024, label: "digital signature" });
+      if (!checked.ok) {
+        return res.status(400).json({ error: checked.error });
+      }
+      signatureData = checked.dataUrl;
+    }
     const tableName = req.auth.accountType === "admin" ? "admin" : "sub_admin";
     await runAsync(`UPDATE ${tableName} SET signature_data = ? WHERE id = ? `, [signatureData, req.auth.accountId]);
 
@@ -10106,11 +10207,16 @@ app.put("/api/admin/institutional-settings", async (req, res) => {
 app.post("/api/profile/photo", (req, res) => {
   const role = req.auth.accountType;
   const username = req.auth.username;
-  const photo = req.body.photo?.toString();
+  const rawPhoto = req.body.photo?.toString();
 
-  if (!photo) {
+  if (!rawPhoto) {
     return res.status(400).json({ error: "Missing profile photo data" });
   }
+  const checked = validateImageDataUrl(rawPhoto, { maxBytes: 5 * 1024 * 1024, label: "profile photo" });
+  if (!checked.ok) {
+    return res.status(400).json({ error: checked.error });
+  }
+  const photo = checked.dataUrl;
 
   const tableName = role === "admin" ? "admin" : "sub_admin";
   db.run(`UPDATE ${tableName} SET profile = ? WHERE id = ?`, [photo, req.auth.accountId], function (err) {
@@ -10771,8 +10877,11 @@ app.get("/api/violation-types", async (_req, res) => {
   }
 });
 
-// Debug endpoint: return schema and recent rows for students and violations
+// Debug endpoint: return schema and recent rows for students and violations (gated behind SVMS_ENABLE_DEBUG_ROUTES=1)
 app.get("/debug/db-info", async (req, res) => {
+  if (process.env.SVMS_ENABLE_DEBUG_ROUTES !== "1") {
+    return res.status(404).json({ error: "Not found" });
+  }
   try {
     const token = parseCookie(req.headers.cookie, "svms_session");
     const sessionHash = token ? crypto.createHash("sha256").update(token).digest("hex") : "";
@@ -10788,7 +10897,7 @@ app.get("/debug/db-info", async (req, res) => {
     const studentsInfo = await allAsync("PRAGMA table_info(students)");
     const violationsInfo = await allAsync("PRAGMA table_info(violations)");
     const studentsRows = await allAsync("SELECT * FROM students ORDER BY created_at DESC LIMIT 20");
-    const violationsRows = await allAsync("SELECT * FROM violations ORDER BY createdAt DESC LIMIT 20");
+    const violationsRows = await allAsync("SELECT * FROM violations ORDER BY created_at DESC LIMIT 20");
 
     res.json({ studentsInfo, violationsInfo, studentsRows, violationsRows });
   } catch (err) {
@@ -14333,15 +14442,108 @@ END
 });
 
 // ============================================================================
-// LOCAL WI-FI EVIDENCE TRANSFER ("SMART KIOSK" OFFLINE INGESTION)
+// INTERNAL WAL CHECKPOINT, PDF VERIFICATION LEDGER & SECURED P2P EVIDENCE TRANSFER
 // ============================================================================
+
+app.post("/api/internal/checkpoint-wal", async (req, res) => {
+  if (!hasValidInternalControlToken(req)) {
+    return res.status(403).json({ error: "Internal control authorization required." });
+  }
+  try {
+    await runAsync("PRAGMA wal_checkpoint(TRUNCATE)");
+    return res.json({ ok: true });
+  } catch (err) {
+    console.error("WAL checkpoint failed:", err);
+    return res.status(500).json({ error: "Failed to checkpoint SQLite WAL." });
+  }
+});
+
+const ALLOWED_PDF_FONTS = new Set(["arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf"]);
+
+app.get("/api/assets/pdf-font/:fontFile", (req, res) => {
+  const fontFile = path.basename(String(req.params.fontFile || ""));
+  if (!ALLOWED_PDF_FONTS.has(fontFile)) {
+    return res.status(404).json({ error: "Font asset not found." });
+  }
+  const candidates = [
+    path.join(DIST_DIR, "fonts", "pdf", fontFile),
+    path.join(__dirname, "public", "fonts", "pdf", fontFile),
+  ];
+  const resolved = candidates.find((p) => fs.existsSync(p));
+  if (!resolved) {
+    return res.status(404).json({ error: "Font file unavailable." });
+  }
+  res.setHeader("Content-Type", "font/ttf");
+  res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+  return res.sendFile(resolved);
+});
+
+app.post("/api/pdf-verifications", async (req, res) => {
+  if (!req.auth || (req.auth.accountType !== "admin" && req.auth.accountType !== "sub_admin")) {
+    return res.status(403).json({ error: "Authenticated guidance personnel required." });
+  }
+  try {
+    const watermarkId = String(req.body?.watermarkId || "").trim().toUpperCase();
+    const documentRef = String(req.body?.documentRef || "").trim().slice(0, 120) || null;
+    const docType = String(req.body?.docType || "Official PDF Export").trim().slice(0, 140);
+    const department = String(req.body?.department || req.auth.department || "All Departments").trim().slice(0, 80);
+    const digestPrefix = String(req.body?.digestPrefix || "").trim().toUpperCase().slice(0, 64);
+    const subjectName = String(req.body?.subjectName || "").trim().slice(0, 160) || null;
+    const issuedBy = String(req.body?.issuedBy || req.auth.fullName || req.auth.username || "Guidance Personnel").trim().slice(0, 120);
+    const issuedAt = String(req.body?.issuedAt || new Date().toISOString()).trim().slice(0, 40);
+
+    if (!/^WM-MFMC-[A-F0-9]{6,16}$/.test(watermarkId) || !/^[A-F0-9]{8,64}$/.test(digestPrefix)) {
+      return res.status(400).json({ error: "Valid watermarkId and digestPrefix are required." });
+    }
+
+    await runAsync(
+      `INSERT INTO document_verifications
+         (watermark_id, document_ref, doc_type, department, digest_prefix, subject_name, issued_by, issued_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(watermark_id) DO UPDATE SET
+         document_ref = COALESCE(excluded.document_ref, document_verifications.document_ref),
+         doc_type = excluded.doc_type,
+         department = excluded.department,
+         subject_name = COALESCE(excluded.subject_name, document_verifications.subject_name)`,
+      [watermarkId, documentRef, docType, department, digestPrefix, subjectName, issuedBy, issuedAt],
+    );
+
+    return res.status(201).json({ success: true, watermarkId, documentRef });
+  } catch (err) {
+    console.error("Failed to record PDF watermark verification:", err);
+    return res.status(500).json({ error: "Failed to record PDF watermark verification." });
+  }
+});
+
+app.get("/api/pdf-verifications/:watermarkId", async (req, res) => {
+  if (!req.auth || (req.auth.accountType !== "admin" && req.auth.accountType !== "sub_admin")) {
+    return res.status(403).json({ error: "Authenticated guidance personnel required." });
+  }
+  try {
+    const watermarkId = String(req.params.watermarkId || "").trim().toUpperCase();
+    const record = await getAsync(
+      `SELECT watermark_id, document_ref, doc_type, department, digest_prefix, subject_name, issued_by, issued_at
+       FROM document_verifications
+       WHERE watermark_id = ?
+       LIMIT 1`,
+      [watermarkId],
+    );
+    if (!record) {
+      return res.status(404).json({ verified: false, error: "Watermark ID not found in institutional ledger." });
+    }
+    return res.json({ verified: true, record });
+  } catch (err) {
+    console.error("PDF verification lookup failed:", err);
+    return res.status(500).json({ error: "Failed to verify document watermark." });
+  }
+});
 
 app.post("/api/evidence-transfer/init", async (req, res) => {
   try {
     const lanIp = getLocalLanIp();
     const port = req.socket?.localPort || process.env.PORT || 5175;
     const sessionId = crypto.randomUUID();
-    const pin = Math.floor(1000 + Math.random() * 9000).toString();
+    const pin = crypto.randomInt(1000, 10000).toString();
     const maxFiles = Math.min(10, Math.max(1, Number.parseInt(String(req.body?.maxFiles ?? req.query?.maxFiles ?? 10), 10) || 10));
     const expiresAt = Date.now() + 10 * 60 * 1000; // 10-minute TTL for multi-file ingestion
 
@@ -14359,6 +14561,8 @@ app.post("/api/evidence-transfer/init", async (req, res) => {
     const session = {
       sessionId,
       pin,
+      failedPinAttempts: 0,
+      lockedUntil: 0,
       lanIp,
       port,
       maxFiles,
@@ -14461,12 +14665,26 @@ app.post("/api/evidence-transfer/upload", (req, res, next) => {
       return res.status(404).json({ error: "Session not found or has expired." });
     }
     if (Date.now() > session.expiresAt) {
+      cleanupEvidenceSessionFiles(session);
       evidenceUploadSessions.delete(sessionId);
       return res.status(410).json({ error: "Session has expired. Please refresh the QR code on the kiosk." });
     }
+    if (session.lockedUntil && Date.now() < session.lockedUntil) {
+      return res.status(429).json({
+        error: "Too many incorrect PIN attempts. Refresh the QR code on the kiosk to start a new upload session.",
+      });
+    }
     if (session.pin !== pin) {
+      session.failedPinAttempts = (session.failedPinAttempts || 0) + 1;
+      if (session.failedPinAttempts >= 5) {
+        session.lockedUntil = session.expiresAt;
+        return res.status(429).json({
+          error: "Session locked after 5 failed PIN attempts. Please generate a new QR code on the kiosk.",
+        });
+      }
       return res.status(403).json({ error: "Invalid 4-digit PIN. Please enter the PIN shown on the kiosk screen." });
     }
+    session.failedPinAttempts = 0;
     const incomingFiles = Array.isArray(req.files) && req.files.length > 0
       ? req.files
       : req.file
@@ -14501,7 +14719,10 @@ app.post("/api/evidence-transfer/upload", (req, res, next) => {
       const baseSafeName = path.basename(file.originalname, ext).replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 50) || "evidence";
       const storedFileName = `${sessionId}_${Date.now()}_${idx}_${baseSafeName}${ext}`;
       const targetPath = path.join(EVIDENCE_STORAGE_DIR, storedFileName);
-      fs.writeFileSync(targetPath, file.buffer);
+      if (!fs.existsSync(EVIDENCE_STORAGE_DIR)) {
+        fs.mkdirSync(EVIDENCE_STORAGE_DIR, { recursive: true });
+      }
+      fs.writeFileSync(targetPath, encryptVaultFileBuffer(file.buffer));
 
       return {
         fileName: storedFileName,
@@ -14537,17 +14758,39 @@ app.post("/api/evidence-transfer/upload", (req, res, next) => {
 });
 
 app.get("/api/evidence-transfer/file/:filename", (req, res) => {
+  if (!isLoopbackAddress(req)) {
+    return res.status(403).json({ error: "Staged evidence retrieval is restricted to the local kiosk host." });
+  }
   const filename = path.basename(req.params.filename);
+  let matchedSession = false;
+  for (const session of evidenceUploadSessions.values()) {
+    if (Date.now() > session.expiresAt) continue;
+    const files = Array.isArray(session.files) ? session.files : session.fileData ? [session.fileData] : [];
+    if (files.some((f) => f && f.fileName === filename)) {
+      matchedSession = true;
+      break;
+    }
+  }
+  if (!matchedSession) {
+    return res.status(404).json({ error: "Evidence file session has expired or is invalid." });
+  }
   const filePath = path.join(EVIDENCE_STORAGE_DIR, filename);
   if (!fs.existsSync(filePath)) {
     return res.status(404).json({ error: "Evidence file not found." });
   }
   const ext = path.extname(filename).toLowerCase();
   const contentType = EVIDENCE_MIME_TYPES[ext] || "application/octet-stream";
-  res.setHeader("Content-Type", contentType);
-  res.setHeader("Content-Disposition", `inline; filename="${filename}"`);
-  const stream = fs.createReadStream(filePath);
-  stream.pipe(res);
+  try {
+    const plainBuffer = decryptVaultFileBuffer(fs.readFileSync(filePath));
+    res.setHeader("Content-Type", contentType);
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Disposition", `inline; filename="${filename}"`);
+    return res.send(plainBuffer);
+  } catch (err) {
+    console.error("Failed to decrypt staged evidence file:", err);
+    return res.status(500).json({ error: "Failed to read staged evidence file." });
+  }
 });
 
 // ══════════════════════════════════════════════════════════════════════════════

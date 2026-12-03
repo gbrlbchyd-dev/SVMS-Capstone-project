@@ -43,6 +43,7 @@ import {
   TableLoadingRows,
   TablePanelControls,
   useTableLayoutPrefs,
+  useDebouncedValue,
   useWorkspaceSearchShortcut,
   type FilterChipItem,
 } from "../components/TableEnhancements";
@@ -350,6 +351,7 @@ export default function StudentViolationsWorkspace({
   const [loadError, setLoadError] = useState("");
 
   const [recordSearch, setRecordSearch] = useState("");
+  const debouncedRecordSearch = useDebouncedValue(recordSearch, 220);
   const searchInputRef = useRef<HTMLInputElement>(null);
   useWorkspaceSearchShortcut(searchInputRef, () => setRecordSearch(""));
   const [statusFilter, setStatusFilter] = useState<StatusTabKey>("all");
@@ -362,8 +364,18 @@ export default function StudentViolationsWorkspace({
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
   const [viewGrouping, setViewGrouping] = useState<"cases" | "students">("students");
   const [sortBy, setSortBy] = useState<"newest" | "name" | "status">("newest");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [pageSize, setPageSize] = useState(10);
-  const filterScopeKey = `${role}|${recordSearch}|${statusFilter}|${departmentFilter}|${yearLevelFilter}|${tierFilter}|${flaggedOnly}|${categoryFilter}|${sortBy}|${viewGrouping}|${pageSize}`;
+  const filterScopeKey = `${role}|${debouncedRecordSearch}|${statusFilter}|${departmentFilter}|${yearLevelFilter}|${tierFilter}|${flaggedOnly}|${categoryFilter}|${sortBy}|${sortDir}|${viewGrouping}|${pageSize}`;
+
+  const handleColumnSort = (column: "newest" | "name" | "status") => {
+    if (sortBy === column) {
+      setSortDir((prev) => (prev === "asc" ? "desc" : "asc"));
+      return;
+    }
+    setSortBy(column);
+    setSortDir(column === "newest" ? "desc" : "asc");
+  };
   const [pageState, setPageState] = useState({ key: filterScopeKey, page: 1 });
   const currentPage = pageState.key === filterScopeKey ? pageState.page : 1;
   const setCurrentPage = (nextPage: number) => setPageState({ key: filterScopeKey, page: nextPage });
@@ -578,7 +590,7 @@ export default function StudentViolationsWorkspace({
   const sourceRecordsForFilter = statusFilter === "resolved" ? resolvedRecords : records;
 
   const filteredRecords = useMemo(() => {
-    const query = String(recordSearch ?? "").trim().toLowerCase();
+    const query = String(debouncedRecordSearch ?? "").trim().toLowerCase();
     const filtered = sourceRecordsForFilter.filter((record) => {
       if (statusFilter !== "resolved" && isResolvedViolationRecord(record)) {
         return false;
@@ -626,14 +638,15 @@ export default function StudentViolationsWorkspace({
       ].some((val) => String(val ?? "").toLowerCase().includes(query));
     });
 
+    const dirFactor = sortDir === "asc" ? 1 : -1;
     return [...filtered].sort((a, b) => {
-      if (sortBy === "name") return String(a.name ?? "").localeCompare(String(b.name ?? ""));
-      if (sortBy === "status") return String(a.status ?? "").localeCompare(String(b.status ?? ""));
+      if (sortBy === "name") return String(a.name ?? "").localeCompare(String(b.name ?? "")) * dirFactor;
+      if (sortBy === "status") return String(a.status ?? "").localeCompare(String(b.status ?? "")) * dirFactor;
       const tA = new Date(a.date).getTime() || 0;
       const tB = new Date(b.date).getTime() || 0;
-      return tB - tA;
+      return (tA - tB) * dirFactor;
     });
-  }, [sourceRecordsForFilter, recordSearch, statusFilter, departmentFilter, yearLevelFilter, tierFilter, flaggedOnly, categoryFilter, offenseCountsByKey, sortBy, isSuperAdmin]);
+  }, [sourceRecordsForFilter, debouncedRecordSearch, statusFilter, departmentFilter, yearLevelFilter, tierFilter, flaggedOnly, categoryFilter, offenseCountsByKey, sortBy, sortDir, isSuperAdmin]);
 
   const departmentBreakdown = useMemo(() => {
     const flaggedKeys = new Set(
@@ -660,7 +673,7 @@ export default function StudentViolationsWorkspace({
       else map.set(key, [rec]);
     });
 
-    return Array.from(map.entries()).map(([key, recs]) => {
+    const rows = Array.from(map.entries()).map(([key, recs]) => {
       const sorted = [...recs].sort(
         (a, b) => (new Date(b.date).getTime() || 0) - (new Date(a.date).getTime() || 0),
       );
@@ -677,7 +690,20 @@ export default function StudentViolationsWorkspace({
         latestDate: sorted[0]?.date || "",
       };
     });
-  }, [filteredRecords]);
+
+    const dirFactor = sortDir === "asc" ? 1 : -1;
+    return rows.sort((a, b) => {
+      if (sortBy === "name") {
+        return String(a.leadRecord?.name ?? "").localeCompare(String(b.leadRecord?.name ?? "")) * dirFactor;
+      }
+      if (sortBy === "status") {
+        return (tierRank[a.highestTier] - tierRank[b.highestTier]) * dirFactor;
+      }
+      const tA = new Date(a.latestDate).getTime() || 0;
+      const tB = new Date(b.latestDate).getTime() || 0;
+      return (tA - tB) * dirFactor;
+    });
+  }, [filteredRecords, sortBy, sortDir]);
 
   const totalTableItems = viewGrouping === "students" ? groupedStudents.length : filteredRecords.length;
   const totalPages = Math.max(1, Math.ceil(totalTableItems / pageSize));
@@ -1470,21 +1496,21 @@ export default function StudentViolationsWorkspace({
                         <SortableTh
                           label="Student"
                           active={sortBy === "name"}
-                          direction="asc"
-                          onClick={() => setSortBy("name")}
+                          direction={sortBy === "name" ? sortDir : "asc"}
+                          onClick={() => handleColumnSort("name")}
                         />
                         <th>{viewGrouping === "students" ? "Latest Violation" : "Violation & Description"}</th>
                         <SortableTh
                           label={viewGrouping === "students" ? "History & Tier" : "Status"}
                           active={sortBy === "status"}
-                          direction="asc"
-                          onClick={() => setSortBy("status")}
+                          direction={sortBy === "status" ? sortDir : "asc"}
+                          onClick={() => handleColumnSort("status")}
                         />
                         <SortableTh
                           label={viewGrouping === "students" ? "Latest Date" : "Incident Date"}
                           active={sortBy === "newest"}
-                          direction="desc"
-                          onClick={() => setSortBy("newest")}
+                          direction={sortBy === "newest" ? sortDir : "desc"}
+                          onClick={() => handleColumnSort("newest")}
                         />
                         <th style={{ textAlign: "right" }}>Action</th>
                       </tr>
@@ -2178,10 +2204,10 @@ export default function StudentViolationsWorkspace({
                     : "e.g. BSIT-3A"
               }
               value={form.section}
+              maxLength={50}
               onChange={(e) => {
-                if (isValidTextInput(e.target.value)) {
-                  setForm((prev) => ({ ...prev, section: e.target.value }));
-                }
+                const normalized = e.target.value.replace(/\s{2,}/g, " ").slice(0, 50);
+                setForm((prev) => ({ ...prev, section: normalized }));
               }}
             />
           </div>
