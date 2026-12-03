@@ -1,4 +1,3 @@
-import AdminSidebar from "../components/AdminSidebar";
 import AppHeader from "../components/AppHeader";
 import HandbookManager from "../workspaces/HandbookManager";
 
@@ -7,7 +6,6 @@ export default function Handbook() {
     <div className="app-container">
       <AppHeader moduleName="Student Handbook" accent="#12472d" />
       <div className="lower-layout">
-        <AdminSidebar variant="super-admin" activePath="/handbook" />
         <main className="main-content hm-main-host">
           <HandbookManager />
         </main>

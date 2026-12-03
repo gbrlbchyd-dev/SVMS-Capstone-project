@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import AppHeader from "../components/AppHeader";
 import ExportMenuButton from "../components/ExportMenuButton";
-import AdminSidebar, { type SidebarVariant } from "../components/AdminSidebar";
+import { type SidebarVariant } from "../components/AdminSidebar";
 import RowActionMenu from "../components/RowActionMenu";
 import { REPORT_ROLE_CONFIG, type ReportRole } from "../lib/reportNavigation";
 import { fetchDepartmentMetrics, type DepartmentMetrics } from "../lib/departmentMetrics";
@@ -268,7 +268,6 @@ export default function DepartmentRosterWorkspace({
   moduleName,
   returnTo,
   accent,
-  sidebarVariant = "super-admin",
   roleScope = "super-admin",
   profilePathPrefix = "/profile",
   sourceMode = "students",
@@ -831,8 +830,6 @@ export default function DepartmentRosterWorkspace({
       <AppHeader moduleName={moduleName} accent={accent} />
 
       <div className="dm-lower">
-        <AdminSidebar variant={sidebarVariant} activePath={returnTo} />
-
         <main className="dm-main">
           <div className="dm-workspace">
             <header className="dm-header-bar">

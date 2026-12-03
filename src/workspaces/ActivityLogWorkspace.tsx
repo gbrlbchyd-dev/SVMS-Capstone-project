@@ -14,7 +14,7 @@ import {
   X,
 } from "lucide-react";
 import AppHeader from "../components/AppHeader";
-import AdminSidebar, { type SidebarVariant } from "../components/AdminSidebar";
+import { type SidebarVariant } from "../components/AdminSidebar";
 import RowActionMenu from "../components/RowActionMenu";
 import { useSettingsSubmoduleSwitch } from "../lib/settingsNavigation";
 import { SettingsBreadcrumb } from "../components/SettingsSubmoduleBar";
@@ -644,8 +644,6 @@ export default function ActivityLogWorkspace({
       <AppHeader moduleName={moduleName} accent={accent} />
 
       <div className="al-lower">
-        <AdminSidebar variant={sidebarVariant} />
-
         <main className="al-main" aria-label="Activity audit log workspace">
           <div className="al-workspace">
             {/* Compact Enterprise Header */}

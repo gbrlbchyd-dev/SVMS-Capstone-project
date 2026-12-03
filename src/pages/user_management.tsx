@@ -15,7 +15,6 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import AppHeader from "../components/AppHeader";
-import AdminSidebar from "../components/AdminSidebar";
 import RowActionMenu from "../components/RowActionMenu";
 import { useSettingsSubmoduleSwitch } from "../lib/settingsNavigation";
 import { SettingsBreadcrumb } from "../components/SettingsSubmoduleBar";
@@ -747,8 +746,6 @@ export default function UserManagement() {
       <AppHeader moduleName="Super Admin - User Management" accent="#12472d" />
 
       <div className="um-lower">
-        <AdminSidebar variant="super-admin" />
-
         <main className="um-main">
           <div className="um-content">
             {/* Enterprise Header Bar (matches Activity Log & Academic Settings) */}
@@ -1184,134 +1181,134 @@ export default function UserManagement() {
                                   key={dept.id}
                                   className={`um-dept-card${needsCounselorAttention ? " is-attention" : ""}`}
                                 >
-                                <header className="um-dept-card-header">
-                                  <div className="um-dept-identity">
-                                    <span className={`um-dept-pill ${dept.pillClass}`}>
-                                      {dept.badgeLabel}
-                                    </span>
-                                  </div>
-                                  {dept.hasAnyCounselor ? (
-                                    <span className="svms-baseline-text">
-                                      <span className="svms-baseline-dot is-clean" aria-hidden="true" />
-                                      <span>Staffed</span>
-                                    </span>
-                                  ) : (
-                                    <span className="um-status-pill um-status-suspended">
-                                      <span className="um-status-dot" aria-hidden="true" />
-                                      Vacant
-                                    </span>
-                                  )}
-                                </header>
-
-                                <div className="um-dept-card-body">
-                                  {dept.users.length === 0 ? (
-                                    <div className="um-vacant-state">
-                                      <p className="um-vacant-text">
-                                        No sub-admin assigned yet — Add a Sub Admin for this
-                                        department.
-                                      </p>
-                                      <button
-                                        type="button"
-                                        className="um-btn um-btn-primary"
-                                        onClick={() => setNewSubAdminDepartment(dept.name)}
-                                      >
-                                        <Plus size={15} strokeWidth={1.75} />
-                                        Add Sub Admin
-                                      </button>
+                                  <header className="um-dept-card-header">
+                                    <div className="um-dept-identity">
+                                      <span className={`um-dept-pill ${dept.pillClass}`}>
+                                        {dept.badgeLabel}
+                                      </span>
                                     </div>
-                                  ) : (
-                                    dept.users.map((user) => (
-                                      <div
-                                        key={user.id}
-                                        className={`um-counselor-item${!user.twoFactorEnabled ? " is-attention" : ""}`}
-                                      >
-                                        <div className="um-counselor-top">
-                                          <div className="um-counselor-profile">
-                                            <span className="um-counselor-avatar" aria-hidden="true">
-                                              {getInitials(user.fullName)}
-                                            </span>
-                                            <div className="um-counselor-name-block">
-                                              <h4 className="um-counselor-name">{user.fullName}</h4>
-                                              <p className="um-counselor-role">
-                                                {user.role || "Sub Admin"} ·{" "}
-                                                <span className="um-mono">@{user.username}</span>
-                                              </p>
+                                    {dept.hasAnyCounselor ? (
+                                      <span className="svms-baseline-text">
+                                        <span className="svms-baseline-dot is-clean" aria-hidden="true" />
+                                        <span>Staffed</span>
+                                      </span>
+                                    ) : (
+                                      <span className="um-status-pill um-status-suspended">
+                                        <span className="um-status-dot" aria-hidden="true" />
+                                        Vacant
+                                      </span>
+                                    )}
+                                  </header>
+
+                                  <div className="um-dept-card-body">
+                                    {dept.users.length === 0 ? (
+                                      <div className="um-vacant-state">
+                                        <p className="um-vacant-text">
+                                          No sub-admin assigned yet — Add a Sub Admin for this
+                                          department.
+                                        </p>
+                                        <button
+                                          type="button"
+                                          className="um-btn um-btn-primary"
+                                          onClick={() => setNewSubAdminDepartment(dept.name)}
+                                        >
+                                          <Plus size={15} strokeWidth={1.75} />
+                                          Add Sub Admin
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      dept.users.map((user) => (
+                                        <div
+                                          key={user.id}
+                                          className={`um-counselor-item${!user.twoFactorEnabled ? " is-attention" : ""}`}
+                                        >
+                                          <div className="um-counselor-top">
+                                            <div className="um-counselor-profile">
+                                              <span className="um-counselor-avatar" aria-hidden="true">
+                                                {getInitials(user.fullName)}
+                                              </span>
+                                              <div className="um-counselor-name-block">
+                                                <h4 className="um-counselor-name">{user.fullName}</h4>
+                                                <p className="um-counselor-role">
+                                                  {user.role || "Sub Admin"} ·{" "}
+                                                  <span className="um-mono">@{user.username}</span>
+                                                </p>
+                                              </div>
+                                            </div>
+
+                                            {user.twoFactorEnabled ? (
+                                              <span className="svms-baseline-text">
+                                                <span className="svms-baseline-dot is-clean" aria-hidden="true" />
+                                                <span>2FA active</span>
+                                              </span>
+                                            ) : (
+                                              <span className="um-security-badge is-pending">
+                                                2FA Pending
+                                              </span>
+                                            )}
+                                          </div>
+
+                                          <div className="um-counselor-meta-grid">
+                                            <div className="um-detail-pair">
+                                              <span className="um-detail-label">Position</span>
+                                              <span className="um-detail-value">
+                                                {user.role || "Sub Admin"}
+                                              </span>
+                                            </div>
+
+                                            <div className="um-detail-pair">
+                                              <span className="um-detail-label">Last Sign-In</span>
+                                              <span className="um-detail-value um-mono">
+                                                {formatLastLogin(user.lastLogin)}
+                                              </span>
+                                            </div>
+
+                                            <div className="um-detail-pair" style={{ gridColumn: "1 / -1" }}>
+                                              <span className="um-detail-label">School Email</span>
+                                              <span
+                                                className="um-detail-value um-mono"
+                                                title={user.email || "—"}
+                                              >
+                                                {user.email || "No school email set"}
+                                              </span>
                                             </div>
                                           </div>
 
-                                          {user.twoFactorEnabled ? (
-                                            <span className="svms-baseline-text">
-                                              <span className="svms-baseline-dot is-clean" aria-hidden="true" />
-                                              <span>2FA active</span>
-                                            </span>
-                                          ) : (
-                                            <span className="um-security-badge is-pending">
-                                              2FA Pending
-                                            </span>
-                                          )}
-                                        </div>
-
-                                        <div className="um-counselor-meta-grid">
-                                          <div className="um-detail-pair">
-                                            <span className="um-detail-label">Position</span>
-                                            <span className="um-detail-value">
-                                              {user.role || "Sub Admin"}
-                                            </span>
-                                          </div>
-
-                                          <div className="um-detail-pair">
-                                            <span className="um-detail-label">Last Sign-In</span>
-                                            <span className="um-detail-value um-mono">
-                                              {formatLastLogin(user.lastLogin)}
-                                            </span>
-                                          </div>
-
-                                          <div className="um-detail-pair" style={{ gridColumn: "1 / -1" }}>
-                                            <span className="um-detail-label">School Email</span>
-                                            <span
-                                              className="um-detail-value um-mono"
-                                              title={user.email || "—"}
+                                          <div className="um-card-actions" style={{ justifyContent: "space-between" }}>
+                                            <button
+                                              type="button"
+                                              className="um-btn um-btn-secondary"
+                                              onClick={() => openEditUser(dept.id, user)}
                                             >
-                                              {user.email || "No school email set"}
-                                            </span>
+                                              <Edit3 size={15} strokeWidth={1.75} aria-hidden="true" />
+                                              <span>Edit</span>
+                                            </button>
+
+                                            <RowActionMenu
+                                              ariaLabel={`More actions for ${user.fullName}`}
+                                              items={[
+                                                {
+                                                  key: "replace",
+                                                  label: "Replace Counselor",
+                                                  icon: <RefreshCw size={14} aria-hidden="true" />,
+                                                  hidden: !canTransferSubAdminAccounts,
+                                                  onSelect: () => openTransferUser(dept.id, user),
+                                                },
+                                                {
+                                                  key: "delete",
+                                                  label: "Delete Counselor",
+                                                  icon: <Trash2 size={14} aria-hidden="true" />,
+                                                  tone: "danger",
+                                                  onSelect: () => openDeleteUser(dept.id, user),
+                                                },
+                                              ]}
+                                            />
                                           </div>
                                         </div>
-
-                                        <div className="um-card-actions" style={{ justifyContent: "space-between" }}>
-                                          <button
-                                            type="button"
-                                            className="um-btn um-btn-secondary"
-                                            onClick={() => openEditUser(dept.id, user)}
-                                          >
-                                            <Edit3 size={15} strokeWidth={1.75} aria-hidden="true" />
-                                            <span>Edit</span>
-                                          </button>
-
-                                          <RowActionMenu
-                                            ariaLabel={`More actions for ${user.fullName}`}
-                                            items={[
-                                              {
-                                                key: "replace",
-                                                label: "Replace Counselor",
-                                                icon: <RefreshCw size={14} aria-hidden="true" />,
-                                                hidden: !canTransferSubAdminAccounts,
-                                                onSelect: () => openTransferUser(dept.id, user),
-                                              },
-                                              {
-                                                key: "delete",
-                                                label: "Delete Counselor",
-                                                icon: <Trash2 size={14} aria-hidden="true" />,
-                                                tone: "danger",
-                                                onSelect: () => openDeleteUser(dept.id, user),
-                                              },
-                                            ]}
-                                          />
-                                        </div>
-                                      </div>
-                                    ))
-                                  )}
-                                </div>
-                              </article>
+                                      ))
+                                    )}
+                                  </div>
+                                </article>
                               );
                             })}
                           </div>

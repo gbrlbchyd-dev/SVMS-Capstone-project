@@ -113,25 +113,73 @@ function autoStartBackendServer(): Plugin {
   }
 }
 
+/**
+ * Strip redundant legacy .woff font URLs from @fontsource CSS imports.
+ * Electron 45 (Chromium) and modern browsers load .woff2 natively, saving ~466 KB in dist/.
+ */
+function stripLegacyWoffFonts(): Plugin {
+  return {
+    name: 'strip-legacy-woff-fonts',
+    enforce: 'pre',
+    transform: {
+      filter: { id: /@fontsource.*\.css$/ },
+      handler(code) {
+        const stripped = code.replace(/,\s*url\([^)]+\.woff\)\s*format\((['"])woff\1\)/gi, '')
+        return stripped === code ? null : { code: stripped, map: null }
+      },
+    },
+  }
+}
+
 // https://vite.dev/config/
 export default defineConfig({
   base: './',
   plugins: [
+    stripLegacyWoffFonts(),
     autoStartBackendServer(),
     react(),
     babel({ presets: [reactCompilerPreset()] })
   ],
   build: {
     chunkSizeWarningLimit: 900,
-    rollupOptions: {
+    modulePreload: {
+      resolveDependencies(filename, deps, context) {
+        if (context?.hostType === "html" || filename.includes("index-")) {
+          return deps.filter((d) => !d.includes("vendor-pdf") && !d.includes("vendor-charts"));
+        }
+        return deps;
+      },
+    },
+    rolldownOptions: {
       output: {
-        manualChunks(id) {
-          if (!id.includes("node_modules")) return undefined;
-          if (id.includes("recharts") || id.includes("d3-")) return "vendor-charts";
-          if (id.includes("jspdf") || id.includes("html2canvas")) return "vendor-pdf";
-          if (id.includes("xlsx")) return "vendor-xlsx";
-          if (id.includes("lucide-react")) return "vendor-icons";
-          return undefined;
+        codeSplitting: {
+          groups: [
+            {
+              name: "vendor-react",
+              priority: 30,
+              test: /preload-helper|commonjsHelpers|node_modules[\\/](react|react-dom|react-router|react-is|scheduler)[\\/]/,
+            },
+            {
+              name: "vendor-charts",
+              priority: 20,
+              test: /node_modules[\\/](recharts|d3-|victory-vendor)/,
+            },
+            {
+              name: "vendor-pdf",
+              priority: 20,
+              test: /node_modules[\\/](jspdf|html2canvas|canvg|fflate|qrcode)[\\/]/,
+            },
+            {
+              name: "vendor-xlsx",
+              priority: 20,
+              test: /node_modules[\\/]xlsx[\\/]/,
+            },
+            {
+              name: "vendor-icons",
+              priority: 20,
+              test: /node_modules[\\/]lucide-react[\\/]/,
+            },
+          ],
         },
       },
     },

@@ -1,6 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
 import { Link } from "react-router-dom";
-import AdminSidebar from "../components/AdminSidebar";
 import AppHeader from "../components/AppHeader";
 import AnimatedNumber from "../components/AnimatedNumber";
 import UnifiedSelect, { type UnifiedSelectOption } from "../components/UnifiedSelect";
@@ -1700,8 +1699,8 @@ function OverallView({
   onDrillDown: (target: DrillDownTarget) => void;
   onOpenLocalDrillDown: (target: DrillDownTarget, rows: DashboardViolationRow[]) => void;
 }) {
-  const allViolationRows = violationRows || [];
-  const offenseMetrics = buildOffenseTypeMetrics(allViolationRows);
+  const allViolationRows = useMemo(() => violationRows || [], [violationRows]);
+  const offenseMetrics = useMemo(() => buildOffenseTypeMetrics(allViolationRows), [allViolationRows]);
   const recordedViolationCounts = dashboardMetrics.recordedViolationCounts;
   const lineData = violationTrend.length > 0
     ? violationTrend
@@ -2346,7 +2345,6 @@ export default function Dashboard() {
   const [gradeCounts, setGradeCounts] = useState<GradeCountMap>({});
   const [loadingGradeCounts, setLoadingGradeCounts] = useState(false);
   const [gradeCountsError, setGradeCountsError] = useState<string | null>(null);
-  const [activeNav, setActiveNav] = useState("Home");
   const [dashboardError, setDashboardError] = useState<string | null>(null);
   const [violationCountError, setViolationCountError] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
@@ -2967,13 +2965,6 @@ export default function Dashboard() {
       <div className="sve-app">
         <AppHeader moduleName="Super Admin Dashboard" accent="#12472d" />
         <div className="sve-lower">
-          <AdminSidebar
-            variant="super-admin"
-            activeNav={activeNav}
-            setActiveNav={setActiveNav}
-            onHomeClick={() => setSelectedDept("All Departments")}
-          />
-
           <div className="dash-wrapper">
             <main className="dash-main">
               <header className="dash-hero-header">

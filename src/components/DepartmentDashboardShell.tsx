@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   ArrowRight,
@@ -52,6 +52,7 @@ import {
   isSeniorHighDepartment,
 } from "../lib/shsStrands";
 import { createVisibilityRefreshGuard } from "../lib/refreshGuard";
+import { cachedFetchJson } from "../lib/fetchCache";
 
 export interface DepartmentRecordCounts {
   victims?: number;
@@ -798,11 +799,9 @@ export default function DepartmentDashboardShell({
   badgeLabel,
   badgeStyle,
   sidebarWidth = 72,
-  renderSidebar,
 }: DepartmentDashboardShellProps) {
   const location = useLocation();
   const navigate = useNavigate();
-  const [sidebarHovered, setSidebarHovered] = useState(false);
   const [year, setYear] = useState("");
   const [academicYearError, setAcademicYearError] = useState<string | null>(null);
   const [activePeriod, setActivePeriod] = useState<string>("All");
@@ -864,41 +863,28 @@ export default function DepartmentDashboardShell({
     let isMounted = true;
     let isFetching = false;
 
-    const fetchDepartmentDashboardData = async () => {
+    const fetchDepartmentDashboardData = async (options?: { force?: boolean; includeLedger?: boolean }) => {
       if (isFetching) return;
       isFetching = true;
+      const force = Boolean(options?.force);
+      const includeLedger = options?.includeLedger !== false;
       try {
-        const [gradeRes, countsRes, ledgerRes] = await Promise.all([
-          fetch(
-            `/api/dashboard/grade-counts?department=${encodeURIComponent(apiDepartment)}&status_scope=${encodeURIComponent(chartStatusScope)}`,
-            { cache: "no-store" },
-          ),
-          fetch(
-            `/api/dashboard/department-record-counts?department=${encodeURIComponent(apiDepartment)}&status_scope=${encodeURIComponent(chartStatusScope)}`,
-            { cache: "no-store" },
-          ),
-          fetch(
-            `/api/dashboard/drilldown?scope=department&department=${encodeURIComponent(apiDepartment)}&include_resolved=true`,
-            { cache: "no-store" },
-          ),
+        const gradeUrl = `/api/dashboard/grade-counts?department=${encodeURIComponent(apiDepartment)}&status_scope=${encodeURIComponent(chartStatusScope)}`;
+        const countsUrl = `/api/dashboard/department-record-counts?department=${encodeURIComponent(apiDepartment)}&status_scope=${encodeURIComponent(chartStatusScope)}`;
+        const ledgerUrl = `/api/dashboard/drilldown?scope=department&department=${encodeURIComponent(apiDepartment)}&include_resolved=true`;
+
+        const [gradeData, countsData, ledgerJson] = await Promise.all([
+          cachedFetchJson<Record<string, number>>(gradeUrl, { ttlMs: 10_000, force }),
+          cachedFetchJson<DepartmentRecordCounts>(countsUrl, { ttlMs: 10_000, force }),
+          includeLedger
+            ? cachedFetchJson<{ records?: DrillDownRecord[] }>(ledgerUrl, { ttlMs: 10_000, force })
+            : Promise.resolve(null),
         ]);
 
         if (!isMounted) return;
-
-        if (gradeRes.ok) {
-          const data: Record<string, number> = await gradeRes.json();
-          setGradeCounts(data);
-        } else {
-          setLoadError(`Failed to load ${deptTitle} grade counts (${gradeRes.status}).`);
-        }
-
-        if (countsRes.ok) {
-          const counts: DepartmentRecordCounts = await countsRes.json();
-          setDepartmentCounts(counts);
-        }
-
-        if (ledgerRes.ok) {
-          const ledgerJson = await ledgerRes.json();
+        setGradeCounts(gradeData);
+        setDepartmentCounts(countsData);
+        if (ledgerJson) {
           setDepartmentLedgerRows(Array.isArray(ledgerJson.records) ? ledgerJson.records : []);
         }
       } catch (err) {
@@ -913,22 +899,27 @@ export default function DepartmentDashboardShell({
       }
     };
 
-    fetchDepartmentDashboardData();
+    const handleForceRefresh = () => {
+      void fetchDepartmentDashboardData({ force: true, includeLedger: true });
+    };
+
+    void fetchDepartmentDashboardData({ includeLedger: true });
+    // Keep periodic polling light (counts only, skipping heavy resolved drilldown re-fetches every cycle)
     const refreshInterval = window.setInterval(() => {
-      if (!document.hidden) fetchDepartmentDashboardData();
-    }, 30_000);
-    const refreshWhenVisible = createVisibilityRefreshGuard(fetchDepartmentDashboardData, 5_000);
+      if (!document.hidden) void fetchDepartmentDashboardData({ force: true, includeLedger: false });
+    }, 60_000);
+    const refreshWhenVisible = createVisibilityRefreshGuard(handleForceRefresh, 8_000);
     window.addEventListener("focus", refreshWhenVisible);
-    window.addEventListener("svms_incident_updated", fetchDepartmentDashboardData);
-    window.addEventListener("svms:students-imported", fetchDepartmentDashboardData);
+    window.addEventListener("svms_incident_updated", handleForceRefresh);
+    window.addEventListener("svms:students-imported", handleForceRefresh);
     document.addEventListener("visibilitychange", refreshWhenVisible);
 
     return () => {
       isMounted = false;
       window.clearInterval(refreshInterval);
       window.removeEventListener("focus", refreshWhenVisible);
-      window.removeEventListener("svms_incident_updated", fetchDepartmentDashboardData);
-      window.removeEventListener("svms:students-imported", fetchDepartmentDashboardData);
+      window.removeEventListener("svms_incident_updated", handleForceRefresh);
+      window.removeEventListener("svms:students-imported", handleForceRefresh);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
     };
   }, [apiDepartment, deptTitle, chartStatusScope]);
@@ -1006,20 +997,35 @@ export default function DepartmentDashboardShell({
   ];
 
   // Active-only ledger rows (resolved cases excluded from Student Violation Ledger table)
-  const allUnresolvedLedgerRows = departmentLedgerRows.filter((r) => !isResolvedCaseStatus(r.status));
-  const allResolvedLedgerRows = departmentLedgerRows.filter((r) => isResolvedCaseStatus(r.status));
-  const chartScopeLedgerRows = chartStatusScope === "all"
-    ? departmentLedgerRows
-    : chartStatusScope === "active"
-      ? allUnresolvedLedgerRows
-      : allResolvedLedgerRows;
-  const periodAnalyticsLedgerRows = chartScopeLedgerRows.filter((r) =>
-    matchesSelectedPeriod(r.date_of_incident || r.created_at, activePeriod, periods),
+  const allUnresolvedLedgerRows = useMemo(
+    () => departmentLedgerRows.filter((r) => !isResolvedCaseStatus(r.status)),
+    [departmentLedgerRows],
   );
-  const periodActiveLedgerRows = allUnresolvedLedgerRows.filter((r) =>
-    matchesSelectedPeriod(r.date_of_incident || r.created_at, activePeriod, periods),
+  const allResolvedLedgerRows = useMemo(
+    () => departmentLedgerRows.filter((r) => isResolvedCaseStatus(r.status)),
+    [departmentLedgerRows],
   );
-  const activeLedgerRows = periodActiveLedgerRows.filter((r) => {
+  const chartScopeLedgerRows = useMemo(
+    () => (chartStatusScope === "all"
+      ? departmentLedgerRows
+      : chartStatusScope === "active"
+        ? allUnresolvedLedgerRows
+        : allResolvedLedgerRows),
+    [chartStatusScope, departmentLedgerRows, allUnresolvedLedgerRows, allResolvedLedgerRows],
+  );
+  const periodAnalyticsLedgerRows = useMemo(
+    () => chartScopeLedgerRows.filter((r) =>
+      matchesSelectedPeriod(r.date_of_incident || r.created_at, activePeriod, periods),
+    ),
+    [chartScopeLedgerRows, activePeriod, periods],
+  );
+  const periodActiveLedgerRows = useMemo(
+    () => allUnresolvedLedgerRows.filter((r) =>
+      matchesSelectedPeriod(r.date_of_incident || r.created_at, activePeriod, periods),
+    ),
+    [allUnresolvedLedgerRows, activePeriod, periods],
+  );
+  const activeLedgerRows = useMemo(() => periodActiveLedgerRows.filter((r) => {
     if (ledgerTierFilter !== "ALL") {
       const code = classifyCaseOffense(r.violation_type || "", r.specific_violation || r.details || "").code;
       if (code !== ledgerTierFilter) return false;
@@ -1042,7 +1048,7 @@ export default function DepartmentDashboardShell({
       .join(" ")
       .toLowerCase();
     return haystack.includes(q);
-  });
+  }), [periodActiveLedgerRows, ledgerTierFilter, ledgerSearch]);
   const activeViolationsTotal = Math.max(
     allUnresolvedLedgerRows.length,
     Number(departmentCounts.activeViolations) || 0,
@@ -1051,7 +1057,7 @@ export default function DepartmentDashboardShell({
     allResolvedLedgerRows.length,
     Number(departmentCounts.resolvedViolations) || 0,
   );
-  const periodSeverityData = (() => {
+  const periodSeverityData = useMemo(() => {
     const counts = { LO: 0, MO: 0, GO: 0 };
     periodAnalyticsLedgerRows.forEach((r) => {
       const code = classifyCaseOffense(r.violation_type || "", r.specific_violation || r.details || "").code;
@@ -1062,7 +1068,7 @@ export default function DepartmentDashboardShell({
       { label: "Major" as const, tierCode: "MO" as const, display: "Major", count: counts.MO },
       { label: "Grave" as const, tierCode: "GO" as const, display: "Grave", count: counts.GO },
     ];
-  })();
+  }, [periodAnalyticsLedgerRows]);
   const resolvedSeverityChartData = periodSeverityData;
 
   // Jakob's Law: Familiar '/' shortcut to focus the ledger search input
@@ -1270,8 +1276,6 @@ export default function DepartmentDashboardShell({
       <div className="dept-shell-app">
         <AppHeader moduleName={headerModuleName} accent={headerAccent} />
         <div className="dept-shell-lower">
-          {renderSidebar ? renderSidebar(sidebarHovered, setSidebarHovered) : null}
-
           <main
             className="dept-shell-main"
             style={sidebarWidth !== 72 ? { marginLeft: sidebarWidth } : undefined}

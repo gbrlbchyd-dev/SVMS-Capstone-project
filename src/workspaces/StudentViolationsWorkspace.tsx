@@ -84,6 +84,7 @@ import {
   inferStrandFromSection,
   isSeniorHighDepartment,
 } from "../lib/shsStrands";
+import { cachedFetchJson } from "../lib/fetchCache";
 
 export interface StudentViolationsWorkspaceProps {
   role: ReportRole;
@@ -458,17 +459,15 @@ export default function StudentViolationsWorkspace({
           ? `/api/violations?department=${encodeURIComponent(fixedDepartment)}&include_complaints=true`
           : "/api/violations?include_complaints=true";
 
-        const [studentsResponse, violationsResponse, typesResponse] = await Promise.all([
-          fetch(studentUrl),
-          fetch(violationUrl),
-          fetch("/api/handbook/simple"),
+        const [studentsData, violationsData, typesPayload] = await Promise.all([
+          cachedFetchJson<ViolationStudentOption[]>(studentUrl, { ttlMs: 8_000, force: studentRefreshTick > 0 }),
+          cachedFetchJson<Record<string, unknown>[]>(violationUrl, { ttlMs: 8_000, force: studentRefreshTick > 0 }),
+          cachedFetchJson<{ rules?: Array<{ title?: string }>; offenses?: Array<{ title?: string }> } | string[]>(
+            "/api/handbook/simple",
+            { ttlMs: 30_000 },
+          ).catch(() => null),
         ]);
 
-        if (!studentsResponse.ok || !violationsResponse.ok) {
-          throw new Error("Failed to load student violation records.");
-        }
-
-        const studentsData = await studentsResponse.json();
         const studentsByNumber = new Map<string, ViolationStudentOption>();
         if (!cancelled && Array.isArray(studentsData)) {
           const filtered = fixedDepartment
@@ -483,7 +482,6 @@ export default function StudentViolationsWorkspace({
           });
         }
 
-        const violationsData = await violationsResponse.json();
         if (!cancelled && Array.isArray(violationsData)) {
           const mapped = violationsData.map((item: Record<string, unknown>) =>
             mapViolationToRecord(item, studentsByNumber, fixedDepartment || "College"),
@@ -507,10 +505,7 @@ export default function StudentViolationsWorkspace({
           setRecords(activeList);
         }
 
-        if (typesResponse.ok) {
-          const typesPayload = await typesResponse.json() as
-            | { rules?: Array<{ title?: string }>; offenses?: Array<{ title?: string }> }
-            | string[];
+        if (typesPayload) {
           const rawList = Array.isArray(typesPayload)
             ? typesPayload
             : Array.isArray(typesPayload?.rules)
@@ -2204,7 +2199,6 @@ export default function StudentViolationsWorkspace({
                     : "e.g. BSIT-3A"
               }
               value={form.section}
-              maxLength={50}
               onChange={(e) => {
                 const normalized = e.target.value.replace(/\s{2,}/g, " ").slice(0, 50);
                 setForm((prev) => ({ ...prev, section: normalized }));

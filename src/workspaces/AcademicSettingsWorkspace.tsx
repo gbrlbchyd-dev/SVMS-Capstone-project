@@ -12,7 +12,7 @@ import {
   Upload,
 } from "lucide-react";
 import AppHeader from "../components/AppHeader";
-import AdminSidebar, { type SidebarVariant } from "../components/AdminSidebar";
+import { type SidebarVariant } from "../components/AdminSidebar";
 import RowActionMenu from "../components/RowActionMenu";
 import { useSettingsSubmoduleSwitch } from "../lib/settingsNavigation";
 import { SettingsBreadcrumb } from "../components/SettingsSubmoduleBar";
@@ -546,8 +546,6 @@ export default function AcademicSettingsWorkspace({
       <AppHeader moduleName={cfg.moduleName} accent={cfg.accent} />
 
       <div className="as-lower">
-        <AdminSidebar variant={cfg.sidebarVariant} />
-
         <main className="as-main" aria-label="Academic period settings workspace">
           <div className="as-workspace">
             {/* Compact Enterprise Header */}

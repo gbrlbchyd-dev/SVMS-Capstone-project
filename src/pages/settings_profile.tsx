@@ -20,7 +20,7 @@ import {
 import { recordServerTimeOffset, useTotpCountdown } from "../lib/totpTimer";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
-import AdminSidebar, { type SidebarVariant } from "../components/AdminSidebar";
+import { type SidebarVariant } from "../components/AdminSidebar";
 import AppHeader from "../components/AppHeader";
 import RowActionMenu from "../components/RowActionMenu";
 import { useSettingsSubmoduleSwitch } from "../lib/settingsNavigation";
@@ -1188,8 +1188,6 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
       <AppHeader moduleName={headerModuleName} accent={headerAccent} />
 
       <div className="ps-lower">
-        <AdminSidebar variant={sidebarVariant} />
-
         <main className="ps-main" aria-label="Profile and system security workspace">
           <div className="ps-workspace">
             {/* Compact Enterprise Header Bar */}

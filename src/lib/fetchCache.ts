@@ -25,9 +25,30 @@ export function invalidateFetchCache(urlPrefix?: string): void {
 }
 
 if (typeof window !== "undefined") {
-  const clearAll = () => invalidateFetchCache();
-  window.addEventListener("svms_incident_updated", clearAll);
-  window.addEventListener("svms:students-imported", clearAll);
+  const clearIncidentCaches = () => {
+    for (const prefix of [
+      "/api/violations",
+      "/api/complaints",
+      "/api/investigations",
+      "/api/dashboard/",
+      "/api/notifications/",
+      "/api/students",
+      "/api/resolutions",
+    ]) {
+      invalidateFetchCache(prefix);
+    }
+  };
+  const clearStudentImportCaches = () => {
+    for (const prefix of [
+      "/api/students",
+      "/api/dashboard/",
+      "/api/resolutions",
+    ]) {
+      invalidateFetchCache(prefix);
+    }
+  };
+  window.addEventListener("svms_incident_updated", clearIncidentCaches);
+  window.addEventListener("svms:students-imported", clearStudentImportCaches);
 }
 
 /**

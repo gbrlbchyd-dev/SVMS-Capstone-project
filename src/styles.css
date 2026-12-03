@@ -1115,11 +1115,6 @@ main.main-content>.hb-wrap,
   padding: 32px clamp(20px, 4vw, 56px) 48px !important;
 }
 
-.ps-grid-top,
-.ps-grid-bottom {
-  gap: 24px !important;
-}
-
 .ps-card {
   position: relative;
   overflow: hidden;
@@ -1130,35 +1125,10 @@ main.main-content>.hb-wrap,
   box-shadow: 0 12px 28px rgba(20, 83, 45, 0.07) !important;
 }
 
-.ps-card::before {
-  content: "";
-  position: absolute;
-  inset: 0 0 auto;
-  height: 4px;
-  background: linear-gradient(90deg, #14532d, #0f766e);
-  opacity: 0.9;
-}
-
-.ps-card-header {
-  min-height: 28px;
-  margin-bottom: 24px !important;
-}
-
 .ps-card-header h3 {
   color: #123c2c !important;
   font-size: 16px !important;
   letter-spacing: 0 !important;
-}
-
-.ps-profile-body {
-  gap: 26px !important;
-}
-
-.ps-avatar {
-  width: 112px !important;
-  height: 112px !important;
-  border: 5px solid #ecfdf5 !important;
-  box-shadow: 0 0 0 1px #b7d8c4, 0 8px 18px rgba(20, 83, 45, 0.12);
 }
 
 .ps-profile-name {
@@ -1167,35 +1137,9 @@ main.main-content>.hb-wrap,
   letter-spacing: -0.02em;
 }
 
-.ps-profile-sub {
-  color: #647b70 !important;
-}
-
 .ps-contact-row {
   color: #334f43 !important;
   min-height: 24px;
-}
-
-.ps-contact-icon {
-  width: 26px;
-  height: 26px;
-  display: grid;
-  place-items: center;
-  border-radius: 7px;
-  background: #ecfdf5;
-  color: #0f766e !important;
-}
-
-.ps-vrow,
-.ps-srow {
-  padding: 13px 0 !important;
-  border-bottom-color: #e8f0eb !important;
-  gap: 18px;
-}
-
-.ps-vrow-label,
-.ps-srow-label {
-  color: #71857a !important;
 }
 
 .ps-vrow-value,
