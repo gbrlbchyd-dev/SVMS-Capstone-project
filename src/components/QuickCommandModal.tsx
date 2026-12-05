@@ -115,7 +115,6 @@ export default function QuickCommandModal() {
   const [query, setQuery] = useState("");
   const [students, setStudents] = useState<QuickStudent[]>([]);
   const [loadingStudents, setLoadingStudents] = useState(false);
-  const loadedOnceRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const roleKey = detectCurrentRole();
@@ -146,22 +145,34 @@ export default function QuickCommandModal() {
   useEffect(() => {
     if (!open) return;
     window.setTimeout(() => inputRef.current?.focus(), 40);
-    if (loadedOnceRef.current) return;
-    loadedOnceRef.current = true;
-    const controller = new AbortController();
-    fetch("/api/students", { cache: "no-store", signal: controller.signal })
-      .then((r) => (r.ok ? r.json() : []))
-      .then((data) => {
-        if (Array.isArray(data)) setStudents(data);
-      })
-      .catch(() => {
-        // Ignore aborted / offline quick jump fetch
-      })
-      .finally(() => setLoadingStudents(false));
-    return () => controller.abort();
   }, [open]);
 
   const trimmed = query.trim().toLowerCase();
+
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      setLoadingStudents(true);
+      const params = new URLSearchParams({ limit: "8" });
+      if (trimmed) params.set("q", trimmed);
+      fetch(`/api/students/search?${params.toString()}`, { cache: "no-store", signal: controller.signal })
+        .then((r) => (r.ok ? r.json() : []))
+        .then((data) => {
+          if (Array.isArray(data)) setStudents(data);
+        })
+        .catch(() => {
+          // Ignore aborted / offline quick jump search
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setLoadingStudents(false);
+        });
+    }, trimmed ? 150 : 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [open, trimmed]);
 
   const matchingPages = useMemo(() => {
     if (!trimmed) return pages.slice(0, 6);
@@ -170,16 +181,7 @@ export default function QuickCommandModal() {
       .slice(0, 6);
   }, [pages, trimmed]);
 
-  const matchingStudents = useMemo(() => {
-    if (!trimmed) return students.slice(0, 5);
-    return students
-      .filter((s) =>
-        `${s.full_name ?? ""} ${s.student_number ?? ""} ${s.department ?? ""} ${s.year_level ?? ""} ${s.section ?? ""}`
-          .toLowerCase()
-          .includes(trimmed),
-      )
-      .slice(0, 8);
-  }, [students, trimmed]);
+  const matchingStudents = useMemo(() => students.slice(0, trimmed ? 8 : 5), [students, trimmed]);
 
   const jumpTo = (path: string, state?: Record<string, unknown>) => {
     closePalette();

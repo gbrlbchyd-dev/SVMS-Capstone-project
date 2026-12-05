@@ -4,9 +4,28 @@ interface CacheEntry<T> {
 }
 
 const DEFAULT_TTL_MS = 8_000;
+const MAX_CLIENT_CACHE_ENTRIES = 16;
+const MAX_CACHED_ARRAY_ROWS = 4_000;
 const responseCache = new Map<string, CacheEntry<unknown>>();
 const inFlightRequests = new Map<string, Promise<unknown>>();
 let cacheGeneration = 0;
+
+function setBoundedResponseCache<T>(key: string, data: T): void {
+  if (Array.isArray(data) && data.length > MAX_CACHED_ARRAY_ROWS) return;
+  const now = Date.now();
+  for (const [k, entry] of responseCache.entries()) {
+    if (now - entry.timestamp >= DEFAULT_TTL_MS * 2) {
+      responseCache.delete(k);
+    }
+  }
+  responseCache.delete(key);
+  while (responseCache.size >= MAX_CLIENT_CACHE_ENTRIES) {
+    const oldest = responseCache.keys().next().value;
+    if (oldest === undefined) break;
+    responseCache.delete(oldest);
+  }
+  responseCache.set(key, { data, timestamp: now });
+}
 
 /** Invalidates matching entries (or all entries if no prefix is given) cleanly. */
 export function invalidateFetchCache(urlPrefix?: string): void {
@@ -85,7 +104,7 @@ export async function cachedFetchJson<T>(
       throw new Error(data?.error || `Request failed (${res.status})`);
     }
     if (reqGen === cacheGeneration && ttlMs > 0) {
-      responseCache.set(scope, { data, timestamp: Date.now() });
+      setBoundedResponseCache(scope, data);
     }
     return data;
   })();

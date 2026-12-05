@@ -1,10 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import AppHeader from "../components/AppHeader";
 import TablePagination from "../components/TablePagination";
 import UnifiedSelect from "../components/UnifiedSelect";
 import { UnifiedDatePicker } from "../components/UnifiedDateTimePicker";
 import { FloatingPopupToast, PopupAlertBanner, UnifiedModal } from "../components/PopupSystem";
+import PdfPreviewModal from "../components/PdfPreviewModal";
+import type { jsPDF } from "jspdf";
 import { useModalClosing } from "../lib/useModalClosing";
 import { useDebouncedValue, useWorkspaceSearchShortcut } from "../components/TableEnhancements";
 import {
@@ -36,6 +39,21 @@ import {
 } from "../lib/caseSeverity";
 import { getStudentIdFieldLabel } from "../lib/studentNumber";
 import { formatYearSectionWithStrand, inferStrandFromSection, isSeniorHighDepartment } from "../lib/shsStrands";
+import {
+  getStudentIdFieldLabel,
+  getStudentIdMaxLength,
+  getStudentIdPlaceholder,
+  sanitizeStudentNumber,
+  validateStudentNumberForDepartment,
+} from "../lib/studentNumber";
+import {
+  formatYearSectionWithStrand,
+  inferStrandFromSection,
+  isSeniorHighDepartment,
+  normalizeShsStrand,
+  SHS_STRAND_OPTIONS,
+} from "../lib/shsStrands";
+import { invalidateFetchCache } from "../lib/fetchCache";
 import { resizeStudentPhotoThumbnail } from "../lib/studentPhotoResize";
 import { PDF_FONT_FAMILY, type SignatoryDetails } from "../lib/pdfMetadata";
 import { loadAcademicPeriod } from "../lib/academicPeriod";
@@ -57,11 +75,132 @@ interface StudentDbRecord {
   contactNo?: string | null;
   contact_number?: string;
   email?: string;
+  guardian_name?: string | null;
+  address?: string | null;
+  enrollment_status?: string | null;
   profile_photo?: string | null;
   photo_url?: string | null;
   has_cases?: boolean;
   created_at: string;
 }
+
+interface StudentProfileDraft {
+  full_name: string;
+  student_number: string;
+  department: string;
+  year_level: string;
+  strand: string;
+  section: string;
+  gender: string;
+  contactNo: string;
+  email: string;
+  guardian_name: string;
+  address: string;
+  enrollment_status: string;
+}
+
+const DEPARTMENT_CHOICES = [
+  "Elementary",
+  "Junior High School",
+  "Senior High School",
+  "College",
+] as const;
+
+const YEAR_LEVEL_CHOICES_BY_DEPT: Record<string, readonly string[]> = {
+  elementary: ["Grade 1", "Grade 2", "Grade 3", "Grade 4", "Grade 5", "Grade 6"],
+  "junior high school": ["Grade 7", "Grade 8", "Grade 9", "Grade 10"],
+  "senior high school": ["Grade 11", "Grade 12"],
+  college: ["1st Year", "2nd Year", "3rd Year", "4th Year"],
+};
+
+const normalizeDeptCanonical = (value?: string | null): string => {
+  const norm = String(value || "").trim().toLowerCase();
+  if (!norm) return "";
+  if (norm === "elem" || norm.includes("elementary")) return "Elementary";
+  if (norm === "jh" || norm === "jhs" || norm.includes("junior high")) return "Junior High School";
+  if (norm === "sh" || norm === "shs" || norm.includes("senior high")) return "Senior High School";
+  if (norm.includes("college") || norm === "tertiary" || norm === "higher education") return "College";
+  return String(value || "").trim();
+};
+
+const getYearLevelOptionsForDepartment = (department: string, currentValue?: string): string[] => {
+  const canonical = normalizeDeptCanonical(department).toLowerCase();
+  const base = [...(YEAR_LEVEL_CHOICES_BY_DEPT[canonical] || YEAR_LEVEL_CHOICES_BY_DEPT.college)];
+  const trimmedCurrent = String(currentValue || "").trim();
+  if (trimmedCurrent && !base.includes(trimmedCurrent)) {
+    base.unshift(trimmedCurrent);
+  }
+  return base;
+};
+
+const resolveProfileViewerPermissions = () => {
+  const role = (sessionStorage.getItem("role") || "").trim().toLowerCase().replace(/[-\s]+/g, "_");
+  const accountType = (sessionStorage.getItem("accountType") || "").trim().toLowerCase().replace(/[-\s]+/g, "_");
+  const rawDept = (sessionStorage.getItem("department") || "").trim();
+
+  const isExplicitAdmin =
+    role === "super_admin" ||
+    role === "admin" ||
+    role === "superadmin" ||
+    role === "super_administrator" ||
+    role === "superadministrator" ||
+    accountType === "admin";
+  const isSubAdminRole =
+    accountType === "sub_admin" ||
+    role === "sub_admin" ||
+    role === "subadmin" ||
+    role === "sub_administrator" ||
+    role === "subadministrator" ||
+    role === "elementary" ||
+    role === "junior_high" ||
+    role === "senior_high" ||
+    role === "college";
+  const isSubAdmin = !isExplicitAdmin && isSubAdminRole;
+  const assignedDept = isSubAdmin ? normalizeDeptCanonical(rawDept || role) : "";
+
+  return {
+    role,
+    isSuperAdmin: isExplicitAdmin,
+    isSubAdmin,
+    assignedDept,
+    canEditAnyRecord: isExplicitAdmin || isSubAdmin,
+  };
+};
+
+const canViewerEditStudent = (
+  record: StudentDbRecord | null | undefined,
+  permissions: ReturnType<typeof resolveProfileViewerPermissions>,
+  effectiveSubAdminDept: string,
+): boolean => {
+  if (!record) return false;
+  if (permissions.isSuperAdmin) return true;
+  if (!permissions.isSubAdmin) return false;
+  if (!effectiveSubAdminDept) return true;
+  return (
+    normalizeDeptCanonical(effectiveSubAdminDept).toLowerCase() ===
+    normalizeDeptCanonical(record.department).toLowerCase()
+  );
+};
+
+const createStudentProfileDraft = (record: StudentDbRecord): StudentProfileDraft => {
+  const canonicalDept = normalizeDeptCanonical(record.department) || "College";
+  return {
+    full_name: record.full_name || "",
+    student_number: record.student_number || "",
+    department: canonicalDept,
+    year_level: record.year_level || "",
+    strand: isSeniorHighDepartment(canonicalDept)
+      ? inferStrandFromSection(record.section, record.strand)
+      : "",
+    section: record.section || "",
+    gender: record.gender || "",
+    contactNo: record.contact_number || record.contactNo || "",
+    email: record.email || "",
+    guardian_name: record.guardian_name || "",
+    address: record.address || "",
+    enrollment_status: String(record.enrollment_status || "").trim() || "Active",
+  };
+};
 
 interface StudentViolationDbRecord {
   violation_id?: number;
@@ -578,6 +717,16 @@ const EvidenceAttachmentList = ({
    PRIMARY PROFILE ELEMENT CONTAINER WITH MOST-LEFT SIDEBAR & ACTIONS
    ------------------------------------------------------------------------- */
 export default function ViolationProfile() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const params = useParams();
+  const [viewerDepartment, setViewerDepartment] = useState<string>(
+    () => normalizeDeptCanonical(sessionStorage.getItem("department") || ""),
+  );
+  const viewerPermissions = useMemo(() => resolveProfileViewerPermissions(), []);
+  const currentRole = viewerPermissions.role;
+  const effectiveSubAdminDept = viewerDepartment || viewerPermissions.assignedDept;
+
   const [selectedDossierKey, setSelectedDossierKey] = useState<string | null>(null);
   const [complaintOpen, setComplaintOpen] = useState(true);
   const [investigationOpen, setInvestigationOpen] = useState(true);
@@ -605,7 +754,23 @@ export default function ViolationProfile() {
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [photoBroken, setPhotoBroken] = useState(false);
   const [previewPhotoOpen, setPreviewPhotoOpen] = useState(false);
+  const [studentEditDraft, setStudentEditDraft] = useState<StudentProfileDraft | null>(null);
+  const [studentEditError, setStudentEditError] = useState<string | null>(null);
+  const [savingStudentProfile, setSavingStudentProfile] = useState(false);
+  const autoOpenedEditRef = useRef(false);
+  const initialOpenEditRef = useRef(Boolean((location.state as { openEditProfile?: boolean } | null)?.openEditProfile));
+  const viewerAccessRef = useRef({ viewerPermissions, effectiveSubAdminDept });
+  useEffect(() => {
+    viewerAccessRef.current = { viewerPermissions, effectiveSubAdminDept };
+  }, [viewerPermissions, effectiveSubAdminDept]);
   const [issuingGoodMoral, setIssuingGoodMoral] = useState(false);
+  const [goodMoralPreview, setGoodMoralPreview] = useState<{
+    open: boolean;
+    pdfDoc: jsPDF | null;
+    filename: string;
+    title: string;
+    subtitle?: string;
+  }>({ open: false, pdfDoc: null, filename: "", title: "" });
   const photoInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -619,6 +784,9 @@ export default function ViolationProfile() {
             signatureDataUrl: data.signature_data || null,
             venue: data.office_venue || "Guidance & Counseling Department",
           });
+          if (data.department) {
+            setViewerDepartment(normalizeDeptCanonical(String(data.department)));
+          }
         }
       })
       .catch((err) => console.warn("Could not load signatory info for PDF:", err));
@@ -629,6 +797,9 @@ export default function ViolationProfile() {
   const currentRole = (sessionStorage.getItem("role") || "").trim().toLowerCase().replace(/[-\s]+/g, "_");
   const canEditStudentRecords = currentRole.includes("admin");
   const canEditViolations = canEditStudentRecords;
+  const canEditThisStudentProfile = canViewerEditStudent(student, viewerPermissions, effectiveSubAdminDept);
+  const canEditStudentRecords = canEditThisStudentProfile;
+  const canEditViolations = canEditThisStudentProfile;
 
   useEffect(() => {
     if (!previewEvidence) return;
@@ -682,14 +853,39 @@ export default function ViolationProfile() {
         setInvestigations(data.investigations || []);
         const violationContactNumber = data.violations?.find((violation) => violation.contactNo?.trim())?.contactNo;
         const investigationEmail = data.investigations?.find((investigation) => investigation.email?.trim())?.email;
-        setStudent(data.student
+        const loadedStudent: StudentDbRecord | null = data.student
           ? {
             ...data.student,
             has_cases: Boolean(data.has_cases ?? data.student.has_cases),
             contact_number: data.student.contact_number || data.student.contactNo || violationContactNumber || "",
             email: data.student.email || investigationEmail || "",
           }
-          : null);
+          : null;
+        setStudent(loadedStudent);
+        if (
+          initialOpenEditRef.current &&
+          !autoOpenedEditRef.current &&
+          canViewerEditStudent(
+            loadedStudent,
+            viewerAccessRef.current.viewerPermissions,
+            viewerAccessRef.current.effectiveSubAdminDept,
+          )
+        ) {
+          autoOpenedEditRef.current = true;
+          setStudentEditError(null);
+          if (loadedStudent) {
+            setStudentEditDraft(createStudentProfileDraft(loadedStudent));
+          }
+          if (typeof window !== "undefined" && window.history.replaceState) {
+            const curState = (window.history.state as { usr?: Record<string, unknown> } | null) || {};
+            if (curState.usr && typeof curState.usr === "object") {
+              window.history.replaceState(
+                { ...curState, usr: { ...curState.usr, openEditProfile: false } },
+                "",
+              );
+            }
+          }
+        }
         setPhotoBroken(false);
         setPhotoError(null);
         setFetchError(null);
@@ -702,382 +898,528 @@ export default function ViolationProfile() {
       }
     };
 
-    void fetchProfile();
-    const handleIncidentUpdated = () => {
-      void fetchProfile();
-    };
-    window.addEventListener("svms_incident_updated", handleIncidentUpdated);
-    return () => {
-      cancelled = true;
-      window.removeEventListener("svms_incident_updated", handleIncidentUpdated);
-    };
+void fetchProfile();
+const handleIncidentUpdated = () => {
+  void fetchProfile();
+};
+window.addEventListener("svms_incident_updated", handleIncidentUpdated);
+return () => {
+  cancelled = true;
+  window.removeEventListener("svms_incident_updated", handleIncidentUpdated);
+};
   }, [params.studentId]);
 
-  const displayViolations = useMemo<ViolationRecord[]>(() => {
-    const convertToDisplayViolations = (
-      dbViolations: StudentViolationDbRecord[],
-      complaintRecords: ComplaintDbRecord[],
-      investigationRecords: InvestigationDbRecord[],
-      startIndex = 0,
-    ): ViolationRecord[] =>
-      dbViolations.map((v, rowIndex) => {
-        const index = startIndex + rowIndex;
-        const complaintId = Number(v.complaint_id);
-        const complaintRecord = complaintId
-          ? complaintRecords.find((record) => Number(record.complaint_id) === complaintId) ?? null
-          : null;
-        const investigationRecord = complaintId
-          ? investigationRecords.find((record) => Number(record.complaint_id) === complaintId) || null
-          : null;
-        const effectiveResolved =
-          isResolvedViolation(v.status) || isResolvedViolation(investigationRecord?.current_status);
+const displayViolations = useMemo<ViolationRecord[]>(() => {
+  const convertToDisplayViolations = (
+    dbViolations: StudentViolationDbRecord[],
+    complaintRecords: ComplaintDbRecord[],
+    investigationRecords: InvestigationDbRecord[],
+    startIndex = 0,
+  ): ViolationRecord[] =>
+    dbViolations.map((v, rowIndex) => {
+      const index = startIndex + rowIndex;
+      const complaintId = Number(v.complaint_id);
+      const complaintRecord = complaintId
+        ? complaintRecords.find((record) => Number(record.complaint_id) === complaintId) ?? null
+        : null;
+      const investigationRecord = complaintId
+        ? investigationRecords.find((record) => Number(record.complaint_id) === complaintId) || null
+        : null;
+      const effectiveResolved =
+        isResolvedViolation(v.status) || isResolvedViolation(investigationRecord?.current_status);
 
-        return {
-          recordId: Number(v.violation_id || v.id) || null,
-          attempt: String(index + 1) + (index === 0 ? "st" : index === 1 ? "nd" : index === 2 ? "rd" : "th"),
-          violation: v.violation_type || v.violation || "—",
-          sanction: v.sanction?.trim() || investigationRecord?.recommended_action?.trim() || "—",
-          resolvedDate: effectiveResolved
-            ? formatDisplayDate(
-              v.date_resolved || investigationRecord?.date_resolved || investigationRecord?.date_filed,
-            )
-            : "—",
-          status: effectiveResolved ? "Resolved" : "Pending",
-          complaintRecord,
-          investigationRecord,
-          complaint: {
-            complainantName: complaintRecord?.complainant_name || "—",
-            dateInc:
-              complaintRecord?.date_of_incident ||
-              complaintRecord?.incident_date ||
-              v.date_incident ||
-              v.dateOfIncident ||
-              "—",
-            location: complaintRecord?.incident_location || v.place_incident || "—",
-            details: complaintRecord?.complaint_details || "",
-            evidence: complaintRecord?.evidence_file || v.evidence || "—",
-            evidenceFiles: complaintRecord?.evidence_files || [],
-          },
-        };
-      });
+      return {
+        recordId: Number(v.violation_id || v.id) || null,
+        attempt: String(index + 1) + (index === 0 ? "st" : index === 1 ? "nd" : index === 2 ? "rd" : "th"),
+        violation: v.violation_type || v.violation || "—",
+        sanction: v.sanction?.trim() || investigationRecord?.recommended_action?.trim() || "—",
+        resolvedDate: effectiveResolved
+          ? formatDisplayDate(
+            v.date_resolved || investigationRecord?.date_resolved || investigationRecord?.date_filed,
+          )
+          : "—",
+        status: effectiveResolved ? "Resolved" : "Pending",
+        complaintRecord,
+        investigationRecord,
+        complaint: {
+          complainantName: complaintRecord?.complainant_name || "—",
+          dateInc:
+            complaintRecord?.date_of_incident ||
+            complaintRecord?.incident_date ||
+            v.date_incident ||
+            v.dateOfIncident ||
+            "—",
+          location: complaintRecord?.incident_location || v.place_incident || "—",
+          details: complaintRecord?.complaint_details || "",
+          evidence: complaintRecord?.evidence_file || v.evidence || "—",
+          evidenceFiles: complaintRecord?.evidence_files || [],
+        },
+      };
+    });
 
-    const violationBacked = convertToDisplayViolations(
-      violations,
+  const violationBacked = convertToDisplayViolations(
+    violations,
+    complaints,
+    investigations,
+  );
+  const representedIds = new Set(
+    violations.flatMap((record) => record.complaint_id ? [Number(record.complaint_id)] : []),
+  );
+  const complaintOnly: StudentViolationDbRecord[] = complaints
+    .filter((complaint) => !representedIds.has(complaint.complaint_id))
+    .map((complaint) => {
+      const inv = investigations.find(
+        (record) => Number(record.complaint_id) === Number(complaint.complaint_id),
+      );
+      return {
+        complaint_id: complaint.complaint_id,
+        violation_type: complaint.violation_type || "Complaint on file",
+        sanction: inv?.recommended_action?.trim() || undefined,
+        status: inv?.current_status || "Pending",
+        date_resolved: inv?.date_resolved || undefined,
+      };
+    });
+
+  return [
+    ...violationBacked,
+    ...convertToDisplayViolations(
+      complaintOnly,
       complaints,
       investigations,
-    );
-    const representedIds = new Set(
-      violations.flatMap((record) => record.complaint_id ? [Number(record.complaint_id)] : []),
-    );
-    const complaintOnly: StudentViolationDbRecord[] = complaints
-      .filter((complaint) => !representedIds.has(complaint.complaint_id))
-      .map((complaint) => {
-        const inv = investigations.find(
-          (record) => Number(record.complaint_id) === Number(complaint.complaint_id),
-        );
-        return {
-          complaint_id: complaint.complaint_id,
-          violation_type: complaint.violation_type || "Complaint on file",
-          sanction: inv?.recommended_action?.trim() || undefined,
-          status: inv?.current_status || "Pending",
-          date_resolved: inv?.date_resolved || undefined,
-        };
-      });
+      violationBacked.length,
+    ),
+  ];
+}, [violations, complaints, investigations]);
+const currentViolationStatus = displayViolations.length > 0
+  ? (displayViolations.some((item) => item.status === "Pending")
+    ? getCurrentViolationStatus(
+      violations[0]?.status || investigations[0]?.current_status || "Pending",
+    )
+    : "Resolved")
+  : "—";
+const closeViolationEditModal = () => {
+  setEditingViolationId(null);
+  setEditingViolationRecord(null);
+  setViolationDraft(null);
+  setSaveError(null);
+};
 
-    return [
-      ...violationBacked,
-      ...convertToDisplayViolations(
-        complaintOnly,
-        complaints,
-        investigations,
-        violationBacked.length,
-      ),
-    ];
-  }, [violations, complaints, investigations]);
-  const currentViolationStatus = displayViolations.length > 0
-    ? (displayViolations.some((item) => item.status === "Pending")
-      ? getCurrentViolationStatus(
-        violations[0]?.status || investigations[0]?.current_status || "Pending",
-      )
-      : "Resolved")
-    : "—";
-  const closeViolationEditModal = () => {
+const editModal = useModalClosing(
+  Boolean(editingViolationId && violationDraft),
+  closeViolationEditModal,
+  !savingRecord,
+  200,
+);
+
+const evidenceModal = useModalClosing(
+  Boolean(previewEvidence),
+  () => setPreviewEvidence(null),
+  true,
+  200,
+);
+
+const closeStudentEditModal = () => {
+  setStudentEditDraft(null);
+  setStudentEditError(null);
+};
+
+const studentProfileModal = useModalClosing(
+  Boolean(studentEditDraft),
+  closeStudentEditModal,
+  !savingStudentProfile,
+  180,
+);
+
+const openStudentProfileEditor = (targetStudent?: StudentDbRecord | null) => {
+  const activeStudent = targetStudent || student;
+  if (!activeStudent) return;
+  setStudentEditError(null);
+  setStudentEditDraft(createStudentProfileDraft(activeStudent));
+};
+
+const handleSaveStudentProfile = async (e: React.FormEvent) => {
+  e.preventDefault();
+  if (!student || !studentEditDraft) return;
+  const trimmedName = studentEditDraft.full_name.trim().replace(/\s+/g, " ");
+  if (!trimmedName) {
+    setStudentEditError("Student full name is required.");
+    return;
+  }
+  const trimmedNumber = studentEditDraft.student_number.trim();
+  if (!trimmedNumber) {
+    setStudentEditError(`${getStudentIdFieldLabel(studentEditDraft.department)} is required.`);
+    return;
+  }
+  const idValidationError = validateStudentNumberForDepartment(trimmedNumber, studentEditDraft.department);
+  if (idValidationError) {
+    setStudentEditError(idValidationError);
+    return;
+  }
+  const digitsOnlyContact = studentEditDraft.contactNo.replace(/\D/g, "");
+  if (studentEditDraft.contactNo.trim() && (/[^\d+\-\s()]/.test(studentEditDraft.contactNo) || digitsOnlyContact.length > 11)) {
+    setStudentEditError("Contact number must contain up to 11 digits only.");
+    return;
+  }
+  if (studentEditDraft.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(studentEditDraft.email.trim())) {
+    setStudentEditError("Please enter a valid student email address.");
+    return;
+  }
+
+  setSavingStudentProfile(true);
+  setStudentEditError(null);
+  try {
+    const payloadBody = {
+      full_name: trimmedName,
+      student_number: trimmedNumber,
+      department: viewerPermissions.isSubAdmin
+        ? effectiveSubAdminDept || student.department
+        : studentEditDraft.department,
+      year_level: studentEditDraft.year_level.trim(),
+      strand: isSeniorHighDepartment(studentEditDraft.department)
+        ? normalizeShsStrand(studentEditDraft.strand || studentEditDraft.section)
+        : "",
+      section: studentEditDraft.section.trim(),
+      gender: studentEditDraft.gender.trim(),
+      contactNo: digitsOnlyContact,
+      email: studentEditDraft.email.trim(),
+      guardian_name: studentEditDraft.guardian_name.trim(),
+      address: studentEditDraft.address.trim(),
+      enrollment_status: studentEditDraft.enrollment_status || "Active",
+    };
+
+    const res = await fetch(`/api/students/${student.student_id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payloadBody),
+    });
+    const result = (await res.json().catch(() => ({}))) as {
+      student?: StudentDbRecord;
+      error?: string;
+      message?: string;
+    };
+    if (!res.ok) {
+      throw new Error(result.error || `Failed to update student profile (${res.status}).`);
+    }
+
+    if (result.student) {
+      setStudent((prev) =>
+        result.student
+          ? {
+            ...result.student,
+            contact_number: result.student.contact_number || result.student.contactNo || "",
+            email: result.student.email || "",
+            photo_url: result.student.photo_url ?? prev?.photo_url ?? null,
+          }
+          : prev,
+      );
+    }
+
+    invalidateFetchCache();
+    window.dispatchEvent(new CustomEvent("svms_incident_updated"));
+    window.dispatchEvent(new CustomEvent("svms:students-imported"));
+    setStudentEditDraft(null);
+    setSaveNotice(result.message || "Student profile updated successfully.");
+  } catch (err) {
+    setStudentEditError(err instanceof Error ? err.message : "Failed to update student profile.");
+  } finally {
+    setSavingStudentProfile(false);
+  }
+};
+
+const startViolationEdit = (record: ViolationRecord) => {
+  const rawRecord = violations.find((item) => Number(item.violation_id || item.id) === record.recordId);
+  if (!rawRecord || !record.recordId) return;
+  const investigationRecord = investigations.find(
+    (item) => Number(item.complaint_id) === Number(rawRecord.complaint_id),
+  );
+  setEditingViolationId(record.recordId);
+  setEditingViolationRecord(record);
+  setViolationDraft({
+    violation_type: String(rawRecord.violation_type || rawRecord.violation || record.violation || ""),
+    sanction: String(rawRecord.sanction || ""),
+    status: String(rawRecord.status || "Pending"),
+    date_of_incident: toDateInputValue(rawRecord.date_of_incident || rawRecord.date_incident || rawRecord.dateOfIncident),
+    date_resolved: isResolvedViolation(rawRecord.status)
+      ? toDateInputValue(rawRecord.date_resolved || investigationRecord?.date_resolved)
+      : "",
+  });
+  setSaveError(null);
+  setSaveNotice("");
+};
+
+const saveRecord = async (url: string, draft: ViolationEditDraft) => {
+  setSavingRecord(true);
+  setSaveError(null);
+  try {
+    const response = await fetch(url, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(draft),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || `Failed to update violation (${response.status}).`);
+
+    setViolations((current) => current.map((item) =>
+      Number(item.violation_id || item.id) === result.violation_id ? result : item,
+    ));
     setEditingViolationId(null);
     setEditingViolationRecord(null);
     setViolationDraft(null);
-    setSaveError(null);
-  };
+    setSaveNotice("Violation record updated successfully.");
+  } catch (error) {
+    setSaveError(error instanceof Error ? error.message : "Failed to update violation.");
+  } finally {
+    setSavingRecord(false);
+  }
+};
 
-  const editModal = useModalClosing(
-    Boolean(editingViolationId && violationDraft),
-    closeViolationEditModal,
-    !savingRecord,
-    200,
-  );
+const handleDownloadRecord = async (record: ViolationRecord) => {
+  const recordKey = String(record.recordId ?? record.attempt);
+  setDownloadingRecordId(recordKey);
+  setSaveError(null);
+  try {
+    if (!student) throw new Error("Student information is not available for PDF export.");
+    await downloadStudentViolationPdf(student, record, currentSignatory);
+    setSaveNotice(`Legal-size PDF downloaded for ${record.attempt} violation record.`);
+  } catch (error) {
+    setSaveError(error instanceof Error ? error.message : "Unable to download the violation record PDF.");
+  } finally {
+    setDownloadingRecordId(null);
+  }
+};
 
-  const evidenceModal = useModalClosing(
-    Boolean(previewEvidence),
-    () => setPreviewEvidence(null),
-    true,
-    200,
-  );
+const handleBackAction = () => {
+  navigate(-1);
+};
 
-  const startViolationEdit = (record: ViolationRecord) => {
-    const rawRecord = violations.find((item) => Number(item.violation_id || item.id) === record.recordId);
-    if (!rawRecord || !record.recordId) return;
-    const investigationRecord = investigations.find(
-      (item) => Number(item.complaint_id) === Number(rawRecord.complaint_id),
+const severityCounts = useMemo(() => {
+  const counts = { LO: 0, MO: 0, GO: 0 };
+  for (const v of displayViolations) {
+    const linkedRef = v.complaintRecord?.complaint_id
+      ? formatCaseReference(
+        v.complaintRecord.complaint_id,
+        v.complaintRecord.violation_type || v.violation,
+        v.complaintRecord.complaint_details,
+      )
+      : null;
+    const breakdown = classifyCaseOffenseBreakdown(
+      v.violation,
+      v.complaintRecord?.complaint_details || v.complaint.details,
+      linkedRef,
     );
-    setEditingViolationId(record.recordId);
-    setEditingViolationRecord(record);
-    setViolationDraft({
-      violation_type: String(rawRecord.violation_type || rawRecord.violation || record.violation || ""),
-      sanction: String(rawRecord.sanction || ""),
-      status: String(rawRecord.status || "Pending"),
-      date_of_incident: toDateInputValue(rawRecord.date_of_incident || rawRecord.date_incident || rawRecord.dateOfIncident),
-      date_resolved: isResolvedViolation(rawRecord.status)
-        ? toDateInputValue(rawRecord.date_resolved || investigationRecord?.date_resolved)
-        : "",
+    counts[breakdown.primary.code] += 1;
+  }
+  return counts;
+}, [displayViolations]);
+
+const pendingCount = useMemo(
+  () => displayViolations.filter((v) => v.status === "Pending").length,
+  [displayViolations],
+);
+const resolvedCount = useMemo(
+  () => displayViolations.filter((v) => v.status === "Resolved").length,
+  [displayViolations],
+);
+
+const isGoodMoralEligible = Boolean(student) && pendingCount === 0;
+
+const getGoodMoralModuleRoute = () => {
+  if (currentRole === "elementary") return "/good_moral_elem";
+  if (currentRole === "junior_high") return "/jh_good_moral";
+  if (currentRole === "senior_high") return "/sh_good_moral";
+  if (currentRole === "college") return "/c_good_moral";
+  return "/good-moral";
+};
+
+const buildGoodMoralContext = async (): Promise<{
+  gmRecord: GoodMoralStudentRecord;
+  schoolYear: string;
+}> => {
+  const acad = await loadAcademicPeriod(student!.department).catch(() => null);
+  const schoolYear = acad?.schoolYear?.trim() || "2026-2027";
+  const gmRecord: GoodMoralStudentRecord = {
+    student_id: student!.student_id,
+    student_number: student!.student_number || "",
+    full_name: student!.full_name,
+    gender: student!.gender || "",
+    department: student!.department || "",
+    year_level: student!.year_level || "",
+    strand: inferStrandFromSection(student!.section, student!.strand),
+    section: student!.section || "",
+    photo_url: student!.photo_url || null,
+    activeViolationCount: pendingCount,
+    activeInvestigationCount: 0,
+    resolvedCaseCount: resolvedCount,
+    totalHistoryCount: displayViolations.length,
+    clearanceState: displayViolations.length === 0 ? "cleared_clean" : "cleared_resolved",
+    clearanceReason:
+      displayViolations.length === 0
+        ? "No disciplinary record on file"
+        : `${resolvedCount} resolved case(s) · 0 active`,
+    created_at: student!.created_at,
+  };
+  return { gmRecord, schoolYear };
+};
+
+const handlePreviewGoodMoral = async () => {
+  if (!student || !isGoodMoralEligible) return;
+  setIssuingGoodMoral(true);
+  setSaveError(null);
+  try {
+    const [{ gmRecord, schoolYear }, { createGoodMoralCertificatePdfDoc }] = await Promise.all([
+      buildGoodMoralContext(),
+      import("../lib/goodMoralPdf"),
+    ]);
+    const { pdf, filename, controlNo } = await createGoodMoralCertificatePdfDoc({
+      student: gmRecord,
+      purpose: "Official / Transfer / Admission",
+      schoolYear,
     });
-    setSaveError(null);
-    setSaveNotice("");
-  };
+    setGoodMoralPreview({
+      open: true,
+      pdfDoc: pdf,
+      filename,
+      title: "Good Moral Certificate Preview",
+      subtitle: `${student.full_name} · ${controlNo}`,
+    });
+  } catch (error) {
+    setSaveError(error instanceof Error ? error.message : "Unable to preview Good Moral Certificate PDF.");
+  } finally {
+    setIssuingGoodMoral(false);
+  }
+};
 
-  const saveRecord = async (url: string, draft: ViolationEditDraft) => {
-    setSavingRecord(true);
-    setSaveError(null);
-    try {
-      const response = await fetch(url, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(draft),
-      });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.error || `Failed to update violation (${response.status}).`);
+const handleIssueGoodMoral = async () => {
+  if (!student || !isGoodMoralEligible) return;
+  setIssuingGoodMoral(true);
+  setSaveError(null);
+  try {
+    const [{ gmRecord, schoolYear }, { generateGoodMoralCertificatePdf }] = await Promise.all([
+      buildGoodMoralContext(),
+      import("../lib/goodMoralPdf"),
+    ]);
+    const controlNo = await generateGoodMoralCertificatePdf({
+      student: gmRecord,
+      purpose: "Official / Transfer / Admission",
+      schoolYear,
+    });
+    await logActivity({
+      action: "download",
+      performed_by: currentSignatory?.signatoryName || sessionStorage.getItem("username") || "Administrator",
+      affected: `Good Moral Certificate: ${student.full_name} (${student.student_number || "N/A"})`,
+      detail: `Issued Certificate of Good Moral Character (${controlNo}) directly from student profile · SY ${schoolYear}`,
+    }).catch(() => { });
+    setSaveNotice(`Good Moral Certificate (${controlNo}) downloaded for ${student.full_name}.`);
+  } catch (error) {
+    setSaveError(error instanceof Error ? error.message : "Unable to generate Good Moral Certificate PDF.");
+  } finally {
+    setIssuingGoodMoral(false);
+  }
+};
 
-      setViolations((current) => current.map((item) =>
-        Number(item.violation_id || item.id) === result.violation_id ? result : item,
-      ));
-      setEditingViolationId(null);
-      setEditingViolationRecord(null);
-      setViolationDraft(null);
-      setSaveNotice("Violation record updated successfully.");
-    } catch (error) {
-      setSaveError(error instanceof Error ? error.message : "Failed to update violation.");
-    } finally {
-      setSavingRecord(false);
-    }
-  };
+const searchInputRef = useRef<HTMLInputElement>(null);
+const debouncedSearchQuery = useDebouncedValue(searchQuery, 250);
+const [pageState, setPageState] = useState({ id: params.studentId, page: 1 });
+const currentPage = pageState.id === params.studentId ? pageState.page : 1;
+const setCurrentPage = (nextPage: number) => setPageState({ id: params.studentId, page: nextPage });
+useWorkspaceSearchShortcut(searchInputRef, () => {
+  setSearchQuery("");
+  setPageState({ id: params.studentId, page: 1 });
+});
 
-  const handleDownloadRecord = async (record: ViolationRecord) => {
-    const recordKey = String(record.recordId ?? record.attempt);
-    setDownloadingRecordId(recordKey);
-    setSaveError(null);
-    try {
-      if (!student) throw new Error("Student information is not available for PDF export.");
-      await downloadStudentViolationPdf(student, record, currentSignatory);
-      setSaveNotice(`Legal-size PDF downloaded for ${record.attempt} violation record.`);
-    } catch (error) {
-      setSaveError(error instanceof Error ? error.message : "Unable to download the violation record PDF.");
-    } finally {
-      setDownloadingRecordId(null);
-    }
-  };
-
-  const handleBackAction = () => {
-    navigate(-1);
-  };
-
-  const severityCounts = useMemo(() => {
-    const counts = { LO: 0, MO: 0, GO: 0 };
-    for (const v of displayViolations) {
-      const linkedRef = v.complaintRecord?.complaint_id
-        ? formatCaseReference(
-          v.complaintRecord.complaint_id,
-          v.complaintRecord.violation_type || v.violation,
-          v.complaintRecord.complaint_details,
-        )
-        : null;
-      const breakdown = classifyCaseOffenseBreakdown(
-        v.violation,
-        v.complaintRecord?.complaint_details || v.complaint.details,
-        linkedRef,
-      );
-      counts[breakdown.primary.code] += 1;
-    }
-    return counts;
-  }, [displayViolations]);
-
-  const pendingCount = useMemo(
-    () => displayViolations.filter((v) => v.status === "Pending").length,
-    [displayViolations],
-  );
-  const resolvedCount = useMemo(
-    () => displayViolations.filter((v) => v.status === "Resolved").length,
-    [displayViolations],
-  );
-
-  const isGoodMoralEligible = Boolean(student) && pendingCount === 0;
-
-  const getGoodMoralModuleRoute = () => {
-    if (currentRole === "elementary") return "/good_moral_elem";
-    if (currentRole === "junior_high") return "/jh_good_moral";
-    if (currentRole === "senior_high") return "/sh_good_moral";
-    if (currentRole === "college") return "/c_good_moral";
-    return "/good-moral";
-  };
-
-  const handleIssueGoodMoral = async () => {
-    if (!student || !isGoodMoralEligible) return;
-    setIssuingGoodMoral(true);
-    setSaveError(null);
-    try {
-      const acad = await loadAcademicPeriod(student.department).catch(() => null);
-      const schoolYear = acad?.schoolYear?.trim() || "2026-2027";
-      const gmRecord: GoodMoralStudentRecord = {
-        student_id: student.student_id,
-        student_number: student.student_number || "",
-        full_name: student.full_name,
-        gender: student.gender || "",
-        department: student.department || "",
-        year_level: student.year_level || "",
-        strand: inferStrandFromSection(student.section, student.strand),
-        section: student.section || "",
-        photo_url: student.photo_url || null,
-        activeViolationCount: pendingCount,
-        activeInvestigationCount: 0,
-        resolvedCaseCount: resolvedCount,
-        totalHistoryCount: displayViolations.length,
-        clearanceState: displayViolations.length === 0 ? "cleared_clean" : "cleared_resolved",
-        clearanceReason:
-          displayViolations.length === 0
-            ? "No disciplinary record on file"
-            : `${resolvedCount} resolved case(s) · 0 active`,
-        created_at: student.created_at,
-      };
-      const { generateGoodMoralCertificatePdf } = await import("../lib/goodMoralPdf");
-      const controlNo = await generateGoodMoralCertificatePdf({
-        student: gmRecord,
-        purpose: "Official / Transfer / Admission",
-        schoolYear,
-      });
-      await logActivity({
-        action: "download",
-        performed_by: currentSignatory?.signatoryName || sessionStorage.getItem("username") || "Administrator",
-        affected: `Good Moral Certificate: ${student.full_name} (${student.student_number || "N/A"})`,
-        detail: `Issued Certificate of Good Moral Character (${controlNo}) directly from student profile · SY ${schoolYear}`,
-      }).catch(() => { });
-      setSaveNotice(`Good Moral Certificate (${controlNo}) downloaded for ${student.full_name}.`);
-    } catch (error) {
-      setSaveError(error instanceof Error ? error.message : "Unable to generate Good Moral Certificate PDF.");
-    } finally {
-      setIssuingGoodMoral(false);
-    }
-  };
-
-  const searchInputRef = useRef<HTMLInputElement>(null);
-  const debouncedSearchQuery = useDebouncedValue(searchQuery, 250);
-  const [pageState, setPageState] = useState({ id: params.studentId, page: 1 });
-  const currentPage = pageState.id === params.studentId ? pageState.page : 1;
-  const setCurrentPage = (nextPage: number) => setPageState({ id: params.studentId, page: nextPage });
-  useWorkspaceSearchShortcut(searchInputRef, () => {
-    setSearchQuery("");
-    setPageState({ id: params.studentId, page: 1 });
+const filteredViolations = useMemo(() => {
+  const q = String(debouncedSearchQuery ?? "").trim().toLowerCase();
+  return displayViolations.filter((v) => {
+    if (statusFilter !== "all" && v.status !== statusFilter) return false;
+    if (!q) return true;
+    const linkedRef = v.complaintRecord?.complaint_id
+      ? formatCaseReference(
+        v.complaintRecord.complaint_id,
+        v.complaintRecord.violation_type || v.violation,
+        v.complaintRecord.complaint_details,
+      )
+      : "";
+    return (
+      String(v.violation ?? "").toLowerCase().includes(q) ||
+      String(v.sanction ?? "").toLowerCase().includes(q) ||
+      String(v.status ?? "").toLowerCase().includes(q) ||
+      String(v.attempt ?? "").toLowerCase().includes(q) ||
+      String(linkedRef ?? "").toLowerCase().includes(q)
+    );
   });
+}, [displayViolations, statusFilter, debouncedSearchQuery]);
 
-  const filteredViolations = useMemo(() => {
-    const q = String(debouncedSearchQuery ?? "").trim().toLowerCase();
-    return displayViolations.filter((v) => {
-      if (statusFilter !== "all" && v.status !== statusFilter) return false;
-      if (!q) return true;
-      const linkedRef = v.complaintRecord?.complaint_id
-        ? formatCaseReference(
-          v.complaintRecord.complaint_id,
-          v.complaintRecord.violation_type || v.violation,
-          v.complaintRecord.complaint_details,
-        )
-        : "";
-      return (
-        String(v.violation ?? "").toLowerCase().includes(q) ||
-        String(v.sanction ?? "").toLowerCase().includes(q) ||
-        String(v.status ?? "").toLowerCase().includes(q) ||
-        String(v.attempt ?? "").toLowerCase().includes(q) ||
-        String(linkedRef ?? "").toLowerCase().includes(q)
-      );
-    });
-  }, [displayViolations, statusFilter, debouncedSearchQuery]);
+const [pageSize, setPageSize] = useState(25);
+const tableScrollRef = useRef<HTMLDivElement>(null);
 
-  const [pageSize, setPageSize] = useState(25);
-  const tableScrollRef = useRef<HTMLDivElement>(null);
+const totalPages = Math.max(1, Math.ceil(filteredViolations.length / pageSize));
+const safePage = Math.min(currentPage, totalPages);
+const paginatedViolations = useMemo(() => {
+  const start = (safePage - 1) * pageSize;
+  return filteredViolations.slice(start, start + pageSize);
+}, [filteredViolations, safePage, pageSize]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredViolations.length / pageSize));
-  const safePage = Math.min(currentPage, totalPages);
-  const paginatedViolations = useMemo(() => {
-    const start = (safePage - 1) * pageSize;
-    return filteredViolations.slice(start, start + pageSize);
-  }, [filteredViolations, safePage, pageSize]);
+const linkedDossierEntries = useMemo(() => {
+  return displayViolations
+    .map((v, i) => ({
+      rowKey: `${v.recordId ?? "cmp"}-${v.complaintRecord?.complaint_id ?? i}`,
+      v,
+    }))
+    .filter((entry) => Boolean(entry.v.complaintRecord || entry.v.investigationRecord));
+}, [displayViolations]);
 
-  const linkedDossierEntries = useMemo(() => {
-    return displayViolations
-      .map((v, i) => ({
-        rowKey: `${v.recordId ?? "cmp"}-${v.complaintRecord?.complaint_id ?? i}`,
-        v,
-      }))
-      .filter((entry) => Boolean(entry.v.complaintRecord || entry.v.investigationRecord));
-  }, [displayViolations]);
+const activeDossierEntry = useMemo(() => {
+  if (linkedDossierEntries.length === 0) return null;
+  if (selectedDossierKey) {
+    const matched = linkedDossierEntries.find((e) => e.rowKey === selectedDossierKey);
+    if (matched) return matched;
+  }
+  return linkedDossierEntries[0];
+}, [linkedDossierEntries, selectedDossierKey]);
 
-  const activeDossierEntry = useMemo(() => {
-    if (linkedDossierEntries.length === 0) return null;
-    if (selectedDossierKey) {
-      const matched = linkedDossierEntries.find((e) => e.rowKey === selectedDossierKey);
-      if (matched) return matched;
-    }
-    return linkedDossierEntries[0];
-  }, [linkedDossierEntries, selectedDossierKey]);
+const activeDossierRowKey = activeDossierEntry?.rowKey ?? null;
 
-  const activeDossierRowKey = activeDossierEntry?.rowKey ?? null;
+const handlePageChange = (nextPage: number) => {
+  setCurrentPage(Math.min(Math.max(1, nextPage), totalPages));
+  tableScrollRef.current?.scrollTo({ top: 0 });
+};
 
-  const handlePageChange = (nextPage: number) => {
-    setCurrentPage(Math.min(Math.max(1, nextPage), totalPages));
-    tableScrollRef.current?.scrollTo({ top: 0 });
-  };
+const handlePageSizeChange = (nextSize: number) => {
+  setPageSize(nextSize);
+  setCurrentPage(1);
+  tableScrollRef.current?.scrollTo({ top: 0 });
+};
 
-  const handlePageSizeChange = (nextSize: number) => {
-    setPageSize(nextSize);
-    setCurrentPage(1);
-    tableScrollRef.current?.scrollTo({ top: 0 });
-  };
-
-  const standingInfo = useMemo(() => {
-    if (displayViolations.length === 0) {
-      return {
-        label: "Good Standing • No Offenses",
-        tone: "good" as const,
-        summaryValue: "Good Standing",
-      };
-    }
-    if (displayViolations.length >= 3) {
-      return {
-        label: `Flagged • 3+ Offenses (${displayViolations.length})`,
-        tone: "flagged" as const,
-        summaryValue: currentViolationStatus === "—" ? "Flagged" : currentViolationStatus,
-      };
-    }
-    if (pendingCount > 0) {
-      return {
-        label: "Pending Case Review",
-        tone: "pending" as const,
-        summaryValue: currentViolationStatus === "—" ? "Pending" : currentViolationStatus,
-      };
-    }
+const standingInfo = useMemo(() => {
+  if (displayViolations.length === 0) {
     return {
-      label: "Cleared / Resolved History",
-      tone: "cleared" as const,
-      summaryValue: currentViolationStatus === "—" ? "Resolved" : currentViolationStatus,
+      label: "Good Standing • No Offenses",
+      tone: "good" as const,
+      summaryValue: "Good Standing",
     };
-  }, [displayViolations.length, pendingCount, currentViolationStatus]);
+  }
+  if (displayViolations.length >= 3) {
+    return {
+      label: `Flagged • 3+ Offenses (${displayViolations.length})`,
+      tone: "flagged" as const,
+      summaryValue: currentViolationStatus === "—" ? "Flagged" : currentViolationStatus,
+    };
+  }
+  if (pendingCount > 0) {
+    return {
+      label: "Pending Case Review",
+      tone: "pending" as const,
+      summaryValue: currentViolationStatus === "—" ? "Pending" : currentViolationStatus,
+    };
+  }
+  return {
+    label: "Cleared / Resolved History",
+    tone: "cleared" as const,
+    summaryValue: currentViolationStatus === "—" ? "Resolved" : currentViolationStatus,
+  };
+}, [displayViolations.length, pendingCount, currentViolationStatus]);
 
-  const cssStyles = `
+const cssStyles = `
     .vp-wrapper * { box-sizing: border-box; }
     .vp-wrapper {
       font-family: var(--font-sans, 'Inter', 'Segoe UI', system-ui, sans-serif);
@@ -2181,6 +2523,9 @@ export default function ViolationProfile() {
         min-width: 0;
         width: 100%;
       }
+      .vp-info-cell--span2 {
+        grid-column: span 1 !important;
+      }
     }
     @media (prefers-reduced-motion: reduce) {
       .vp-hero-card,
@@ -2200,78 +2545,90 @@ export default function ViolationProfile() {
     }
   `;
 
-  if (loading) {
-    return (
-      <>
-        <AppHeader moduleName="Student Profile" accent="#12472d" />
-        <div className="vp-wrapper">
-          <style>{cssStyles}</style>
-          <div className="vp-shell">
-            <div className="vp-state-card">
-              <ProfileBackButton onClick={handleBackAction} />
-              <p style={{ margin: 0, color: "#475569", fontWeight: 500 }}>
-                Loading student conduct profile…
-              </p>
-            </div>
-          </div>
-        </div>
-      </>
-    );
-  }
-
-  if (fetchError || !student) {
-    return (
-      <>
-        <AppHeader moduleName="Student Profile" accent="#12472d" />
-        <div className="vp-wrapper">
-          <style>{cssStyles}</style>
-          <div className="vp-shell">
-            <div className="vp-state-card">
-              <ProfileBackButton onClick={handleBackAction} />
-              <p role="alert" style={{ margin: 0, color: "#b91c1c", fontWeight: 600 }}>
-                {fetchError || "No student data found."}
-              </p>
-            </div>
-          </div>
-        </div>
-      </>
-    );
-  }
-
+if (loading) {
   return (
     <>
-      <AppHeader
-        moduleName={`${currentRole.includes("sub") ? "Department Admin" : "Super Admin"} - Student Profile`}
-        accent="#12472d"
-      />
+      <AppHeader moduleName="Student Profile" accent="#12472d" />
       <div className="vp-wrapper">
         <style>{cssStyles}</style>
-
         <div className="vp-shell">
-          {/* Card 1: Top Action & Institutional Context Bar */}
-          <header className="vp-topbar">
-            <div className="vp-topbar-left">
-              <ProfileBackButton onClick={handleBackAction} />
-              <span className="vp-breadcrumb-pill">
-                <User size={13} aria-hidden="true" />
-                <span>Student Conduct Record</span>
-                <code>{student.student_number || `ID-${student.student_id}`}</code>
-              </span>
-            </div>
+          <div className="vp-state-card">
+            <ProfileBackButton onClick={handleBackAction} />
+            <p style={{ margin: 0, color: "#475569", fontWeight: 500 }}>
+              Loading student conduct profile…
+            </p>
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
 
-            <div className="vp-topbar-right">
-              <button
-                type="button"
-                className="vp-action-btn"
-                style={{ background: "#ffffff", color: "#1e293b", border: "1px solid #cbd5e1" }}
-                onClick={() => navigate(getGoodMoralModuleRoute())}
-                title="Open Good Moral Clearance Desk"
-              >
-                <FileCheck2 size={14} aria-hidden="true" />
-                <span>Good Moral Desk</span>
-              </button>
+if (fetchError || !student) {
+  return (
+    <>
+      <AppHeader moduleName="Student Profile" accent="#12472d" />
+      <div className="vp-wrapper">
+        <style>{cssStyles}</style>
+        <div className="vp-shell">
+          <div className="vp-state-card">
+            <ProfileBackButton onClick={handleBackAction} />
+            <p role="alert" style={{ margin: 0, color: "#b91c1c", fontWeight: 600 }}>
+              {fetchError || "No student data found."}
+            </p>
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
 
-              {isGoodMoralEligible && (
+return (
+  <>
+    <AppHeader
+      moduleName={`${currentRole.includes("sub") ? "Department Admin" : "Super Admin"} - Student Profile`}
+      accent="#12472d"
+    />
+    <div className="vp-wrapper">
+      <style>{cssStyles}</style>
+
+      <div className="vp-shell">
+        {/* Card 1: Top Action & Institutional Context Bar */}
+        <header className="vp-topbar">
+          <div className="vp-topbar-left">
+            <ProfileBackButton onClick={handleBackAction} />
+            <span className="vp-breadcrumb-pill">
+              <User size={13} aria-hidden="true" />
+              <span>Student Conduct Record</span>
+              <code>{student.student_number || `ID-${student.student_id}`}</code>
+            </span>
+          </div>
+
+          <div className="vp-topbar-right">
+            <button
+              type="button"
+              className="vp-action-btn"
+              style={{ background: "#ffffff", color: "#1e293b", border: "1px solid #cbd5e1" }}
+              onClick={() => navigate(getGoodMoralModuleRoute())}
+              title="Open Good Moral Clearance Desk"
+            >
+              <FileCheck2 size={14} aria-hidden="true" />
+              <span>Good Moral Desk</span>
+            </button>
+
+            {isGoodMoralEligible && (
+              <>
+                <button
+                  type="button"
+                  className="vp-action-btn"
+                  style={{ background: "#ffffff", color: "#0f766e", border: "1px solid #99f6e4" }}
+                  disabled={issuingGoodMoral}
+                  onClick={() => void handlePreviewGoodMoral()}
+                  title="Preview original Good Moral Certificate PDF for this student"
+                >
+                  <Eye size={14} aria-hidden="true" />
+                  <span>{issuingGoodMoral ? "Preparing Preview…" : "Preview Good Moral PDF"}</span>
+                </button>
                 <button
                   type="button"
                   className="vp-action-btn"
@@ -2282,203 +2639,217 @@ export default function ViolationProfile() {
                   <Award size={14} aria-hidden="true" />
                   <span>{issuingGoodMoral ? "Generating Good Moral…" : "Issue Good Moral PDF"}</span>
                 </button>
-              )}
+              </>
+            )}
 
-              {displayViolations.length > 0 && (
-                <button
-                  type="button"
-                  className="vp-action-btn"
-                  disabled={
-                    downloadingRecordId ===
+            {displayViolations.length > 0 && (
+              <button
+                type="button"
+                className="vp-action-btn"
+                disabled={
+                  downloadingRecordId ===
+                  String(displayViolations[0].recordId ?? displayViolations[0].attempt)
+                }
+                onClick={() => void handleDownloadRecord(displayViolations[0])}
+              >
+                <Download size={14} aria-hidden="true" />
+                <span>
+                  {downloadingRecordId ===
                     String(displayViolations[0].recordId ?? displayViolations[0].attempt)
+                    ? "Generating PDF…"
+                    : "Export Latest Record PDF"}
+                </span>
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* Card 2: Student Identity Hero & Academic Metadata Card */}
+        <section className="vp-hero-card" aria-label="Student Identity Summary">
+          <div className="vp-hero-top">
+            <div className="vp-hero-identity">
+              {(() => {
+                const hasStudentCases = Boolean(
+                  student.has_cases ||
+                  violations.length > 0 ||
+                  complaints.length > 0 ||
+                  investigations.length > 0,
+                );
+                const canManagePhoto = canEditStudentRecords && hasStudentCases;
+                const showPhoto = Boolean(student.photo_url && !photoBroken);
+
+                const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+                  const selected = e.target.files?.[0];
+                  e.target.value = "";
+                  if (!selected || !student) return;
+                  if (selected.size > 5 * 1024 * 1024) {
+                    setPhotoError("Photo must be 5 MB or smaller.");
+                    return;
                   }
-                  onClick={() => void handleDownloadRecord(displayViolations[0])}
-                >
-                  <Download size={14} aria-hidden="true" />
-                  <span>
-                    {downloadingRecordId ===
-                      String(displayViolations[0].recordId ?? displayViolations[0].attempt)
-                      ? "Generating PDF…"
-                      : "Export Latest Record PDF"}
-                  </span>
-                </button>
-              )}
-            </div>
-          </header>
-
-          {/* Card 2: Student Identity Hero & Academic Metadata Card */}
-          <section className="vp-hero-card" aria-label="Student Identity Summary">
-            <div className="vp-hero-top">
-              <div className="vp-hero-identity">
-                {(() => {
-                  const hasStudentCases = Boolean(
-                    student.has_cases ||
-                    violations.length > 0 ||
-                    complaints.length > 0 ||
-                    investigations.length > 0,
-                  );
-                  const canManagePhoto = canEditStudentRecords && hasStudentCases;
-                  const showPhoto = Boolean(student.photo_url && !photoBroken);
-
-                  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-                    const selected = e.target.files?.[0];
-                    e.target.value = "";
-                    if (!selected || !student) return;
-                    if (selected.size > 5 * 1024 * 1024) {
-                      setPhotoError("Photo must be 5 MB or smaller.");
-                      return;
+                  setPhotoBusy(true);
+                  setPhotoError(null);
+                  try {
+                    const optimizedPhoto = await resizeStudentPhotoThumbnail(selected, 96, 15 * 1024);
+                    const fd = new FormData();
+                    fd.append("photo", optimizedPhoto);
+                    const res = await fetch(`/api/students/${student.student_id}/photo`, {
+                      method: "POST",
+                      body: fd,
+                    });
+                    const payload = (await res.json().catch(() => ({}))) as {
+                      photo_url?: string;
+                      profile_photo?: string;
+                      error?: string;
+                    };
+                    if (!res.ok) {
+                      throw new Error(payload.error || "Failed to upload student photo.");
                     }
-                    setPhotoBusy(true);
-                    setPhotoError(null);
-                    try {
-                      const optimizedPhoto = await resizeStudentPhotoThumbnail(selected, 96, 15 * 1024);
-                      const fd = new FormData();
-                      fd.append("photo", optimizedPhoto);
-                      const res = await fetch(`/api/students/${student.student_id}/photo`, {
-                        method: "POST",
-                        body: fd,
-                      });
-                      const payload = (await res.json().catch(() => ({}))) as {
-                        photo_url?: string;
-                        profile_photo?: string;
-                        error?: string;
-                      };
-                      if (!res.ok) {
-                        throw new Error(payload.error || "Failed to upload student photo.");
-                      }
-                      setPhotoBroken(false);
-                      setStudent((prev) =>
-                        prev
-                          ? {
-                            ...prev,
-                            profile_photo: payload.profile_photo ?? prev.profile_photo,
-                            photo_url: payload.photo_url ?? prev.photo_url,
-                          }
-                          : prev,
-                      );
-                      setSaveNotice("Student profile photo updated.");
-                    } catch (err) {
-                      setPhotoError(err instanceof Error ? err.message : "Failed to upload student photo.");
-                    } finally {
-                      setPhotoBusy(false);
-                    }
-                  };
+                    setPhotoBroken(false);
+                    setStudent((prev) =>
+                      prev
+                        ? {
+                          ...prev,
+                          profile_photo: payload.profile_photo ?? prev.profile_photo,
+                          photo_url: payload.photo_url ?? prev.photo_url,
+                        }
+                        : prev,
+                    );
+                    setSaveNotice("Student profile photo updated.");
+                  } catch (err) {
+                    setPhotoError(err instanceof Error ? err.message : "Failed to upload student photo.");
+                  } finally {
+                    setPhotoBusy(false);
+                  }
+                };
 
-                  const handlePhotoRemove = async () => {
-                    if (!student || photoBusy) return;
-                    setPhotoBusy(true);
-                    setPhotoError(null);
-                    try {
-                      const res = await fetch(`/api/students/${student.student_id}/photo`, {
-                        method: "DELETE",
-                      });
-                      const payload = (await res.json().catch(() => ({}))) as { error?: string };
-                      if (!res.ok) {
-                        throw new Error(payload.error || "Failed to remove student photo.");
-                      }
-                      setPreviewPhotoOpen(false);
-                      setStudent((prev) =>
-                        prev ? { ...prev, profile_photo: null, photo_url: null } : prev,
-                      );
-                      setSaveNotice("Student profile photo removed.");
-                    } catch (err) {
-                      setPhotoError(err instanceof Error ? err.message : "Failed to remove student photo.");
-                    } finally {
-                      setPhotoBusy(false);
+                const handlePhotoRemove = async () => {
+                  if (!student || photoBusy) return;
+                  setPhotoBusy(true);
+                  setPhotoError(null);
+                  try {
+                    const res = await fetch(`/api/students/${student.student_id}/photo`, {
+                      method: "DELETE",
+                    });
+                    const payload = (await res.json().catch(() => ({}))) as { error?: string };
+                    if (!res.ok) {
+                      throw new Error(payload.error || "Failed to remove student photo.");
                     }
-                  };
+                    setPreviewPhotoOpen(false);
+                    setStudent((prev) =>
+                      prev ? { ...prev, profile_photo: null, photo_url: null } : prev,
+                    );
+                    setSaveNotice("Student profile photo removed.");
+                  } catch (err) {
+                    setPhotoError(err instanceof Error ? err.message : "Failed to remove student photo.");
+                  } finally {
+                    setPhotoBusy(false);
+                  }
+                };
 
-                  return (
-                    <div className="vp-avatar-stack">
-                      <div
-                        className={`vp-avatar${showPhoto ? " is-clickable" : ""}`}
-                        onClick={() => {
-                          if (showPhoto) setPreviewPhotoOpen(true);
-                        }}
-                        title={showPhoto ? "Click to enlarge student photo" : undefined}
-                        role={showPhoto ? "button" : undefined}
-                        tabIndex={showPhoto ? 0 : undefined}
-                        onKeyDown={(ev) => {
-                          if (showPhoto && (ev.key === "Enter" || ev.key === " ")) {
-                            ev.preventDefault();
-                            setPreviewPhotoOpen(true);
-                          }
-                        }}
-                      >
-                        {showPhoto ? (
-                          <img
-                            src={student.photo_url || ""}
-                            alt={`${student.full_name} photo`}
-                            className="vp-avatar-img"
-                            onError={() => setPhotoBroken(true)}
-                          />
-                        ) : (
-                          getStudentInitials(student.full_name)
-                        )}
-                      </div>
-                      {canManagePhoto && (
-                        <>
-                          <input
-                            ref={photoInputRef}
-                            type="file"
-                            accept="image/jpeg,image/png,image/webp,image/gif"
-                            style={{ display: "none" }}
-                            onChange={(ev) => void handlePhotoUpload(ev)}
-                          />
-                          <div className="vp-avatar-actions">
-                            <button
-                              type="button"
-                              className="vp-avatar-btn"
-                              disabled={photoBusy}
-                              onClick={() => photoInputRef.current?.click()}
-                              title={showPhoto ? "Change student photo" : "Upload student photo"}
-                            >
-                              <Camera size={12} aria-hidden="true" />
-                              <span>{photoBusy ? "Uploading..." : showPhoto ? "Change" : "Upload"}</span>
-                            </button>
-                            {showPhoto && (
-                              <button
-                                type="button"
-                                className="vp-avatar-remove"
-                                disabled={photoBusy}
-                                onClick={() => void handlePhotoRemove()}
-                                title="Remove student photo"
-                                aria-label="Remove student photo"
-                              >
-                                <Trash2 size={11} aria-hidden="true" />
-                              </button>
-                            )}
-                          </div>
-                        </>
+                return (
+                  <div className="vp-avatar-stack">
+                    <div
+                      className={`vp-avatar${showPhoto ? " is-clickable" : ""}`}
+                      onClick={() => {
+                        if (showPhoto) setPreviewPhotoOpen(true);
+                      }}
+                      title={showPhoto ? "Click to enlarge student photo" : undefined}
+                      role={showPhoto ? "button" : undefined}
+                      tabIndex={showPhoto ? 0 : undefined}
+                      onKeyDown={(ev) => {
+                        if (showPhoto && (ev.key === "Enter" || ev.key === " ")) {
+                          ev.preventDefault();
+                          setPreviewPhotoOpen(true);
+                        }
+                      }}
+                    >
+                      {showPhoto ? (
+                        <img
+                          src={student.photo_url || ""}
+                          alt={`${student.full_name} photo`}
+                          className="vp-avatar-img"
+                          onError={() => setPhotoBroken(true)}
+                        />
+                      ) : (
+                        getStudentInitials(student.full_name)
                       )}
                     </div>
-                  );
-                })()}
-                <div className="vp-hero-title-group">
-                  <h1 className="vp-student-name">{formatStudentName(student)}</h1>
-                  <div className="vp-identity-subline">
-                    <code>{student.student_number || `No ${getStudentIdFieldLabel(student.department, { short: true })}`}</code>
-                    <span className="vp-identity-sep" aria-hidden="true">·</span>
-                    <span>{student.department || "Unassigned Dept."}</span>
-                    <span className="vp-identity-sep" aria-hidden="true">·</span>
-                    <span>
-                      {formatYearSectionWithStrand(
-                        student.year_level,
-                        student.strand,
-                        student.section,
-                        student.department,
-                      )}
-                    </span>
-                    {student.gender && (
+                    {canManagePhoto && (
                       <>
-                        <span className="vp-identity-sep" aria-hidden="true">·</span>
-                        <span>{student.gender}</span>
+                        <input
+                          ref={photoInputRef}
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp,image/gif"
+                          style={{ display: "none" }}
+                          onChange={(ev) => void handlePhotoUpload(ev)}
+                        />
+                        <div className="vp-avatar-actions">
+                          <button
+                            type="button"
+                            className="vp-avatar-btn"
+                            disabled={photoBusy}
+                            onClick={() => photoInputRef.current?.click()}
+                            title={showPhoto ? "Change student photo" : "Upload student photo"}
+                          >
+                            <Camera size={12} aria-hidden="true" />
+                            <span>{photoBusy ? "Uploading..." : showPhoto ? "Change" : "Upload"}</span>
+                          </button>
+                          {showPhoto && (
+                            <button
+                              type="button"
+                              className="vp-avatar-remove"
+                              disabled={photoBusy}
+                              onClick={() => void handlePhotoRemove()}
+                              title="Remove student photo"
+                              aria-label="Remove student photo"
+                            >
+                              <Trash2 size={11} aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
                       </>
                     )}
                   </div>
+                );
+              })()}
+              <div className="vp-hero-title-group">
+                <h1 className="vp-student-name">{formatStudentName(student)}</h1>
+                <div className="vp-identity-subline">
+                  <code>{student.student_number || `No ${getStudentIdFieldLabel(student.department, { short: true })}`}</code>
+                  <span className="vp-identity-sep" aria-hidden="true">·</span>
+                  <span>{student.department || "Unassigned Dept."}</span>
+                  <span className="vp-identity-sep" aria-hidden="true">·</span>
+                  <span>
+                    {formatYearSectionWithStrand(
+                      student.year_level,
+                      student.strand,
+                      student.section,
+                      student.department,
+                    )}
+                  </span>
+                  {student.gender && (
+                    <>
+                      <span className="vp-identity-sep" aria-hidden="true">·</span>
+                      <span>{student.gender}</span>
+                    </>
+                  )}
                 </div>
               </div>
+            </div>
 
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              {canEditThisStudentProfile && (
+                <button
+                  type="button"
+                  className="vp-action-btn"
+                  style={{ background: "#ffffff", color: "#0f172a", border: "1px solid #cbd5e1" }}
+                  onClick={() => openStudentProfileEditor(student)}
+                  title="Edit this student's profile details"
+                >
+                  <Edit2 size={14} aria-hidden="true" />
+                  <span>Edit Profile</span>
+                </button>
+              )}
               <div className={`vp-standing-badge ${standingInfo.tone}`} role="status">
                 {standingInfo.tone === "good" && <ShieldCheck size={16} aria-hidden="true" />}
                 {standingInfo.tone === "flagged" && <ShieldAlert size={16} aria-hidden="true" />}
@@ -2487,6 +2858,7 @@ export default function ViolationProfile() {
                 <span>{standingInfo.label}</span>
               </div>
             </div>
+          </div>
 
             {(fetchError || photoError) && (
               <div className="vp-record-error" role="alert">
@@ -2533,6 +2905,24 @@ export default function ViolationProfile() {
                 </span>
               </div>
               <div className="vp-info-cell">
+                <span className="vp-info-label">Guardian Name</span>
+                <span className={`vp-info-value${student.guardian_name ? "" : " is-muted"}`}>
+                  {student.guardian_name || "Not provided"}
+                </span>
+              </div>
+              <div className="vp-info-cell">
+                <span className="vp-info-label">Enrollment Status</span>
+                <span className="vp-info-value">
+                  {String(student.enrollment_status || "").trim() || "Active"}
+                </span>
+              </div>
+              <div className="vp-info-cell vp-info-cell--span2" style={{ gridColumn: "span 2" }}>
+                <span className="vp-info-label">Home Address</span>
+                <span className={`vp-info-value${student.address ? "" : " is-muted"}`}>
+                  {student.address || "Not provided"}
+                </span>
+              </div>
+              <div className="vp-info-cell">
                 <span className="vp-info-label">First Recorded</span>
                 <span className="vp-info-value">
                   {student.created_at
@@ -2548,885 +2938,1207 @@ export default function ViolationProfile() {
                 </span>
               </div>
             </div>
-          </section>
+        </section>
 
-          {/* Card 3: 4-Card Disciplinary KPI Strip */}
-          <section className="vp-kpi-grid" aria-label="Disciplinary Overview Metrics">
-            <div className="vp-kpi-card">
-              <div className="vp-kpi-head">
-                <span className="vp-kpi-label">Total Offenses</span>
-                <span className="vp-kpi-icon" aria-hidden="true">
-                  <AlertTriangle size={15} />
-                </span>
-              </div>
-              <div className="vp-kpi-value">{displayViolations.length}</div>
-              <div className="vp-kpi-sub">
-                {(["LO", "MO", "GO"] as const).map((code) => {
-                  const t = CASE_OFFENSE_THEMES[code];
-                  return (
-                    <span key={code} className="vp-tier-mini" style={{ color: t.ui.text }}>
-                      {t.shortLabel}: {severityCounts[code]}
-                    </span>
-                  );
-                })}
-              </div>
+        {/* Card 3: 4-Card Disciplinary KPI Strip */}
+        <section className="vp-kpi-grid" aria-label="Disciplinary Overview Metrics">
+          <div className="vp-kpi-card">
+            <div className="vp-kpi-head">
+              <span className="vp-kpi-label">Total Offenses</span>
+              <span className="vp-kpi-icon" aria-hidden="true">
+                <AlertTriangle size={15} />
+              </span>
             </div>
-
-            <div className="vp-kpi-card">
-              <div className="vp-kpi-head">
-                <span className="vp-kpi-label">Pending Cases</span>
-                <span className="vp-kpi-icon" aria-hidden="true">
-                  <Clock size={15} />
-                </span>
-              </div>
-              <div className="vp-kpi-value">{pendingCount}</div>
-              <div className="vp-kpi-sub">
-                <span>
-                  {pendingCount === 0
-                    ? "No open infractions awaiting action"
-                    : `${pendingCount} case${pendingCount === 1 ? "" : "s"} requiring monitoring or review`}
-                </span>
-              </div>
-            </div>
-
-            <div className="vp-kpi-card">
-              <div className="vp-kpi-head">
-                <span className="vp-kpi-label">Resolved Cases</span>
-                <span className="vp-kpi-icon" aria-hidden="true">
-                  <FileCheck2 size={15} />
-                </span>
-              </div>
-              <div className="vp-kpi-value">{resolvedCount}</div>
-              <div className="vp-kpi-sub">
-                <span>
-                  {displayViolations.length > 0
-                    ? `${Math.round((resolvedCount / displayViolations.length) * 100)}% case completion rate`
-                    : "Clean record with zero logged cases"}
-                </span>
-              </div>
-            </div>
-
-            <div className="vp-kpi-card">
-              <div className="vp-kpi-head">
-                <span className="vp-kpi-label">Current Standing</span>
-                <span className="vp-kpi-icon" aria-hidden="true">
-                  <ShieldCheck size={15} />
-                </span>
-              </div>
-              <div className="vp-kpi-value is-status">{standingInfo.summaryValue}</div>
-              <div className="vp-kpi-sub">
-                <span>
-                  {investigations.length} linked investigation
-                  {investigations.length === 1 ? "" : "s"}
-                </span>
-              </div>
-            </div>
-          </section>
-
-          {/* Card 4: Interactive Violation & Case History Ledger */}
-          <section className="vp-ledger-card" aria-label="Violation Records Ledger">
-            <div className="vp-ledger-header">
-              <div className="vp-ledger-title-wrap">
-                <div className="vp-ledger-title-row">
-                  <h2>Disciplinary Violation Records</h2>
-                  <span className="vp-count-pill">
-                    {filteredViolations.length}
-                    {filteredViolations.length !== displayViolations.length
-                      ? ` / ${displayViolations.length}`
-                      : ""}
+            <div className="vp-kpi-value">{displayViolations.length}</div>
+            <div className="vp-kpi-sub">
+              {(["LO", "MO", "GO"] as const).map((code) => {
+                const t = CASE_OFFENSE_THEMES[code];
+                return (
+                  <span key={code} className="vp-tier-mini" style={{ color: t.ui.text }}>
+                    {t.shortLabel}: {severityCounts[code]}
                   </span>
-                </div>
-                <p className="vp-ledger-sub">
-                  Click any linked case row or choose a record below to view complaint details and investigation findings.
-                </p>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="vp-kpi-card">
+            <div className="vp-kpi-head">
+              <span className="vp-kpi-label">Pending Cases</span>
+              <span className="vp-kpi-icon" aria-hidden="true">
+                <Clock size={15} />
+              </span>
+            </div>
+            <div className="vp-kpi-value">{pendingCount}</div>
+            <div className="vp-kpi-sub">
+              <span>
+                {pendingCount === 0
+                  ? "No open infractions awaiting action"
+                  : `${pendingCount} case${pendingCount === 1 ? "" : "s"} requiring monitoring or review`}
+              </span>
+            </div>
+          </div>
+
+          <div className="vp-kpi-card">
+            <div className="vp-kpi-head">
+              <span className="vp-kpi-label">Resolved Cases</span>
+              <span className="vp-kpi-icon" aria-hidden="true">
+                <FileCheck2 size={15} />
+              </span>
+            </div>
+            <div className="vp-kpi-value">{resolvedCount}</div>
+            <div className="vp-kpi-sub">
+              <span>
+                {displayViolations.length > 0
+                  ? `${Math.round((resolvedCount / displayViolations.length) * 100)}% case completion rate`
+                  : "Clean record with zero logged cases"}
+              </span>
+            </div>
+          </div>
+
+          <div className="vp-kpi-card">
+            <div className="vp-kpi-head">
+              <span className="vp-kpi-label">Current Standing</span>
+              <span className="vp-kpi-icon" aria-hidden="true">
+                <ShieldCheck size={15} />
+              </span>
+            </div>
+            <div className="vp-kpi-value is-status">{standingInfo.summaryValue}</div>
+            <div className="vp-kpi-sub">
+              <span>
+                {investigations.length} linked investigation
+                {investigations.length === 1 ? "" : "s"}
+              </span>
+            </div>
+          </div>
+        </section>
+
+        {/* Card 4: Interactive Violation & Case History Ledger */}
+        <section className="vp-ledger-card" aria-label="Violation Records Ledger">
+          <div className="vp-ledger-header">
+            <div className="vp-ledger-title-wrap">
+              <div className="vp-ledger-title-row">
+                <h2>Disciplinary Violation Records</h2>
+                <span className="vp-count-pill">
+                  {filteredViolations.length}
+                  {filteredViolations.length !== displayViolations.length
+                    ? ` / ${displayViolations.length}`
+                    : ""}
+                </span>
               </div>
+              <p className="vp-ledger-sub">
+                Click any linked case row or choose a record below to view complaint details and investigation findings.
+              </p>
+            </div>
 
-              <div className="vp-ledger-controls">
-                <div className="vp-filter-group" role="tablist" aria-label="Filter violation status">
-                  {(
-                    [
-                      { key: "all", label: `All (${displayViolations.length})` },
-                      { key: "Pending", label: `Pending (${pendingCount})` },
-                      { key: "Resolved", label: `Resolved (${resolvedCount})` },
-                    ] as const
-                  ).map((tab) => (
-                    <button
-                      key={tab.key}
-                      type="button"
-                      role="tab"
-                      aria-selected={statusFilter === tab.key}
-                      className={`vp-filter-btn${statusFilter === tab.key ? " is-active" : ""}`}
-                      onClick={() => {
-                        setStatusFilter(tab.key);
-                        setCurrentPage(1);
-                      }}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="vp-search-box">
-                  <Search size={14} aria-hidden="true" />
-                  <input
-                    ref={searchInputRef}
-                    type="text"
-                    placeholder="Filter violation, ref, sanction…"
-                    title="Press / or Ctrl+K to focus search"
-                    value={searchQuery}
-                    onChange={(e) => {
-                      setSearchQuery(e.target.value);
+            <div className="vp-ledger-controls">
+              <div className="vp-filter-group" role="tablist" aria-label="Filter violation status">
+                {(
+                  [
+                    { key: "all", label: `All (${displayViolations.length})` },
+                    { key: "Pending", label: `Pending (${pendingCount})` },
+                    { key: "Resolved", label: `Resolved (${resolvedCount})` },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={statusFilter === tab.key}
+                    className={`vp-filter-btn${statusFilter === tab.key ? " is-active" : ""}`}
+                    onClick={() => {
+                      setStatusFilter(tab.key);
                       setCurrentPage(1);
                     }}
-                    aria-label="Filter violation records"
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="vp-search-box">
+                <Search size={14} aria-hidden="true" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  placeholder="Filter violation, ref, sanction…"
+                  title="Press / or Ctrl+K to focus search"
+                  value={searchQuery}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setCurrentPage(1);
+                  }}
+                  aria-label="Filter violation records"
+                />
+              </div>
+            </div>
+          </div>
+
+          {saveError && !editingViolationId && (
+            <div style={{ margin: "12px 22px 0" }}>
+              <PopupAlertBanner
+                kind="error"
+                compact
+                message={saveError}
+                onDismiss={() => setSaveError(null)}
+              />
+            </div>
+          )}
+
+          <div ref={tableScrollRef} className="vp-table-wrapper">
+            <table className="vp-table">
+              <thead>
+                <tr>
+                  <th>Offense #</th>
+                  <th>Violation &amp; Case Ref</th>
+                  <th>Sanction</th>
+                  <th>Status</th>
+                  <th>Year &amp; Section</th>
+                  <th>Incident Date</th>
+                  <th>Resolved Date</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredViolations.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="vp-empty-row">
+                      <div className="vp-empty-inner">
+                        <ShieldCheck size={24} color="#94a3b8" aria-hidden="true" />
+                        <span>
+                          {displayViolations.length === 0
+                            ? "No violation records found for this student."
+                            : "No violation records matched the current filter."}
+                        </span>
+                        {displayViolations.length > 0 && (statusFilter !== "all" || searchQuery.trim()) && (
+                          <button
+                            type="button"
+                            className="vp-btn vp-btn-ghost vp-btn-sm"
+                            style={{ marginTop: 6 }}
+                            onClick={() => {
+                              setStatusFilter("all");
+                              setSearchQuery("");
+                              setCurrentPage(1);
+                            }}
+                          >
+                            <RotateCcw size={13} aria-hidden="true" />
+                            <span>Reset Filters</span>
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ) : (
+                  paginatedViolations.map((v, i) => {
+                    const rowKey = `${v.recordId ?? "cmp"}-${v.complaintRecord?.complaint_id ?? i}`;
+                    const hasDossier = Boolean(v.complaintRecord || v.investigationRecord);
+                    const isExpanded = hasDossier && activeDossierRowKey === rowKey;
+                    const linkedRef = v.complaintRecord?.complaint_id
+                      ? formatCaseReference(
+                        v.complaintRecord.complaint_id,
+                        v.complaintRecord.violation_type || v.violation,
+                        v.complaintRecord.complaint_details,
+                      )
+                      : null;
+                    const breakdown = classifyCaseOffenseBreakdown(
+                      v.violation,
+                      v.complaintRecord?.complaint_details || v.complaint.details,
+                      linkedRef,
+                    );
+                    const theme = breakdown.primary;
+                    const extraTiers = breakdown.tierCodes.filter((code) => code !== theme.code);
+                    const refTooltip = breakdown.isMixed
+                      ? `${linkedRef || theme.label} (${theme.label} governs) • ${breakdown.items
+                        .map((item) => `${item.label} (${item.theme.shortLabel})`)
+                        .join(", ")}`
+                      : `${linkedRef ? `${linkedRef} • ` : ""}${v.violation} (${theme.label})`;
+
+                    const selectRowDossier = () => {
+                      if (!v.complaintRecord && !v.investigationRecord) return;
+                      setSelectedDossierKey(rowKey);
+                      setComplaintOpen(true);
+                      setInvestigationOpen(true);
+                    };
+
+                    return (
+                      <React.Fragment key={rowKey}>
+                        <tr
+                          className={`vp-vio-row${v.complaintRecord || v.investigationRecord ? " has-complaint" : ""}${isExpanded ? " open" : ""
+                            }`}
+                          onClick={v.complaintRecord || v.investigationRecord ? selectRowDossier : undefined}
+                        >
+                          <td>
+                            <span className="vp-attempt-badge">
+                              <span>{v.attempt}</span>
+                            </span>
+                          </td>
+
+                          <td>
+                            <div
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: 6,
+                                flexWrap: "wrap",
+                                maxWidth: "100%",
+                              }}
+                            >
+                              {linkedRef && (
+                                <span
+                                  className={`rpt-case-pill rpt-case-pill--${theme.code.toLowerCase()}`}
+                                  title={refTooltip}
+                                >
+                                  <span className="rpt-case-dot" />
+                                  {linkedRef}
+                                </span>
+                              )}
+                              {extraTiers.map((code) => {
+                                const extra = CASE_OFFENSE_THEMES[code];
+                                return (
+                                  <span
+                                    key={code}
+                                    className={`rpt-case-pill rpt-case-pill--${code.toLowerCase()}`}
+                                    title={`Also includes ${extra.label}`}
+                                    style={{ fontSize: 10, padding: "1px 6px", fontWeight: 700 }}
+                                  >
+                                    <span className="rpt-case-dot" />
+                                    +{extra.shortLabel}
+                                  </span>
+                                );
+                              })}
+                              <span
+                                className={`rpt-offense-label rpt-offense-label--${theme.code.toLowerCase()}`}
+                                title={refTooltip}
+                              >
+                                {!linkedRef && <span className="rpt-case-dot" />}
+                                <span>{v.violation}</span>
+                              </span>
+                            </div>
+                          </td>
+
+                          <td>
+                            <span>{v.sanction}</span>
+                            {v.investigationRecord?.action_matrix?.trim() &&
+                              v.investigationRecord.action_matrix.trim().toLowerCase() !==
+                              v.sanction.trim().toLowerCase() && (
+                                <span
+                                  style={{
+                                    display: "block",
+                                    fontSize: 11,
+                                    color: "#64748b",
+                                    marginTop: 2,
+                                  }}
+                                >
+                                  {v.investigationRecord.action_matrix.trim()}
+                                </span>
+                              )}
+                          </td>
+
+                          <td>
+                            <span
+                              className={`vp-status ${v.status === "Pending" ? "pending" : "resolved"}`}
+                              title={
+                                v.investigationRecord?.current_status
+                                  ? `Investigation: ${v.investigationRecord.current_status}`
+                                  : v.status
+                              }
+                            >
+                              {v.status}
+                            </span>
+                          </td>
+
+                          <td className="vp-muted">
+                            {formatYearSectionWithStrand(
+                              student.year_level,
+                              student.strand,
+                              student.section,
+                              student.department,
+                            )}
+                          </td>
+
+                          <td className="vp-muted">{v.complaint.dateInc}</td>
+                          <td className="vp-muted">{v.resolvedDate}</td>
+
+                          <td>
+                            <div className="vp-row-actions">
+                              <button
+                                type="button"
+                                className="vp-icon-btn"
+                                aria-label={`Download PDF for ${v.violation} record`}
+                                title="Download legal-size PDF"
+                                disabled={downloadingRecordId === String(v.recordId ?? v.attempt)}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  void handleDownloadRecord(v);
+                                }}
+                              >
+                                <Download size={15} aria-hidden="true" />
+                              </button>
+                              {canEditViolations && v.recordId && (
+                                <button
+                                  type="button"
+                                  className="vp-icon-btn"
+                                  aria-label={`Edit ${v.violation} record`}
+                                  title="Edit violation record"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    startViolationEdit(v);
+                                  }}
+                                >
+                                  <Edit2 size={15} aria-hidden="true" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+
+
+                      </React.Fragment>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {filteredViolations.length > 0 && (
+            <TablePagination
+              currentPage={safePage}
+              totalItems={filteredViolations.length}
+              pageSize={pageSize}
+              pageSizeOptions={[10, 25, 50, 100]}
+              itemLabel="records"
+              onPageChange={handlePageChange}
+              onPageSizeChange={handlePageSizeChange}
+            />
+          )}
+        </section>
+
+        {/* Card 4b: Relocated Case Complaint Details & Investigation Findings Dropdowns */}
+        {activeDossierEntry && (() => {
+          const v = activeDossierEntry.v;
+          const dossierRef = v.complaintRecord?.complaint_id
+            ? formatCaseReference(
+              v.complaintRecord.complaint_id,
+              v.complaintRecord.violation_type || v.violation,
+              v.complaintRecord.complaint_details,
+            )
+            : null;
+          const dossierBreakdown = classifyCaseOffenseBreakdown(
+            v.violation,
+            v.complaintRecord?.complaint_details || v.complaint.details,
+            dossierRef,
+          );
+          const dossierTheme = dossierBreakdown.primary;
+          const dossierExtraTiers = dossierBreakdown.tierCodes.filter((code) => code !== dossierTheme.code);
+          return (
+            <section className="vp-dossier-card" aria-label="Complaint Details and Investigation Findings">
+              <div className="vp-dossier-head">
+                <div className="vp-dossier-title-wrap">
+                  <h3>Complaint Details &amp; Investigation Findings</h3>
+                  <p>Switch between linked violation records or expand complaint and investigation reports below.</p>
+                </div>
+
+                <div className="vp-dossier-select-wrap">
+                  <span className="vp-dossier-select-label">Inspect Record:</span>
+                  <UnifiedSelect
+                    aria-label="Select violation record to inspect complaint details and investigation findings"
+                    value={activeDossierEntry.rowKey}
+                    onValueChange={(nextKey) => setSelectedDossierKey(nextKey)}
+                    options={linkedDossierEntries.map((entry) => {
+                      const refText = entry.v.complaintRecord?.complaint_id
+                        ? formatCaseReference(
+                          entry.v.complaintRecord.complaint_id,
+                          entry.v.complaintRecord.violation_type || entry.v.violation,
+                          entry.v.complaintRecord.complaint_details,
+                        )
+                        : "";
+                      return {
+                        value: entry.rowKey,
+                        label: [`${entry.v.attempt} Offense`, refText, entry.v.violation]
+                          .filter(Boolean)
+                          .join(" · "),
+                      };
+                    })}
                   />
                 </div>
               </div>
-            </div>
 
-            {saveError && !editingViolationId && (
-              <div style={{ margin: "12px 22px 0" }}>
-                <PopupAlertBanner
-                  kind="error"
-                  compact
-                  message={saveError}
-                  onDismiss={() => setSaveError(null)}
-                />
-              </div>
-            )}
+              <div className="vp-dossier-sections">
+                {v.complaintRecord && (
+                  <div className="vp-accordion-item">
+                    <button
+                      type="button"
+                      className="vp-accordion-trigger"
+                      aria-expanded={complaintOpen}
+                      onClick={() => setComplaintOpen((prev) => !prev)}
+                    >
+                      <span className="vp-accordion-trigger__left">
+                        <FileText size={15} color="#12472d" aria-hidden="true" />
+                        <span>Complaint Details &amp; Evidence</span>
+                      </span>
+                      <span className="vp-accordion-trigger__right">
+                        <span>{v.complaintRecord.status || "Logged"} · {v.complaint.evidenceFiles.length} file(s)</span>
+                        <ChevronDown size={15} className="vp-accordion-chev" aria-hidden="true" />
+                      </span>
+                    </button>
 
-            <div ref={tableScrollRef} className="vp-table-wrapper">
-              <table className="vp-table">
-                <thead>
-                  <tr>
-                    <th>Offense #</th>
-                    <th>Violation &amp; Case Ref</th>
-                    <th>Sanction</th>
-                    <th>Status</th>
-                    <th>Year &amp; Section</th>
-                    <th>Incident Date</th>
-                    <th>Resolved Date</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredViolations.length === 0 ? (
-                    <tr>
-                      <td colSpan={8} className="vp-empty-row">
-                        <div className="vp-empty-inner">
-                          <ShieldCheck size={24} color="#94a3b8" aria-hidden="true" />
-                          <span>
-                            {displayViolations.length === 0
-                              ? "No violation records found for this student."
-                              : "No violation records matched the current filter."}
-                          </span>
-                          {displayViolations.length > 0 && (statusFilter !== "all" || searchQuery.trim()) && (
-                            <button
-                              type="button"
-                              className="vp-btn vp-btn-ghost vp-btn-sm"
-                              style={{ marginTop: 6 }}
-                              onClick={() => {
-                                setStatusFilter("all");
-                                setSearchQuery("");
-                                setCurrentPage(1);
-                              }}
-                            >
-                              <RotateCcw size={13} aria-hidden="true" />
-                              <span>Reset Filters</span>
-                            </button>
+                    {complaintOpen && (
+                      <div className="vp-accordion-body">
+                        <div className="vp-panel-grid">
+                          <ProfileDetailField label="Complainant" value={v.complaintRecord.complainant_name} />
+                          <ProfileDetailField label="Complainant role" value={v.complaintRecord.complainant_role} />
+                          <ProfileDetailField label="Contact number" value={v.complaintRecord.complainant_contact} />
+                          <ProfileDetailField label="Email" value={v.complaintRecord.complainant_email} />
+                          <ProfileDetailField label="Date filed" value={v.complaintRecord.date_filed} />
+                          <ProfileDetailField
+                            label="Incident date and time"
+                            value={[v.complaintRecord.date_of_incident, v.complaintRecord.incident_time]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          />
+                          <ProfileDetailField label="Incident location" value={v.complaintRecord.incident_location} />
+                          <ProfileDetailField label="Violation type" value={v.complaintRecord.violation_type} />
+                          <ProfileDetailField label="Complaint status" value={v.complaintRecord.status} />
+                          <ProfileDetailField
+                            label="Complaint details / Narrative"
+                            value={v.complaintRecord.complaint_details}
+                            fullWidth
+                          />
+                          {v.complaintRecord.additional_remarks?.trim() && (
+                            <ProfileDetailField
+                              label="Additional remarks"
+                              value={v.complaintRecord.additional_remarks}
+                              fullWidth
+                            />
                           )}
+                          <EvidenceAttachmentList
+                            files={v.complaint.evidenceFiles}
+                            onPreview={setPreviewEvidence}
+                          />
                         </div>
-                      </td>
-                    </tr>
-                  ) : (
-                    paginatedViolations.map((v, i) => {
-                      const rowKey = `${v.recordId ?? "cmp"}-${v.complaintRecord?.complaint_id ?? i}`;
-                      const hasDossier = Boolean(v.complaintRecord || v.investigationRecord);
-                      const isExpanded = hasDossier && activeDossierRowKey === rowKey;
-                      const linkedRef = v.complaintRecord?.complaint_id
-                        ? formatCaseReference(
-                          v.complaintRecord.complaint_id,
-                          v.complaintRecord.violation_type || v.violation,
-                          v.complaintRecord.complaint_details,
-                        )
-                        : null;
-                      const breakdown = classifyCaseOffenseBreakdown(
-                        v.violation,
-                        v.complaintRecord?.complaint_details || v.complaint.details,
-                        linkedRef,
-                      );
-                      const theme = breakdown.primary;
-                      const extraTiers = breakdown.tierCodes.filter((code) => code !== theme.code);
-                      const refTooltip = breakdown.isMixed
-                        ? `${linkedRef || theme.label} (${theme.label} governs) • ${breakdown.items
-                          .map((item) => `${item.label} (${item.theme.shortLabel})`)
-                          .join(", ")}`
-                        : `${linkedRef ? `${linkedRef} • ` : ""}${v.violation} (${theme.label})`;
+                      </div>
+                    )}
+                  </div>
+                )}
 
-                      const selectRowDossier = () => {
-                        if (!v.complaintRecord && !v.investigationRecord) return;
-                        setSelectedDossierKey(rowKey);
-                        setComplaintOpen(true);
-                        setInvestigationOpen(true);
-                      };
+                <div className="vp-accordion-item">
+                  <button
+                    type="button"
+                    className="vp-accordion-trigger"
+                    aria-expanded={investigationOpen}
+                    onClick={() => setInvestigationOpen((prev) => !prev)}
+                  >
+                    <span className="vp-accordion-trigger__left">
+                      <ShieldAlert size={15} color="#12472d" aria-hidden="true" />
+                      <span>Investigation Findings &amp; Resolution</span>
+                    </span>
+                    <span className="vp-accordion-trigger__right">
+                      <span>{v.investigationRecord?.current_status || "Pending Investigation"}</span>
+                      <ChevronDown size={15} className="vp-accordion-chev" aria-hidden="true" />
+                    </span>
+                  </button>
 
-                      return (
-                        <React.Fragment key={rowKey}>
-                          <tr
-                            className={`vp-vio-row${v.complaintRecord || v.investigationRecord ? " has-complaint" : ""}${isExpanded ? " open" : ""
-                              }`}
-                            onClick={v.complaintRecord || v.investigationRecord ? selectRowDossier : undefined}
-                          >
-                            <td>
-                              <span className="vp-attempt-badge">
-                                <span>{v.attempt}</span>
-                              </span>
-                            </td>
-
-                            <td>
+                  {investigationOpen && (
+                    <div className="vp-accordion-body">
+                      {v.investigationRecord ? (
+                        <div className="vp-panel-grid">
+                          {dossierRef && (
+                            <div className="vp-panel-section">
+                              <div className="vp-panel-label">Case reference</div>
                               <div
                                 style={{
+                                  marginTop: 4,
                                   display: "inline-flex",
                                   alignItems: "center",
                                   gap: 6,
                                   flexWrap: "wrap",
-                                  maxWidth: "100%",
                                 }}
                               >
-                                {linkedRef && (
-                                  <span
-                                    className={`rpt-case-pill rpt-case-pill--${theme.code.toLowerCase()}`}
-                                    title={refTooltip}
-                                  >
-                                    <span className="rpt-case-dot" />
-                                    {linkedRef}
-                                  </span>
-                                )}
-                                {extraTiers.map((code) => {
+                                <span
+                                  className={`rpt-case-pill rpt-case-pill--${dossierTheme.code.toLowerCase()}`}
+                                  title={dossierBreakdown.isMixed ? dossierBreakdown.items.map((i) => i.label).join(", ") : dossierTheme.label}
+                                >
+                                  <span className="rpt-case-dot" />
+                                  {dossierRef} · {dossierTheme.shortLabel}
+                                </span>
+                                {dossierExtraTiers.map((code) => {
                                   const extra = CASE_OFFENSE_THEMES[code];
                                   return (
                                     <span
                                       key={code}
                                       className={`rpt-case-pill rpt-case-pill--${code.toLowerCase()}`}
-                                      title={`Also includes ${extra.label}`}
                                       style={{ fontSize: 10, padding: "1px 6px", fontWeight: 700 }}
                                     >
-                                      <span className="rpt-case-dot" />
-                                      +{extra.shortLabel}
+                                      <span className="rpt-case-dot" />+{extra.shortLabel}
                                     </span>
                                   );
                                 })}
-                                <span
-                                  className={`rpt-offense-label rpt-offense-label--${theme.code.toLowerCase()}`}
-                                  title={refTooltip}
-                                >
-                                  {!linkedRef && <span className="rpt-case-dot" />}
-                                  <span>{v.violation}</span>
-                                </span>
                               </div>
-                            </td>
-
-                            <td>
-                              <span>{v.sanction}</span>
-                              {v.investigationRecord?.action_matrix?.trim() &&
-                                v.investigationRecord.action_matrix.trim().toLowerCase() !==
-                                v.sanction.trim().toLowerCase() && (
-                                  <span
-                                    style={{
-                                      display: "block",
-                                      fontSize: 11,
-                                      color: "#64748b",
-                                      marginTop: 2,
-                                    }}
-                                  >
-                                    {v.investigationRecord.action_matrix.trim()}
-                                  </span>
-                                )}
-                            </td>
-
-                            <td>
-                              <span
-                                className={`vp-status ${v.status === "Pending" ? "pending" : "resolved"}`}
-                                title={
-                                  v.investigationRecord?.current_status
-                                    ? `Investigation: ${v.investigationRecord.current_status}`
-                                    : v.status
-                                }
-                              >
-                                {v.status}
-                              </span>
-                            </td>
-
-                            <td className="vp-muted">
-                              {formatYearSectionWithStrand(
-                                student.year_level,
-                                student.strand,
-                                student.section,
-                                student.department,
-                              )}
-                            </td>
-
-                            <td className="vp-muted">{v.complaint.dateInc}</td>
-                            <td className="vp-muted">{v.resolvedDate}</td>
-
-                            <td>
-                              <div className="vp-row-actions">
-                                <button
-                                  type="button"
-                                  className="vp-icon-btn"
-                                  aria-label={`Download PDF for ${v.violation} record`}
-                                  title="Download legal-size PDF"
-                                  disabled={downloadingRecordId === String(v.recordId ?? v.attempt)}
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    void handleDownloadRecord(v);
-                                  }}
-                                >
-                                  <Download size={15} aria-hidden="true" />
-                                </button>
-                                {canEditViolations && v.recordId && (
-                                  <button
-                                    type="button"
-                                    className="vp-icon-btn"
-                                    aria-label={`Edit ${v.violation} record`}
-                                    title="Edit violation record"
-                                    onClick={(event) => {
-                                      event.stopPropagation();
-                                      startViolationEdit(v);
-                                    }}
-                                  >
-                                    <Edit2 size={15} aria-hidden="true" />
-                                  </button>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-
-
-                        </React.Fragment>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-
-            {filteredViolations.length > 0 && (
-              <TablePagination
-                currentPage={safePage}
-                totalItems={filteredViolations.length}
-                pageSize={pageSize}
-                pageSizeOptions={[10, 25, 50, 100]}
-                itemLabel="records"
-                onPageChange={handlePageChange}
-                onPageSizeChange={handlePageSizeChange}
-              />
-            )}
-          </section>
-
-          {/* Card 4b: Relocated Case Complaint Details & Investigation Findings Dropdowns */}
-          {activeDossierEntry && (() => {
-            const v = activeDossierEntry.v;
-            const dossierRef = v.complaintRecord?.complaint_id
-              ? formatCaseReference(
-                v.complaintRecord.complaint_id,
-                v.complaintRecord.violation_type || v.violation,
-                v.complaintRecord.complaint_details,
-              )
-              : null;
-            const dossierBreakdown = classifyCaseOffenseBreakdown(
-              v.violation,
-              v.complaintRecord?.complaint_details || v.complaint.details,
-              dossierRef,
-            );
-            const dossierTheme = dossierBreakdown.primary;
-            const dossierExtraTiers = dossierBreakdown.tierCodes.filter((code) => code !== dossierTheme.code);
-            return (
-              <section className="vp-dossier-card" aria-label="Complaint Details and Investigation Findings">
-                <div className="vp-dossier-head">
-                  <div className="vp-dossier-title-wrap">
-                    <h3>Complaint Details &amp; Investigation Findings</h3>
-                    <p>Switch between linked violation records or expand complaint and investigation reports below.</p>
-                  </div>
-
-                  <div className="vp-dossier-select-wrap">
-                    <span className="vp-dossier-select-label">Inspect Record:</span>
-                    <UnifiedSelect
-                      aria-label="Select violation record to inspect complaint details and investigation findings"
-                      value={activeDossierEntry.rowKey}
-                      onValueChange={(nextKey) => setSelectedDossierKey(nextKey)}
-                      options={linkedDossierEntries.map((entry) => {
-                        const refText = entry.v.complaintRecord?.complaint_id
-                          ? formatCaseReference(
-                            entry.v.complaintRecord.complaint_id,
-                            entry.v.complaintRecord.violation_type || entry.v.violation,
-                            entry.v.complaintRecord.complaint_details,
-                          )
-                          : "";
-                        return {
-                          value: entry.rowKey,
-                          label: [`${entry.v.attempt} Offense`, refText, entry.v.violation]
-                            .filter(Boolean)
-                            .join(" · "),
-                        };
-                      })}
-                    />
-                  </div>
-                </div>
-
-                <div className="vp-dossier-sections">
-                  {v.complaintRecord && (
-                    <div className="vp-accordion-item">
-                      <button
-                        type="button"
-                        className="vp-accordion-trigger"
-                        aria-expanded={complaintOpen}
-                        onClick={() => setComplaintOpen((prev) => !prev)}
-                      >
-                        <span className="vp-accordion-trigger__left">
-                          <FileText size={15} color="#12472d" aria-hidden="true" />
-                          <span>Complaint Details &amp; Evidence</span>
-                        </span>
-                        <span className="vp-accordion-trigger__right">
-                          <span>{v.complaintRecord.status || "Logged"} · {v.complaint.evidenceFiles.length} file(s)</span>
-                          <ChevronDown size={15} className="vp-accordion-chev" aria-hidden="true" />
-                        </span>
-                      </button>
-
-                      {complaintOpen && (
-                        <div className="vp-accordion-body">
-                          <div className="vp-panel-grid">
-                            <ProfileDetailField label="Complainant" value={v.complaintRecord.complainant_name} />
-                            <ProfileDetailField label="Complainant role" value={v.complaintRecord.complainant_role} />
-                            <ProfileDetailField label="Contact number" value={v.complaintRecord.complainant_contact} />
-                            <ProfileDetailField label="Email" value={v.complaintRecord.complainant_email} />
-                            <ProfileDetailField label="Date filed" value={v.complaintRecord.date_filed} />
-                            <ProfileDetailField
-                              label="Incident date and time"
-                              value={[v.complaintRecord.date_of_incident, v.complaintRecord.incident_time]
-                                .filter(Boolean)
-                                .join(" · ")}
-                            />
-                            <ProfileDetailField label="Incident location" value={v.complaintRecord.incident_location} />
-                            <ProfileDetailField label="Violation type" value={v.complaintRecord.violation_type} />
-                            <ProfileDetailField label="Complaint status" value={v.complaintRecord.status} />
-                            <ProfileDetailField
-                              label="Complaint details / Narrative"
-                              value={v.complaintRecord.complaint_details}
-                              fullWidth
-                            />
-                            {v.complaintRecord.additional_remarks?.trim() && (
-                              <ProfileDetailField
-                                label="Additional remarks"
-                                value={v.complaintRecord.additional_remarks}
-                                fullWidth
-                              />
-                            )}
-                            <EvidenceAttachmentList
-                              files={v.complaint.evidenceFiles}
-                              onPreview={setPreviewEvidence}
-                            />
+                            </div>
+                          )}
+                          <ProfileDetailField label="Investigation status" value={v.investigationRecord.current_status} />
+                          <ProfileDetailField label="Recommended action" value={v.investigationRecord.recommended_action} />
+                          <ProfileDetailField label="Date filed" value={v.investigationRecord.date_filed} />
+                          <ProfileDetailField label="Date resolved" value={v.investigationRecord.date_resolved} />
+                          <ProfileDetailField label="Action matrix" value={v.investigationRecord.action_matrix} />
+                          <ProfileDetailField label="Person involved" value={v.investigationRecord.personinvolved_name} />
+                          <ProfileDetailField label="Person involved role" value={v.investigationRecord.personinvolved_role} />
+                          <ProfileDetailField label="Person involved contact" value={v.investigationRecord.personinvolved_contact} />
+                          <ProfileDetailField
+                            label="Respondent summary"
+                            value={v.investigationRecord.summary_respondent}
+                            fullWidth
+                          />
+                          <ProfileDetailField
+                            label="Complainant summary"
+                            value={v.investigationRecord.summary_complainant}
+                            fullWidth
+                          />
+                          <ProfileDetailField
+                            label="Evidence and witness summary"
+                            value={v.investigationRecord.summary_evidence_witness}
+                            fullWidth
+                          />
+                          <ProfileDetailField
+                            label="Case note"
+                            value={v.investigationRecord.case_note}
+                            fullWidth
+                          />
+                          <EvidenceAttachmentList
+                            files={v.investigationRecord?.evidence_files || v.complaint.evidenceFiles}
+                            onPreview={setPreviewEvidence}
+                          />
+                        </div>
+                      ) : (
+                        <div className="vp-panel-grid">
+                          <div className="vp-panel-section full">
+                            <div className="vp-panel-label">Investigation status</div>
+                            <div className="vp-panel-value vp-muted-text">
+                              No formal investigation findings have been recorded yet for this case.
+                            </div>
                           </div>
+                          <EvidenceAttachmentList
+                            files={v.complaint.evidenceFiles}
+                            onPreview={setPreviewEvidence}
+                          />
                         </div>
                       )}
                     </div>
                   )}
-
-                  <div className="vp-accordion-item">
-                    <button
-                      type="button"
-                      className="vp-accordion-trigger"
-                      aria-expanded={investigationOpen}
-                      onClick={() => setInvestigationOpen((prev) => !prev)}
-                    >
-                      <span className="vp-accordion-trigger__left">
-                        <ShieldAlert size={15} color="#12472d" aria-hidden="true" />
-                        <span>Investigation Findings &amp; Resolution</span>
-                      </span>
-                      <span className="vp-accordion-trigger__right">
-                        <span>{v.investigationRecord?.current_status || "Pending Investigation"}</span>
-                        <ChevronDown size={15} className="vp-accordion-chev" aria-hidden="true" />
-                      </span>
-                    </button>
-
-                    {investigationOpen && (
-                      <div className="vp-accordion-body">
-                        {v.investigationRecord ? (
-                          <div className="vp-panel-grid">
-                            {dossierRef && (
-                              <div className="vp-panel-section">
-                                <div className="vp-panel-label">Case reference</div>
-                                <div
-                                  style={{
-                                    marginTop: 4,
-                                    display: "inline-flex",
-                                    alignItems: "center",
-                                    gap: 6,
-                                    flexWrap: "wrap",
-                                  }}
-                                >
-                                  <span
-                                    className={`rpt-case-pill rpt-case-pill--${dossierTheme.code.toLowerCase()}`}
-                                    title={dossierBreakdown.isMixed ? dossierBreakdown.items.map((i) => i.label).join(", ") : dossierTheme.label}
-                                  >
-                                    <span className="rpt-case-dot" />
-                                    {dossierRef} · {dossierTheme.shortLabel}
-                                  </span>
-                                  {dossierExtraTiers.map((code) => {
-                                    const extra = CASE_OFFENSE_THEMES[code];
-                                    return (
-                                      <span
-                                        key={code}
-                                        className={`rpt-case-pill rpt-case-pill--${code.toLowerCase()}`}
-                                        style={{ fontSize: 10, padding: "1px 6px", fontWeight: 700 }}
-                                      >
-                                        <span className="rpt-case-dot" />+{extra.shortLabel}
-                                      </span>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-                            )}
-                            <ProfileDetailField label="Investigation status" value={v.investigationRecord.current_status} />
-                            <ProfileDetailField label="Recommended action" value={v.investigationRecord.recommended_action} />
-                            <ProfileDetailField label="Date filed" value={v.investigationRecord.date_filed} />
-                            <ProfileDetailField label="Date resolved" value={v.investigationRecord.date_resolved} />
-                            <ProfileDetailField label="Action matrix" value={v.investigationRecord.action_matrix} />
-                            <ProfileDetailField label="Person involved" value={v.investigationRecord.personinvolved_name} />
-                            <ProfileDetailField label="Person involved role" value={v.investigationRecord.personinvolved_role} />
-                            <ProfileDetailField label="Person involved contact" value={v.investigationRecord.personinvolved_contact} />
-                            <ProfileDetailField
-                              label="Respondent summary"
-                              value={v.investigationRecord.summary_respondent}
-                              fullWidth
-                            />
-                            <ProfileDetailField
-                              label="Complainant summary"
-                              value={v.investigationRecord.summary_complainant}
-                              fullWidth
-                            />
-                            <ProfileDetailField
-                              label="Evidence and witness summary"
-                              value={v.investigationRecord.summary_evidence_witness}
-                              fullWidth
-                            />
-                            <ProfileDetailField
-                              label="Case note"
-                              value={v.investigationRecord.case_note}
-                              fullWidth
-                            />
-                            <EvidenceAttachmentList
-                              files={v.investigationRecord?.evidence_files || v.complaint.evidenceFiles}
-                              onPreview={setPreviewEvidence}
-                            />
-                          </div>
-                        ) : (
-                          <div className="vp-panel-grid">
-                            <div className="vp-panel-section full">
-                              <div className="vp-panel-label">Investigation status</div>
-                              <div className="vp-panel-value vp-muted-text">
-                                No formal investigation findings have been recorded yet for this case.
-                              </div>
-                            </div>
-                            <EvidenceAttachmentList
-                              files={v.complaint.evidenceFiles}
-                              onPreview={setPreviewEvidence}
-                            />
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
                 </div>
-              </section>
-            );
-          })()}
+              </div>
+            </section>
+          );
+        })()}
 
-          {/* Card 5: Confidentiality Notice */}
-          <footer className="vp-governance-card">
-            <div className="vp-gov-copy">
-              <span className="vp-gov-title">
-                <ShieldCheck size={13} aria-hidden="true" /> Data Privacy &amp; Official Use Notice
-              </span>
-              <p>
-                All student conduct records in SVMS are handled with strict confidentiality and are
-                accessible solely to authorized institutional Guidance &amp; Discipline personnel under RA
-                10173 &amp; institutional policy. Unauthorized disclosure or alteration is strictly
-                prohibited.
-              </p>
-            </div>
-          </footer>
-        </div>
+        {/* Card 5: Confidentiality Notice */}
+        <footer className="vp-governance-card">
+          <div className="vp-gov-copy">
+            <span className="vp-gov-title">
+              <ShieldCheck size={13} aria-hidden="true" /> Data Privacy &amp; Official Use Notice
+            </span>
+            <p>
+              All student conduct records in SVMS are handled with strict confidentiality and are
+              accessible solely to authorized institutional Guidance &amp; Discipline personnel under RA
+              10173 &amp; institutional policy. Unauthorized disclosure or alteration is strictly
+              prohibited.
+            </p>
+          </div>
+        </footer>
       </div>
+    </div>
 
-      <UnifiedModal
-        open={Boolean(editingViolationId && violationDraft)}
-        isClosing={editModal.isClosing}
-        onClose={editModal.requestClose}
-        busy={savingRecord}
-        size="lg"
-        tone="emerald"
-        eyebrow="Student Conduct Record"
-        title="Edit Violation Record"
-        subtitle={`${student.full_name}${editingViolationRecord?.attempt ? ` · ${editingViolationRecord.attempt} offense` : ""}`}
-        icon={<Edit2 size={17} />}
-        closeLabel="Close edit violation dialog"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!editingViolationId || !violationDraft) return;
-          void saveRecord(`/api/violations/${editingViolationId}`, violationDraft);
-        }}
-        footer={
-          <>
-            <button
-              type="button"
-              className="svms-popup-btn svms-popup-btn--secondary"
-              disabled={savingRecord}
-              onClick={editModal.requestClose}
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="svms-popup-btn svms-popup-btn--primary"
-              disabled={savingRecord}
-            >
-              <Save size={15} aria-hidden="true" />
-              <span>{savingRecord ? "Saving…" : "Save Changes"}</span>
-            </button>
-          </>
-        }
-      >
-        {editingViolationRecord && (
-          <div className="vp-modal-summary" style={{ marginBottom: 0 }}>
-            <div className="vp-modal-summary-meta">
-              <strong>{editingViolationRecord.violation}</strong>
-              <span>
-                Incident date: {editingViolationRecord.complaint.dateInc} · Current status:{" "}
-                {editingViolationRecord.status}
-              </span>
-            </div>
+    <UnifiedModal
+      open={Boolean(editingViolationId && violationDraft)}
+      isClosing={editModal.isClosing}
+      onClose={editModal.requestClose}
+      busy={savingRecord}
+      size="lg"
+      tone="emerald"
+      eyebrow="Student Conduct Record"
+      title="Edit Violation Record"
+      subtitle={`${student.full_name}${editingViolationRecord?.attempt ? ` · ${editingViolationRecord.attempt} offense` : ""}`}
+      icon={<Edit2 size={17} />}
+      closeLabel="Close edit violation dialog"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!editingViolationId || !violationDraft) return;
+        void saveRecord(`/api/violations/${editingViolationId}`, violationDraft);
+      }}
+      footer={
+        <>
+          <button
+            type="button"
+            className="svms-popup-btn svms-popup-btn--secondary"
+            disabled={savingRecord}
+            onClick={editModal.requestClose}
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            className="svms-popup-btn svms-popup-btn--primary"
+            disabled={savingRecord}
+          >
+            <Save size={15} aria-hidden="true" />
+            <span>{savingRecord ? "Saving…" : "Save Changes"}</span>
+          </button>
+        </>
+      }
+    >
+      {editingViolationRecord && (
+        <div className="vp-modal-summary" style={{ marginBottom: 0 }}>
+          <div className="vp-modal-summary-meta">
+            <strong>{editingViolationRecord.violation}</strong>
+            <span>
+              Incident date: {editingViolationRecord.complaint.dateInc} · Current status:{" "}
+              {editingViolationRecord.status}
+            </span>
           </div>
-        )}
-
-        {violationDraft && (
-          <div className="svms-popup-grid">
-            <div className="svms-popup-field svms-popup-span-full">
-              <label className="svms-popup-label" htmlFor={`violation-type-${editingViolationId}`}>
-                Violation
-              </label>
-              <input
-                id={`violation-type-${editingViolationId}`}
-                className="svms-popup-input"
-                value={violationDraft.violation_type}
-                onChange={(event) =>
-                  setViolationDraft({
-                    ...violationDraft,
-                    violation_type: event.target.value,
-                  })
-                }
-                required
-              />
-            </div>
-
-            <div className="svms-popup-field svms-popup-span-full">
-              <label className="svms-popup-label" htmlFor={`violation-sanction-${editingViolationId}`}>
-                Sanction
-              </label>
-              <input
-                id={`violation-sanction-${editingViolationId}`}
-                className="svms-popup-input"
-                value={violationDraft.sanction}
-                onChange={(event) =>
-                  setViolationDraft({
-                    ...violationDraft,
-                    sanction: event.target.value,
-                  })
-                }
-              />
-            </div>
-
-            <div className="svms-popup-field">
-              <label className="svms-popup-label" htmlFor={`violation-status-${editingViolationId}`}>
-                Status
-              </label>
-              <UnifiedSelect
-                id={`violation-status-${editingViolationId}`}
-                value={violationDraft.status}
-                onChange={(event) => {
-                  const status = event.target.value;
-                  setViolationDraft({
-                    ...violationDraft,
-                    status,
-                    date_resolved: isResolvedViolation(status)
-                      ? violationDraft.date_resolved || getTodayDateInputValue()
-                      : "",
-                  });
-                }}
-              >
-                <option value="Pending">Pending</option>
-                <option value="Under Monitoring">Under Monitoring</option>
-                <option value="Resolved">Resolved</option>
-              </UnifiedSelect>
-            </div>
-
-            <div className="svms-popup-field">
-              <label className="svms-popup-label" htmlFor={`violation-date-${editingViolationId}`}>
-                Incident date
-              </label>
-              <UnifiedDatePicker
-                id={`violation-date-${editingViolationId}`}
-                value={violationDraft.date_of_incident}
-                onChange={(event) =>
-                  setViolationDraft({
-                    ...violationDraft,
-                    date_of_incident: event.target.value,
-                  })
-                }
-              />
-            </div>
-
-            {isResolvedViolation(violationDraft.status) && (
-              <div className="svms-popup-field svms-popup-span-full">
-                <label className="svms-popup-label" htmlFor={`violation-resolved-${editingViolationId}`}>
-                  Date resolved
-                </label>
-                <UnifiedDatePicker
-                  id={`violation-resolved-${editingViolationId}`}
-                  value={violationDraft.date_resolved}
-                  onChange={(event) =>
-                    setViolationDraft({
-                      ...violationDraft,
-                      date_resolved: event.target.value,
-                    })
-                  }
-                />
-              </div>
-            )}
-          </div>
-        )}
-
-        {saveError && (
-          <PopupAlertBanner
-            kind="error"
-            compact
-            message={saveError}
-            onDismiss={() => setSaveError(null)}
-          />
-        )}
-      </UnifiedModal>
-
-      <UnifiedModal
-        open={Boolean(previewEvidence)}
-        isClosing={evidenceModal.isClosing}
-        onClose={evidenceModal.requestClose}
-        size="xl"
-        tone="emerald"
-        eyebrow="Supporting Evidence Preview"
-        title={previewEvidence?.file_name || "Evidence Preview"}
-        subtitle={
-          previewEvidence
-            ? `${previewEvidence.mime_type || "Attachment"}${previewEvidence.file_size ? ` · ${formatFileSizeShort(previewEvidence.file_size)}` : ""}`
-            : undefined
-        }
-        icon={<Eye size={18} />}
-        zIndex={1200}
-        closeLabel="Close evidence preview"
-        headerRight={
-          previewEvidence ? (
-            <a
-              className="svms-popup-btn svms-popup-btn--secondary svms-popup-btn--sm"
-              href={getEvidenceUrl(previewEvidence.evidence_id, student.student_id)}
-              target="_blank"
-              rel="noreferrer"
-              download={previewEvidence.file_name}
-            >
-              <Download size={14} aria-hidden="true" />
-              <span>Download</span>
-            </a>
-          ) : undefined
-        }
-      >
-        {previewEvidence && (
-          <div className="vp-evidence-preview-content">
-            {loadingEvidence && <p role="status">Loading evidence…</p>}
-            {previewEvidenceError && (
-              <div style={{ width: "min(480px, 90%)" }}>
-                <PopupAlertBanner kind="error" compact message={previewEvidenceError} />
-              </div>
-            )}
-            {previewEvidenceUrl && previewEvidence.mime_type.startsWith("image/") && (
-              <img src={previewEvidenceUrl} alt={previewEvidence.file_name} />
-            )}
-            {previewEvidenceUrl && previewEvidence.mime_type === "application/pdf" && (
-              <iframe src={previewEvidenceUrl} title={previewEvidence.file_name} />
-            )}
-            {previewEvidenceUrl && previewEvidence.mime_type.startsWith("video/") && (
-              <video src={previewEvidenceUrl} controls aria-label={previewEvidence.file_name} />
-            )}
-            {previewEvidenceUrl &&
-              !previewEvidence.mime_type.startsWith("image/") &&
-              previewEvidence.mime_type !== "application/pdf" &&
-              !previewEvidence.mime_type.startsWith("video/") && (
-                <a
-                  className="svms-popup-btn svms-popup-btn--primary"
-                  href={previewEvidenceUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Open evidence file
-                </a>
-              )}
-          </div>
-        )}
-      </UnifiedModal>
-
-      {saveNotice && (
-        <FloatingPopupToast
-          kind="success"
-          title="Record Updated"
-          message={saveNotice}
-          onDismiss={() => setSaveNotice("")}
-        />
+        </div>
       )}
 
-      <UnifiedModal
-        open={Boolean(previewPhotoOpen && student?.photo_url && !photoBroken)}
-        onClose={() => setPreviewPhotoOpen(false)}
-        size="sm"
-        tone="emerald"
-        eyebrow="Student Identification Photo"
-        title={student ? formatStudentName(student) : "Student Photo"}
-        subtitle={`${student?.student_number || "No ID"} · ${student?.department || ""}`}
-        icon={<Camera size={18} />}
-        footer={
-          <>
-            <button
-              type="button"
-              className="svms-popup-btn svms-popup-btn--secondary"
-              onClick={() => setPreviewPhotoOpen(false)}
-            >
-              Close
-            </button>
-          </>
-        }
-      >
-        {student?.photo_url && (
-          <div style={{ display: "flex", justifyContent: "center" }}>
-            <img
-              src={student.photo_url}
-              alt={`${student.full_name} identification photo`}
-              style={{
-                maxWidth: "100%",
-                maxHeight: "60vh",
-                borderRadius: 12,
-                objectFit: "contain",
-                border: "1px solid #d5e3da",
-              }}
+      {violationDraft && (
+        <div className="svms-popup-grid">
+          <div className="svms-popup-field svms-popup-span-full">
+            <label className="svms-popup-label" htmlFor={`violation-type-${editingViolationId}`}>
+              Violation
+            </label>
+            <input
+              id={`violation-type-${editingViolationId}`}
+              className="svms-popup-input"
+              value={violationDraft.violation_type}
+              onChange={(event) =>
+                setViolationDraft({
+                  ...violationDraft,
+                  violation_type: event.target.value,
+                })
+              }
+              required
             />
           </div>
-        )}
-      </UnifiedModal>
-    </>
-  );
+
+          <div className="svms-popup-field svms-popup-span-full">
+            <label className="svms-popup-label" htmlFor={`violation-sanction-${editingViolationId}`}>
+              Sanction
+            </label>
+            <input
+              id={`violation-sanction-${editingViolationId}`}
+              className="svms-popup-input"
+              value={violationDraft.sanction}
+              onChange={(event) =>
+                setViolationDraft({
+                  ...violationDraft,
+                  sanction: event.target.value,
+                })
+              }
+            />
+          </div>
+
+          <div className="svms-popup-field">
+            <label className="svms-popup-label" htmlFor={`violation-status-${editingViolationId}`}>
+              Status
+            </label>
+            <UnifiedSelect
+              id={`violation-status-${editingViolationId}`}
+              value={violationDraft.status}
+              onChange={(event) => {
+                const status = event.target.value;
+                setViolationDraft({
+                  ...violationDraft,
+                  status,
+                  date_resolved: isResolvedViolation(status)
+                    ? violationDraft.date_resolved || getTodayDateInputValue()
+                    : "",
+                });
+              }}
+            >
+              <option value="Pending">Pending</option>
+              <option value="Under Monitoring">Under Monitoring</option>
+              <option value="Resolved">Resolved</option>
+            </UnifiedSelect>
+          </div>
+
+          <div className="svms-popup-field">
+            <label className="svms-popup-label" htmlFor={`violation-date-${editingViolationId}`}>
+              Incident date
+            </label>
+            <UnifiedDatePicker
+              id={`violation-date-${editingViolationId}`}
+              value={violationDraft.date_of_incident}
+              onChange={(event) =>
+                setViolationDraft({
+                  ...violationDraft,
+                  date_of_incident: event.target.value,
+                })
+              }
+            />
+          </div>
+
+          {isResolvedViolation(violationDraft.status) && (
+            <div className="svms-popup-field svms-popup-span-full">
+              <label className="svms-popup-label" htmlFor={`violation-resolved-${editingViolationId}`}>
+                Date resolved
+              </label>
+              <UnifiedDatePicker
+                id={`violation-resolved-${editingViolationId}`}
+                value={violationDraft.date_resolved}
+                onChange={(event) =>
+                  setViolationDraft({
+                    ...violationDraft,
+                    date_resolved: event.target.value,
+                  })
+                }
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {saveError && (
+        <PopupAlertBanner
+          kind="error"
+          compact
+          message={saveError}
+          onDismiss={() => setSaveError(null)}
+        />
+      )}
+    </UnifiedModal>
+
+    <UnifiedModal
+      open={Boolean(previewEvidence)}
+      isClosing={evidenceModal.isClosing}
+      onClose={evidenceModal.requestClose}
+      size="xl"
+      tone="emerald"
+      eyebrow="Supporting Evidence Preview"
+      title={previewEvidence?.file_name || "Evidence Preview"}
+      subtitle={
+        previewEvidence
+          ? `${previewEvidence.mime_type || "Attachment"}${previewEvidence.file_size ? ` · ${formatFileSizeShort(previewEvidence.file_size)}` : ""}`
+          : undefined
+      }
+      icon={<Eye size={18} />}
+      zIndex={1200}
+      closeLabel="Close evidence preview"
+      headerRight={
+        previewEvidence ? (
+          <a
+            className="svms-popup-btn svms-popup-btn--secondary svms-popup-btn--sm"
+            href={getEvidenceUrl(previewEvidence.evidence_id, student.student_id)}
+            target="_blank"
+            rel="noreferrer"
+            download={previewEvidence.file_name}
+          >
+            <Download size={14} aria-hidden="true" />
+            <span>Download</span>
+          </a>
+        ) : undefined
+      }
+    >
+      {previewEvidence && (
+        <div className="vp-evidence-preview-content">
+          {loadingEvidence && <p role="status">Loading evidence…</p>}
+          {previewEvidenceError && (
+            <div style={{ width: "min(480px, 90%)" }}>
+              <PopupAlertBanner kind="error" compact message={previewEvidenceError} />
+            </div>
+          )}
+          {previewEvidenceUrl && previewEvidence.mime_type.startsWith("image/") && (
+            <img src={previewEvidenceUrl} alt={previewEvidence.file_name} />
+          )}
+          {previewEvidenceUrl && previewEvidence.mime_type === "application/pdf" && (
+            <iframe src={previewEvidenceUrl} title={previewEvidence.file_name} />
+          )}
+          {previewEvidenceUrl && previewEvidence.mime_type.startsWith("video/") && (
+            <video src={previewEvidenceUrl} controls aria-label={previewEvidence.file_name} />
+          )}
+          {previewEvidenceUrl &&
+            !previewEvidence.mime_type.startsWith("image/") &&
+            previewEvidence.mime_type !== "application/pdf" &&
+            !previewEvidence.mime_type.startsWith("video/") && (
+              <a
+                className="svms-popup-btn svms-popup-btn--primary"
+                href={previewEvidenceUrl}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Open evidence file
+              </a>
+            )}
+        </div>
+      )}
+    </UnifiedModal>
+
+    {saveNotice && (
+      <FloatingPopupToast
+        kind="success"
+        title="Record Updated"
+        message={saveNotice}
+        onDismiss={() => setSaveNotice("")}
+      />
+    )}
+
+    <UnifiedModal
+      open={Boolean(previewPhotoOpen && student?.photo_url && !photoBroken)}
+      onClose={() => setPreviewPhotoOpen(false)}
+      size="sm"
+      tone="emerald"
+      eyebrow="Student Identification Photo"
+      title={student ? formatStudentName(student) : "Student Photo"}
+      subtitle={`${student?.student_number || "No ID"} · ${student?.department || ""}`}
+      icon={<Camera size={18} />}
+      footer={
+        <>
+          <button
+            type="button"
+            className="svms-popup-btn svms-popup-btn--secondary"
+            onClick={() => setPreviewPhotoOpen(false)}
+          >
+            Close
+          </button>
+        </>
+      }
+    >
+      {student?.photo_url && (
+        <div style={{ display: "flex", justifyContent: "center" }}>
+          <img
+            src={student.photo_url}
+            alt={`${student.full_name} identification photo`}
+            style={{
+              maxWidth: "100%",
+              maxHeight: "60vh",
+              borderRadius: 12,
+              objectFit: "contain",
+              border: "1px solid #d5e3da",
+            }}
+          />
+        </div>
+      )}
+    </UnifiedModal>
+
+    <UnifiedModal
+      open={Boolean(studentEditDraft)}
+      isClosing={studentProfileModal.isClosing}
+      onClose={studentProfileModal.requestClose}
+      busy={savingStudentProfile}
+      size="lg"
+      tone="emerald"
+      eyebrow="Student Record Management"
+      title="Edit Student Profile"
+      subtitle={student ? `${student.full_name} • ${student.student_number || `ID-${student.student_id}`}` : undefined}
+      icon={<Edit2 size={18} />}
+      onSubmit={handleSaveStudentProfile}
+      footerAlign="between"
+      footer={
+        <>
+          <button
+            type="button"
+            className="svms-popup-btn svms-popup-btn--secondary"
+            disabled={savingStudentProfile}
+            onClick={studentProfileModal.requestClose}
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            className="svms-popup-btn svms-popup-btn--primary"
+            disabled={savingStudentProfile}
+          >
+            <Save size={14} aria-hidden="true" />
+            <span>{savingStudentProfile ? "Saving Profile…" : "Save Profile Changes"}</span>
+          </button>
+        </>
+      }
+    >
+      {studentEditDraft && (
+        <div style={{ display: "grid", gap: 16 }}>
+          {studentEditError && (
+            <PopupAlertBanner
+              kind="error"
+              compact
+              message={studentEditError}
+              onDismiss={() => setStudentEditError(null)}
+            />
+          )}
+
+          <div className="svms-popup-section" style={{ padding: 14, borderRadius: 10, border: "1px solid #e2e8f0", background: "#f8fafc" }}>
+            <div style={{ fontSize: 12, fontWeight: 700, color: "#0f172a", marginBottom: 10, textTransform: "uppercase", letterSpacing: "0.04em" }}>
+              Identity &amp; Academic Placement
+            </div>
+            <div className="svms-popup-grid">
+              <div>
+                <label htmlFor="edit-student-full-name" className="svms-popup-label">
+                  Full Name <span style={{ color: "#dc2626" }}>*</span>
+                </label>
+                <input
+                  id="edit-student-full-name"
+                  type="text"
+                  className="svms-popup-input"
+                  required
+                  value={studentEditDraft.full_name}
+                  onChange={(e) =>
+                    setStudentEditDraft((prev) => (prev ? { ...prev, full_name: e.target.value } : prev))
+                  }
+                  placeholder="Last Name, First Name M.I."
+                />
+              </div>
+
+              <div>
+                <label htmlFor="edit-student-department" className="svms-popup-label">
+                  Department {viewerPermissions.isSubAdmin ? "(Assigned Scope)" : ""}
+                </label>
+                {viewerPermissions.isSubAdmin ? (
+                  <input
+                    id="edit-student-department"
+                    type="text"
+                    className="svms-popup-input"
+                    value={effectiveSubAdminDept || studentEditDraft.department}
+                    disabled
+                    readOnly
+                  />
+                ) : (
+                  <UnifiedSelect
+                    id="edit-student-department"
+                    className="svms-popup-input"
+                    value={studentEditDraft.department}
+                    onChange={(e) => {
+                      const nextDept = e.target.value;
+                      const levelChoices = getYearLevelOptionsForDepartment(nextDept);
+                      setStudentEditDraft((prev) =>
+                        prev
+                          ? {
+                            ...prev,
+                            department: nextDept,
+                            student_number: sanitizeStudentNumber(prev.student_number, nextDept),
+                            year_level: levelChoices.includes(prev.year_level)
+                              ? prev.year_level
+                              : levelChoices[0] || "",
+                            strand: isSeniorHighDepartment(nextDept)
+                              ? prev.strand || inferStrandFromSection(prev.section)
+                              : "",
+                          }
+                          : prev,
+                      );
+                    }}
+                  >
+                    {DEPARTMENT_CHOICES.map((deptOption) => (
+                      <option key={deptOption} value={deptOption}>
+                        {deptOption}
+                      </option>
+                    ))}
+                  </UnifiedSelect>
+                )}
+              </div>
+
+              <div>
+                <label htmlFor="edit-student-number" className="svms-popup-label">
+                  {getStudentIdFieldLabel(studentEditDraft.department)} <span style={{ color: "#dc2626" }}>*</span>
+                </label>
+                <input
+                  id="edit-student-number"
+                  type="text"
+                  className="svms-popup-input"
+                  maxLength={getStudentIdMaxLength(studentEditDraft.department)}
+                  required
+                  value={studentEditDraft.student_number}
+                  onChange={(e) =>
+                    setStudentEditDraft((prev) =>
+                      prev
+                        ? {
+                          ...prev,
+                          student_number: sanitizeStudentNumber(e.target.value, prev.department),
+                        }
+                        : prev,
+                    )
+                  }
+                  placeholder={getStudentIdPlaceholder(studentEditDraft.department)}
+                />
+              </div>
+
+              <div>
+                <label htmlFor="edit-student-year-level" className="svms-popup-label">
+                  Year / Grade Level
+                </label>
+                <UnifiedSelect
+                  id="edit-student-year-level"
+                  className="svms-popup-input"
+                  value={studentEditDraft.year_level}
+                  onChange={(e) =>
+                    setStudentEditDraft((prev) => (prev ? { ...prev, year_level: e.target.value } : prev))
+                  }
+                >
+                  <option value="">Select year / grade level</option>
+                  {getYearLevelOptionsForDepartment(studentEditDraft.department, studentEditDraft.year_level).map((lvl) => (
+                    <option key={lvl} value={lvl}>
+                      {lvl}
+                    </option>
+                  ))}
+                </UnifiedSelect>
+              </div>
+
+              {isSeniorHighDepartment(studentEditDraft.department) && (
+                <div>
+                  <label htmlFor="edit-student-strand" className="svms-popup-label">
+                    SHS Strand
+                  </label>
+                  <UnifiedSelect
+                    id="edit-student-strand"
+                    className="svms-popup-input"
+                    value={studentEditDraft.strand}
+                    onChange={(e) =>
+                      setStudentEditDraft((prev) => (prev ? { ...prev, strand: e.target.value } : prev))
+                    }
+                  >
+                    <option value="">Auto / Unspecified</option>
+                    {SHS_STRAND_OPTIONS.map((opt) => (
+                      <option key={opt.code} value={opt.code}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </UnifiedSelect>
+                </div>
+              )}
+
+              <div>
+                <label htmlFor="edit-student-section" className="svms-popup-label">
+                  Section / Block
+                </label>
+                <input
+                  id="edit-student-section"
+                  type="text"
+                  className="svms-popup-input"
+                  value={studentEditDraft.section}
+                  onChange={(e) =>
+                    setStudentEditDraft((prev) => (prev ? { ...prev, section: e.target.value } : prev))
+                  }
+                  placeholder="e.g. Rizal / BSIT-3A"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="edit-student-gender" className="svms-popup-label">
+                  Gender / Sex
+                </label>
+                <UnifiedSelect
+                  id="edit-student-gender"
+                  className="svms-popup-input"
+                  value={studentEditDraft.gender}
+                  onChange={(e) =>
+                    setStudentEditDraft((prev) => (prev ? { ...prev, gender: e.target.value } : prev))
+                  }
+                >
+                  <option value="">Not specified</option>
+                  <option value="Male">Male</option>
+                  <option value="Female">Female</option>
+                </UnifiedSelect>
+              </div>
+
+              <div>
+                <label htmlFor="edit-student-enrollment" className="svms-popup-label">
+                  Enrollment Status
+                </label>
+                <UnifiedSelect
+                  id="edit-student-enrollment"
+                  className="svms-popup-input"
+                  value={studentEditDraft.enrollment_status}
+                  onChange={(e) =>
+                    setStudentEditDraft((prev) => (prev ? { ...prev, enrollment_status: e.target.value } : prev))
+                  }
+                >
+                  <option value="Active">Active</option>
+                  <option value="Inactive">Inactive</option>
+                  <option value="Graduated">Graduated</option>
+                </UnifiedSelect>
+              </div>
+            </div>
+          </div>
+
+          <div className="svms-popup-section" style={{ padding: 14, borderRadius: 10, border: "1px solid #e2e8f0", background: "#f8fafc" }}>
+            <div style={{ fontSize: 12, fontWeight: 700, color: "#0f172a", marginBottom: 10, textTransform: "uppercase", letterSpacing: "0.04em" }}>
+              Contact &amp; Guardian Information
+            </div>
+            <div className="svms-popup-grid">
+              <div>
+                <label htmlFor="edit-student-contact" className="svms-popup-label">
+                  Contact Number
+                </label>
+                <input
+                  id="edit-student-contact"
+                  type="tel"
+                  inputMode="numeric"
+                  maxLength={14}
+                  className="svms-popup-input"
+                  value={studentEditDraft.contactNo}
+                  onChange={(e) =>
+                    setStudentEditDraft((prev) => (prev ? { ...prev, contactNo: e.target.value } : prev))
+                  }
+                  placeholder="09XXXXXXXXX (up to 11 digits)"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="edit-student-email" className="svms-popup-label">
+                  Email Address
+                </label>
+                <input
+                  id="edit-student-email"
+                  type="email"
+                  className="svms-popup-input"
+                  value={studentEditDraft.email}
+                  onChange={(e) =>
+                    setStudentEditDraft((prev) => (prev ? { ...prev, email: e.target.value } : prev))
+                  }
+                  placeholder="student@example.edu.ph"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="edit-student-guardian" className="svms-popup-label">
+                  Guardian Name
+                </label>
+                <input
+                  id="edit-student-guardian"
+                  type="text"
+                  className="svms-popup-input"
+                  value={studentEditDraft.guardian_name}
+                  onChange={(e) =>
+                    setStudentEditDraft((prev) => (prev ? { ...prev, guardian_name: e.target.value } : prev))
+                  }
+                  placeholder="Parent or legal guardian name"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="edit-student-address" className="svms-popup-label">
+                  Home Address
+                </label>
+                <input
+                  id="edit-student-address"
+                  type="text"
+                  className="svms-popup-input"
+                  value={studentEditDraft.address}
+                  onChange={(e) =>
+                    setStudentEditDraft((prev) => (prev ? { ...prev, address: e.target.value } : prev))
+                  }
+                  placeholder="Barangay, Municipality / City"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </UnifiedModal>
+
+    <PdfPreviewModal
+      open={goodMoralPreview.open}
+      onClose={() => setGoodMoralPreview((prev) => ({ ...prev, open: false, pdfDoc: null }))}
+      title={goodMoralPreview.title}
+      subtitle={goodMoralPreview.subtitle}
+      pdfDoc={goodMoralPreview.pdfDoc}
+      filename={goodMoralPreview.filename}
+    />
+  </>
+);
 }

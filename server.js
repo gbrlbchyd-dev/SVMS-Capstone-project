@@ -73,6 +73,7 @@ const largeJsonParser = express.json({ limit: "25mb" });
 const standardJsonParser = express.json({ limit: "2mb" });
 const largeJsonPaths = new Set([
   "/api/students/bulk-import",
+  "/api/students/bulk-import/finalize-rollover",
   "/api/admin/backup/restore-encrypted",
   "/api/handbook/restore",
 ]);
@@ -890,10 +891,15 @@ function normalizeContactNumberInput(rawValue) {
 const MAX_CONSECUTIVE_LOGIN_FAILURES = 5;
 const LOGIN_LOCKOUT_MS = Math.max(5000, Number(process.env.SVMS_LOGIN_LOCKOUT_MS || 15 * 60 * 1000));
 
+const normalizeAuthRateIdentifier = (raw) => {
+  const trimmed = String(raw || "").trim();
+  return trimmed.includes("@") ? trimmed.toLowerCase() : trimmed;
+};
+
 const buildLoginRateKeys = (req, { identifier = "", accountType = "", accountId = null, scope = "login" } = {}) => {
   const ip = req.ip || req.socket?.remoteAddress || "unknown";
   const keys = new Set();
-  const normalizedId = String(identifier || "").trim().toLowerCase();
+  const normalizedId = normalizeAuthRateIdentifier(identifier);
   if (normalizedId) keys.add(`${scope}:${ip}:id:${normalizedId}`);
   if (accountType && accountId) keys.add(`${scope}:${ip}:acct:${accountType}:${accountId}`);
   if (keys.size === 0) keys.add(`${scope}:${ip}:anon`);
@@ -1965,6 +1971,35 @@ let dbReadEpoch = 0;
 const hotReadSnapshotCache = new Map();
 const hotReadInFlight = new Map();
 const sessionLookupCache = new Map();
+const MAX_HOT_READ_ENTRIES = 128;
+const MAX_HOT_READ_BYTES = 48 * 1024 * 1024;
+const MAX_SINGLE_CACHE_JSON_BYTES = 6 * 1024 * 1024;
+let hotReadCacheBytes = 0;
+const getEntryByteSize = (entry) => (entry?.jsonBuf?.length || 0) + (entry?.gzipBuf?.length || 0);
+const deleteHotReadCacheKey = (key) => {
+  const existing = hotReadSnapshotCache.get(key);
+  if (existing) {
+    hotReadCacheBytes = Math.max(0, hotReadCacheBytes - getEntryByteSize(existing));
+    hotReadSnapshotCache.delete(key);
+  }
+};
+const setHotReadCacheEntry = (cacheKey, entry) => {
+  if (!entry?.jsonBuf || entry.jsonBuf.length > MAX_SINGLE_CACHE_JSON_BYTES) return;
+  deleteHotReadCacheKey(cacheKey);
+  const entryBytes = getEntryByteSize(entry);
+  while (
+    hotReadSnapshotCache.size > 0 &&
+    (hotReadSnapshotCache.size >= MAX_HOT_READ_ENTRIES || hotReadCacheBytes + entryBytes > MAX_HOT_READ_BYTES)
+  ) {
+    const oldestKey = hotReadSnapshotCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    deleteHotReadCacheKey(oldestKey);
+  }
+  if (hotReadCacheBytes + entryBytes <= MAX_HOT_READ_BYTES) {
+    hotReadSnapshotCache.set(cacheKey, entry);
+    hotReadCacheBytes += entryBytes;
+  }
+};
 const domainEpochs = {
   students: 0,
   violations: 0,
@@ -1983,6 +2018,7 @@ const bumpDbReadEpoch = () => {
     domainEpochs[key] += 1;
   }
   hotReadSnapshotCache.clear();
+  hotReadCacheBytes = 0;
   hotReadInFlight.clear();
   sessionLookupCache.clear();
 };
@@ -2082,7 +2118,11 @@ const sendCachedOrComputeJson = async (routeKey, req, res, computeFn, domains = 
   if (req.headers["x-no-read-cache"] !== "1") {
     const cacheKey = buildHotReadCacheKey(routeKey, req, domains);
     const hit = hotReadSnapshotCache.get(cacheKey);
-    if (hit) return writeEntry(hit);
+    if (hit) {
+      hotReadSnapshotCache.delete(cacheKey);
+      hotReadSnapshotCache.set(cacheKey, hit);
+      return writeEntry(hit);
+    }
     let pending = hotReadInFlight.get(cacheKey);
     if (!pending) {
       const startVer = getEffectiveReadVersion(domains);
@@ -2092,11 +2132,7 @@ const sendCachedOrComputeJson = async (routeKey, req, res, computeFn, domains = 
         const gzipBuf = jsonBuf.length >= 2048 ? zlib.gzipSync(jsonBuf, { level: 1 }) : null;
         const entry = { jsonBuf, gzipBuf };
         if (startVer === getEffectiveReadVersion(domains)) {
-          if (hotReadSnapshotCache.size >= 128) {
-            const firstKey = hotReadSnapshotCache.keys().next().value;
-            if (firstKey !== undefined) hotReadSnapshotCache.delete(firstKey);
-          }
-          hotReadSnapshotCache.set(cacheKey, entry);
+          setHotReadCacheEntry(cacheKey, entry);
         }
         return entry;
       })().finally(() => {
@@ -2300,6 +2336,9 @@ const ALLOWED_SCHEMA_CACHE_TABLES = new Set([
   "investigations",
   "activity_logs",
   "auth_sessions",
+  "complaint_victim_details",
+  "complaint_witnesses",
+  "assigned_officers",
 ]);
 const tableColumnCache = new Map();
 const getTableColumnsCached = (tableName) => {
@@ -4618,10 +4657,10 @@ app.post("/api/auth/recover", async (req, res) => {
   }
   try {
     let accountType = "admin";
-    let account = await getAsync("SELECT id, username, email, department, password FROM admin WHERE is_active = 1 AND (LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?))", [identifier, identifier]);
+    let account = await getAsync("SELECT id, username, email, department, password FROM admin WHERE is_active = 1 AND (username = ? OR LOWER(email) = LOWER(?))", [identifier, identifier]);
     if (!account) {
       accountType = "sub_admin";
-      account = await getAsync("SELECT id, username, email, department, password FROM sub_admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)", [identifier, identifier]);
+      account = await getAsync("SELECT id, username, email, department, password FROM sub_admin WHERE username = ? OR LOWER(email) = LOWER(?)", [identifier, identifier]);
     }
     const rateKeys = buildLoginRateKeys(req, {
       identifier,
@@ -4686,13 +4725,13 @@ app.post("/api/auth/password-recover", async (req, res) => {
     await runAsync("BEGIN IMMEDIATE");
     let accountType = "admin";
     let account = await getAsync(
-      "SELECT id, username FROM admin WHERE is_active = 1 AND (LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?))",
+      "SELECT id, username FROM admin WHERE is_active = 1 AND (username = ? OR LOWER(email) = LOWER(?))",
       [identifier, identifier],
     );
     if (!account) {
       accountType = "sub_admin";
       account = await getAsync(
-        "SELECT id, username FROM sub_admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)",
+        "SELECT id, username FROM sub_admin WHERE username = ? OR LOWER(email) = LOWER(?)",
         [identifier, identifier],
       );
     }
@@ -4821,7 +4860,7 @@ app.post("/api/logout", async (req, res) => {
 
 app.get("/api/login/rate-status", async (req, res) => {
   try {
-    const identifier = String(req.query?.identifier || "").trim().toLowerCase();
+    const identifier = normalizeAuthRateIdentifier(req.query?.identifier);
     const rawScope = String(req.query?.scope || "login").trim();
     const scope = ["login", "login-2fa", "recover"].includes(rawScope) ? rawScope : "login";
     if (!identifier) {
@@ -4851,14 +4890,14 @@ app.post("/api/login", async (req, res) => {
     let accountType = "admin";
     let account = await getAsync(
       `SELECT id, username, email, department, password, last_login, two_factor_enabled, totp_secret
-       FROM admin WHERE is_active = 1 AND (LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?))`,
+       FROM admin WHERE is_active = 1 AND (username = ? OR LOWER(email) = LOWER(?))`,
       [identifier, identifier],
     );
     if (!account) {
       accountType = "sub_admin";
       account = await getAsync(
         `SELECT id, username, email, department, password, last_login, two_factor_enabled, totp_secret
-         FROM sub_admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)`,
+         FROM sub_admin WHERE username = ? OR LOWER(email) = LOWER(?)`,
         [identifier, identifier],
       );
     }
@@ -4961,14 +5000,14 @@ app.post("/api/login/verify-2fa", async (req, res) => {
     } else {
       account = await getAsync(
         `SELECT id, username, full_name, email, department, password, totp_secret, two_factor_enabled, last_totp_step
-         FROM admin WHERE is_active = 1 AND (LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?))`,
+         FROM admin WHERE is_active = 1 AND (username = ? OR LOWER(email) = LOWER(?))`,
         [identifier, identifier],
       );
       if (!account) {
         accountType = "sub_admin";
         account = await getAsync(
           `SELECT id, username, full_name, email, department, password, totp_secret, two_factor_enabled, last_totp_step
-           FROM sub_admin WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)`,
+           FROM sub_admin WHERE username = ? OR LOWER(email) = LOWER(?)`,
           [identifier, identifier],
         );
       }
@@ -5941,8 +5980,124 @@ const buildActiveUnresolvedViolationClause = (alias = "v") => `(
   )
 )`;
 
+const appendStudentSearchConditions = (whereConditions, params, searchRaw, alias = "s") => {
+  const tokens = String(searchRaw || "")
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 4);
+  for (const token of tokens) {
+    const likePattern = `%${token}%`;
+    whereConditions.push(`(
+      LOWER(COALESCE(${alias}.full_name, '')) LIKE ?
+      OR LOWER(COALESCE(${alias}.student_number, '')) LIKE ?
+      OR LOWER(COALESCE(${alias}.section, '')) LIKE ?
+      OR LOWER(COALESCE(${alias}.year_level, '')) LIKE ?
+      OR LOWER(COALESCE(${alias}.department, '')) LIKE ?
+      OR LOWER(COALESCE(${alias}.strand, '')) LIKE ?
+    )`);
+    params.push(likePattern, likePattern, likePattern, likePattern, likePattern, likePattern);
+  }
+};
+
+app.get("/api/students/search", async (req, res) => {
+  try {
+    return await sendCachedOrComputeJson(
+      "students_search",
+      req,
+      res,
+      async () => {
+        const departmentParam = req.auth.accountType === "sub_admin"
+          ? req.auth.department
+          : req.query.department?.toString();
+        const departmentFilters = getDepartmentFilterValues(departmentParam);
+        const departmentFiltersLower = departmentFilters.map((d) => d.trim().toLowerCase());
+        const enrollmentStatusParam = String(req.query.enrollment_status || "").trim().toLowerCase();
+        const includeInactive = req.query.include_inactive === "true" || enrollmentStatusParam === "all";
+        const q = String(req.query.q ?? req.query.search ?? "").trim();
+        const parsedLimit = Number.parseInt(String(req.query.limit || "25"), 10);
+        const limit = Number.isFinite(parsedLimit) ? Math.min(Math.max(parsedLimit, 1), 50) : 25;
+
+        const whereConditions = [
+          "UPPER(COALESCE(s.student_number, '')) NOT LIKE 'OFFICER-%'",
+          "NULLIF(TRIM(COALESCE(s.full_name, '')), '') IS NOT NULL",
+        ];
+        const params = [];
+        if (departmentFiltersLower.length) {
+          whereConditions.push(`LOWER(TRIM(COALESCE(s.department, ''))) IN (${departmentFiltersLower.map(() => "?").join(", ")})`);
+          params.push(...departmentFiltersLower);
+        }
+        if (!includeInactive) {
+          const targetStatus =
+            enrollmentStatusParam === "graduated" || enrollmentStatusParam === "inactive"
+              ? enrollmentStatusParam
+              : "active";
+          whereConditions.push("LOWER(COALESCE(NULLIF(TRIM(s.enrollment_status), ''), 'active')) = ?");
+          params.push(targetStatus);
+        }
+        if (q) {
+          appendStudentSearchConditions(whereConditions, params, q, "s");
+        }
+        const whereClause = `WHERE ${whereConditions.join(" AND ")}`;
+        const qLower = q.toLowerCase();
+        const orderClause = qLower
+          ? `ORDER BY
+               CASE
+                 WHEN LOWER(TRIM(COALESCE(s.student_number, ''))) = ? THEN 0
+                 WHEN LOWER(COALESCE(s.full_name, '')) LIKE ? THEN 1
+                 ELSE 2
+               END,
+               s.full_name COLLATE NOCASE ASC,
+               s.student_id DESC`
+          : `ORDER BY s.created_at DESC, s.student_id DESC`;
+        if (qLower) {
+          params.push(qLower, `${qLower}%`);
+        }
+        params.push(limit);
+
+        return await allAsync(
+          `SELECT
+             s.student_id,
+             s.student_number,
+             s.full_name,
+             s.gender,
+             s.department,
+             s.year_level,
+             s.strand,
+             s.section,
+             s.contactNo,
+             s.email,
+             s.guardian_name,
+             s.address,
+             COALESCE(NULLIF(TRIM(s.enrollment_status), ''), 'Active') AS enrollment_status
+           FROM students AS s
+           ${whereClause}
+           ${orderClause}
+           LIMIT ?`,
+          params,
+        );
+      },
+      ["students"],
+    );
+  } catch (error) {
+    console.error("/api/students/search failed:", error);
+    res.status(500).json({ error: "Failed to search student records." });
+  }
+});
+
 app.get("/api/students", async (req, res) => {
   try {
+    const departmentParam = req.auth.accountType === "sub_admin"
+      ? req.auth.department
+      : req.query.department?.toString();
+    const departmentFilters = getDepartmentFilterValues(departmentParam);
+    const departmentFiltersLower = departmentFilters.map((d) => d.trim().toLowerCase());
+    const violationsOnly = req.query.violations_only === "true";
+    if (violationsOnly && !departmentFiltersLower.length) {
+      return res.status(400).json({ error: "A valid department is required when filtering students by violations." });
+    }
+
     return await sendCachedOrComputeJson("students", req, res, async () => {
       const activeSchoolYear = await getActiveSchoolYearSetting();
       const activeYearCtx = {
@@ -5951,19 +6106,16 @@ app.get("/api/students", async (req, res) => {
         isAllYears: false,
         isArchivedView: false,
       };
-      const departmentParam = req.auth.accountType === "sub_admin"
-        ? req.auth.department
-        : req.query.department?.toString();
-      const departmentFilters = getDepartmentFilterValues(departmentParam);
-      const departmentFiltersLower = departmentFilters.map((d) => d.trim().toLowerCase());
-      const violationsOnly = req.query.violations_only === "true";
       const includeResolved = req.query.include_resolved === "true";
       const enrollmentStatusParam = String(req.query.enrollment_status || "").trim().toLowerCase();
       const includeInactive = req.query.include_inactive === "true" || enrollmentStatusParam === "all";
-
-      if (violationsOnly && !departmentFiltersLower.length) {
-        return res.status(400).json({ error: "A valid department is required when filtering students by violations." });
-      }
+      const searchParam = String(req.query.search || "").trim();
+      const yearLevelParam = String(req.query.year_level || "").trim().toLowerCase();
+      const strandParam = String(req.query.strand || "").trim().toLowerCase();
+      const rawLimit = req.query.limit !== undefined ? Number.parseInt(String(req.query.limit), 10) : NaN;
+      const isPaginated = Number.isFinite(rawLimit) && rawLimit > 0;
+      const limit = isPaginated ? Math.min(Math.max(rawLimit, 1), 250) : 0;
+      const requestedPage = Math.max(Number.parseInt(String(req.query.page || "1"), 10) || 1, 1);
 
       const departmentPlaceholders = departmentFiltersLower.map(() => "?").join(", ");
       const whereConditions = [
@@ -5983,6 +6135,17 @@ app.get("/api/students", async (req, res) => {
         whereConditions.push("LOWER(COALESCE(NULLIF(TRIM(s.enrollment_status), ''), 'active')) = ?");
         studentQueryParams.push(targetEnrollmentStatus);
       }
+      if (yearLevelParam && yearLevelParam !== "all") {
+        whereConditions.push("LOWER(TRIM(COALESCE(s.year_level, ''))) = ?");
+        studentQueryParams.push(yearLevelParam);
+      }
+      if (strandParam && strandParam !== "all") {
+        whereConditions.push("LOWER(TRIM(COALESCE(s.strand, ''))) = ?");
+        studentQueryParams.push(strandParam);
+      }
+      if (searchParam) {
+        appendStudentSearchConditions(whereConditions, studentQueryParams, searchParam, "s");
+      }
       const whereClause = whereConditions.length ? `WHERE ${whereConditions.join(" AND ")}` : "";
 
       const vCountSyParams = [];
@@ -5992,7 +6155,7 @@ app.get("/api/students", async (req, res) => {
       const iCountSyParams = [];
       const iCountSyClause = buildSchoolYearClause("i", activeYearCtx, iCountSyParams);
 
-      const sql = `
+      const baseSelectSql = `
       SELECT
         s.student_id,
         s.student_number,
@@ -6014,8 +6177,72 @@ app.get("/api/students", async (req, res) => {
       ORDER BY s.created_at DESC, s.student_id DESC
     `;
 
-      const [rows, resolvedInvRows, yearViolations, allLinkedViolations, yearComplaints, yearInvestigations] = await Promise.all([
-        allAsync(sql, studentQueryParams),
+      let rows;
+      let totalCount = 0;
+      let totalPages = 1;
+      let page = requestedPage;
+      let scopedIds = null;
+      let scopedNums = null;
+
+      if (isPaginated && !violationsOnly) {
+        const countRow = await getAsync(
+          `SELECT COUNT(*) AS count FROM students AS s ${whereClause}`,
+          studentQueryParams,
+        );
+        totalCount = Number(countRow?.count || 0);
+        totalPages = Math.max(1, Math.ceil(totalCount / limit));
+        page = Math.min(requestedPage, totalPages);
+        const offset = (page - 1) * limit;
+        rows = await allAsync(`${baseSelectSql} LIMIT ? OFFSET ?`, [...studentQueryParams, limit, offset]);
+        if (rows.length === 0) {
+          return { records: [], totalCount, page, limit, totalPages };
+        }
+        scopedIds = [...new Set(rows.map((r) => Number(r.student_id)).filter((id) => Number.isInteger(id) && id > 0))];
+        scopedNums = [...new Set(rows.map((r) => String(r.student_number || "").trim().toLowerCase()).filter(Boolean))];
+      } else {
+        rows = await allAsync(baseSelectSql, studentQueryParams);
+      }
+
+      const buildScopeFilter = (aliasIdCol, aliasNumCol, paramsArr) => {
+        if (!scopedIds) return "";
+        const sub = [];
+        if (scopedIds.length > 0) {
+          sub.push(`${aliasIdCol} IN (${scopedIds.map(() => "?").join(", ")})`);
+          paramsArr.push(...scopedIds);
+        }
+        if (scopedNums && scopedNums.length > 0 && aliasNumCol) {
+          sub.push(`LOWER(TRIM(${aliasNumCol})) IN (${scopedNums.map(() => "?").join(", ")})`);
+          paramsArr.push(...scopedNums);
+        }
+        return sub.length > 0 ? ` AND (${sub.join(" OR ")})` : " AND 1=0";
+      };
+
+      const scopedViolParams = [...vCountSyParams];
+      const scopedViolFilter = buildScopeFilter("v.student_id", "v.student_number", scopedViolParams);
+      const scopedLinkedParams = [];
+      const scopedLinkedFilter = buildScopeFilter("student_id", "student_number", scopedLinkedParams);
+      const scopedCompParams = [...cCountSyParams];
+      const scopedCompFilter = scopedIds
+        ? ` AND (${[
+            ...(scopedIds.length > 0 ? [`c.student_id IN (${scopedIds.map(() => "?").join(", ")})`] : []),
+            ...(scopedNums.length > 0
+              ? [`LOWER(TRIM(c.complainant_student_number)) IN (${scopedNums.map(() => "?").join(", ")})`]
+              : []),
+            `EXISTS (SELECT 1 FROM violations vl WHERE vl.complaint_id = c.complaint_id${buildScopeFilter("vl.student_id", "vl.student_number", scopedCompParams)})`,
+          ].join(" OR ")})`
+        : "";
+      if (scopedIds && scopedIds.length > 0) scopedCompParams.splice(cCountSyParams.length, 0, ...scopedIds);
+      if (scopedNums && scopedNums.length > 0) scopedCompParams.splice(cCountSyParams.length + (scopedIds?.length || 0), 0, ...scopedNums);
+      const scopedInvParams = [...iCountSyParams];
+      const scopedInvFilter = scopedIds
+        ? ` AND (${[
+            ...(scopedIds.length > 0 ? [`i.student_id IN (${scopedIds.map(() => "?").join(", ")})`] : []),
+            `EXISTS (SELECT 1 FROM violations vl2 WHERE vl2.complaint_id = i.complaint_id${buildScopeFilter("vl2.student_id", "vl2.student_number", scopedInvParams)})`,
+          ].join(" OR ")})`
+        : "";
+      if (scopedIds && scopedIds.length > 0) scopedInvParams.splice(iCountSyParams.length, 0, ...scopedIds);
+
+      const [resolvedInvRows, yearViolations, allLinkedViolations, yearComplaints, yearInvestigations] = await Promise.all([
         allAsync(
           `SELECT DISTINCT complaint_id FROM investigations
            WHERE complaint_id IS NOT NULL
@@ -6027,25 +6254,26 @@ app.get("/api/students", async (req, res) => {
                   LOWER(TRIM(COALESCE(v.department, ''))) AS norm_dept, v.complaint_id,
                   LOWER(TRIM(COALESCE(v.status, ''))) AS norm_status, NULLIF(TRIM(COALESCE(v.date_resolved, '')), '') AS trimmed_resolved
            FROM violations AS v
-           WHERE ${vCountSyClause}`,
-          vCountSyParams,
+           WHERE (${vCountSyClause})${scopedViolFilter}`,
+          scopedViolParams,
         ),
         allAsync(
           `SELECT violation_id, complaint_id, student_id, LOWER(TRIM(COALESCE(student_number, ''))) AS norm_num
            FROM violations
-           WHERE complaint_id IS NOT NULL`,
+           WHERE complaint_id IS NOT NULL${scopedLinkedFilter}`,
+          scopedLinkedParams,
         ),
         allAsync(
           `SELECT c.complaint_id, c.student_id, LOWER(TRIM(COALESCE(c.complainant_student_number, ''))) AS norm_num
            FROM complaints AS c
-           WHERE ${cCountSyClause}`,
-          cCountSyParams,
+           WHERE (${cCountSyClause})${scopedCompFilter}`,
+          scopedCompParams,
         ),
         allAsync(
           `SELECT i.investigation_id, i.student_id, i.complaint_id
            FROM investigations AS i
-           WHERE ${iCountSyClause}`,
-          iCountSyParams,
+           WHERE (${iCountSyClause})${scopedInvFilter}`,
+          scopedInvParams,
         ),
       ]);
 
@@ -6147,6 +6375,28 @@ app.get("/api/students", async (req, res) => {
       const enriched = violationsOnly
         ? enrichedAll.filter((r) => (includeResolved ? r.violations_count + r.resolved_violations_count > 0 : r.violations_count > 0))
         : enrichedAll;
+      if (isPaginated) {
+        if (violationsOnly) {
+          const vTotal = enriched.length;
+          const vPages = Math.max(1, Math.ceil(vTotal / limit));
+          const vPage = Math.min(requestedPage, vPages);
+          const vOffset = (vPage - 1) * limit;
+          return {
+            records: enriched.slice(vOffset, vOffset + limit),
+            totalCount: vTotal,
+            page: vPage,
+            limit,
+            totalPages: vPages,
+          };
+        }
+        return {
+          records: enriched,
+          totalCount,
+          page,
+          limit,
+          totalPages,
+        };
+      }
       return enriched;
     });
   } catch (error) {
@@ -6230,6 +6480,9 @@ app.post("/api/students/bulk-import", async (req, res) => {
     rolloverActionRaw === "mark_graduated_seniors" || rolloverActionRaw === "mark_missing_inactive"
       ? rolloverActionRaw
       : "none";
+  const deferRollover = Boolean(req.body?.deferRollover);
+  const skipActivityLog = Boolean(req.body?.skipActivityLog);
+  const returnTouchedIds = Boolean(req.body?.returnTouchedIds || deferRollover);
   const fallbackDepartment = normalizeDepartmentValue(req.body?.defaultDepartment) || "";
 
   if (rawList.length === 0) {
@@ -6247,128 +6500,106 @@ app.post("/api/students/bulk-import", async (req, res) => {
   const importedDepartments = new Set();
   const nowIso = new Date().toISOString().slice(0, 10);
 
-  try {
-    await runAsync("BEGIN IMMEDIATE");
+  const normalizeImportRow = (item) => {
+    const fullName = String(item?.full_name || item?.name || "")
+      .trim()
+      .replace(/\s+/g, " ");
+    const studentNumberRaw = String(item?.student_number || item?.studentNumber || "").trim();
+    const studentNumber = studentNumberRaw || null;
+    if (!fullName) return null;
 
-    const existingStudents = await allAsync(
-      "SELECT student_id, student_number, full_name, department, year_level, COALESCE(NULLIF(TRIM(enrollment_status), ''), 'Active') AS enrollment_status FROM students",
-    );
-    const byStudentNumber = new Map();
-    const byNameAndDept = new Map();
-    const byNameOnly = new Map();
-    const indexStudentInMemory = (row) => {
-      if (!row) return;
-      const numKey = String(row.student_number || "").trim().toLowerCase();
-      if (numKey) {
-        byStudentNumber.set(numKey, row);
-      }
-      const nameKey = String(row.full_name || "").trim().toLowerCase();
-      const deptKey = String(row.department || "").trim().toLowerCase();
-      if (nameKey) {
-        byNameAndDept.set(`${nameKey}||${deptKey}`, row);
-        if (!byNameOnly.has(nameKey)) {
-          byNameOnly.set(nameKey, row);
-        }
-      }
-    };
-    for (const s of existingStudents) {
-      indexStudentInMemory(s);
+    const rawGender = String(item?.gender || item?.sex || "").trim().toLowerCase();
+    const gender =
+      rawGender === "m" || rawGender === "male" || rawGender === "boy" || rawGender === "lalaki"
+        ? "Male"
+        : rawGender === "f" || rawGender === "female" || rawGender === "girl" || rawGender === "babae"
+          ? "Female"
+          : String(item?.gender || item?.sex || "").trim();
+
+    const yearLevel = String(item?.year_level || item?.yearLevel || "").trim();
+    let department = normalizeDepartmentValue(item?.department) || fallbackDepartment;
+    if (!department && yearLevel) {
+      const ylLower = yearLevel.toLowerCase();
+      if (/grade\s*[1-6]\b/.test(ylLower)) department = "Elementary";
+      else if (/grade\s*(7|8|9|10)\b/.test(ylLower)) department = "Junior High School";
+      else if (/grade\s*(11|12)\b/.test(ylLower)) department = "Senior High School";
+      else if (/(1st|2nd|3rd|4th|year|college)/i.test(ylLower)) department = "College";
     }
 
-    for (const item of rawList) {
-      const fullName = String(item?.full_name || item?.name || "")
-        .trim()
-        .replace(/\s+/g, " ");
-      const studentNumberRaw = String(item?.student_number || item?.studentNumber || "")
-        .trim();
-      const studentNumber = studentNumberRaw || null;
+    const section = String(item?.section || "").trim();
+    const strand = normalizeDepartmentValue(department || "") === "Senior High School"
+      ? normalizeShsStrandValue(item?.strand || item?.track || item?.shs_strand || "", section)
+      : "";
+    const contactNo = String(item?.contactNo || item?.contact_no || item?.contactNumber || "")
+      .replace(/\D/g, "")
+      .slice(0, CONTACT_NUMBER_MAX_DIGITS);
+    const email = String(item?.email || "").trim();
+    const guardianName = String(item?.guardian_name || item?.guardianName || "").trim();
+    const address = String(item?.address || "").trim();
 
-      if (!fullName) {
-        skippedCount += 1;
-        continue;
+    let normalizedStudentNumber = studentNumber;
+    if (normalizedStudentNumber) {
+      if (isDepEdDepartment(department || "College")) {
+        const rawDigits = String(normalizedStudentNumber).replace(/\D/g, "");
+        if (!isValidDepEdLrn(rawDigits)) return null;
+        normalizedStudentNumber = rawDigits;
+      } else if (isCollegeDepartment(department || "College")) {
+        const sanitizedCol = sanitizeCollegeStudentId(normalizedStudentNumber);
+        if (!isValidCollegeStudentId(sanitizedCol)) return null;
+        normalizedStudentNumber = sanitizedCol;
       }
+    }
 
-      const rawGender = String(item?.gender || item?.sex || "").trim().toLowerCase();
-      const gender =
-        rawGender === "m" || rawGender === "male" || rawGender === "boy" || rawGender === "lalaki"
-          ? "Male"
-          : rawGender === "f" || rawGender === "female" || rawGender === "girl" || rawGender === "babae"
-            ? "Female"
-            : String(item?.gender || item?.sex || "").trim();
+    const rawStatus = String(item?.enrollment_status || item?.enrollmentStatus || "").trim().toLowerCase();
+    const enrollmentStatus =
+      rawStatus === "graduated"
+        ? "Graduated"
+        : rawStatus === "inactive"
+          ? "Inactive"
+          : "Active";
 
-      const yearLevel = String(item?.year_level || item?.yearLevel || "").trim();
-      let department =
-        normalizeDepartmentValue(item?.department) ||
-        fallbackDepartment;
+    return {
+      fullName,
+      normalizedStudentNumber,
+      gender,
+      department,
+      yearLevel,
+      strand,
+      section,
+      contactNo,
+      email,
+      guardianName,
+      address,
+      enrollmentStatus,
+    };
+  };
 
-      if (!department && yearLevel) {
-        const ylLower = yearLevel.toLowerCase();
-        if (/grade\s*[1-6]\b/.test(ylLower)) department = "Elementary";
-        else if (/grade\s*(7|8|9|10)\b/.test(ylLower)) department = "Junior High School";
-        else if (/grade\s*(11|12)\b/.test(ylLower)) department = "Senior High School";
-        else if (/(1st|2nd|3rd|4th|year|college)/i.test(ylLower)) department = "College";
-      }
-
-      const section = String(item?.section || "").trim();
-      const strand = normalizeDepartmentValue(department || "") === "Senior High School"
-        ? normalizeShsStrandValue(item?.strand || item?.track || item?.shs_strand || "", section)
-        : "";
-      const contactNo = String(item?.contactNo || item?.contact_no || item?.contactNumber || "")
-        .replace(/\D/g, "")
-        .slice(0, CONTACT_NUMBER_MAX_DIGITS);
-      const email = String(item?.email || "").trim();
-      const guardianName = String(item?.guardian_name || item?.guardianName || "").trim();
-      const address = String(item?.address || "").trim();
-
-      let normalizedStudentNumber = studentNumber;
-      if (normalizedStudentNumber) {
-        if (isDepEdDepartment(department || "College")) {
-          const rawDigits = String(normalizedStudentNumber).replace(/\D/g, "");
-          if (!isValidDepEdLrn(rawDigits)) {
-            skippedCount += 1;
-            continue;
+  try {
+    const nativeDb = db?.nativeDb;
+    if (nativeDb && typeof nativeDb.transaction === "function") {
+      const executeBatchNative = nativeDb.transaction(() => {
+        const existingStudents = nativeDb
+          .prepare(
+            "SELECT student_id, student_number, full_name, department, year_level, COALESCE(NULLIF(TRIM(enrollment_status), ''), 'Active') AS enrollment_status FROM students",
+          )
+          .all();
+        const byStudentNumber = new Map();
+        const byNameAndDept = new Map();
+        const byNameOnly = new Map();
+        const indexStudentInMemory = (row) => {
+          if (!row) return;
+          const numKey = String(row.student_number || "").trim().toLowerCase();
+          if (numKey) byStudentNumber.set(numKey, row);
+          const nameKey = String(row.full_name || "").trim().toLowerCase();
+          const deptKey = String(row.department || "").trim().toLowerCase();
+          if (nameKey) {
+            byNameAndDept.set(`${nameKey}||${deptKey}`, row);
+            if (!byNameOnly.has(nameKey)) byNameOnly.set(nameKey, row);
           }
-          normalizedStudentNumber = rawDigits;
-        } else if (isCollegeDepartment(department || "College")) {
-          const sanitizedCol = sanitizeCollegeStudentId(normalizedStudentNumber);
-          if (!isValidCollegeStudentId(sanitizedCol)) {
-            skippedCount += 1;
-            continue;
-          }
-          normalizedStudentNumber = sanitizedCol;
-        }
-      }
+        };
+        for (const s of existingStudents) indexStudentInMemory(s);
 
-      const normNum = normalizedStudentNumber ? normalizedStudentNumber.toLowerCase() : "";
-      const normName = fullName.toLowerCase();
-      const normDept = (department || "").trim().toLowerCase();
-
-      let existing = normNum ? byStudentNumber.get(normNum) || null : null;
-      if (!existing && normName) {
-        existing = normDept
-          ? byNameAndDept.get(`${normName}||${normDept}`) || null
-          : byNameOnly.get(normName) || null;
-      }
-
-      const rawStatus = String(item?.enrollment_status || item?.enrollmentStatus || "").trim().toLowerCase();
-      const enrollmentStatus =
-        rawStatus === "graduated"
-          ? "Graduated"
-          : rawStatus === "inactive"
-            ? "Inactive"
-            : "Active";
-
-      if (department) {
-        importedDepartments.add(department.toLowerCase());
-      }
-
-      if (existing) {
-        touchedStudentIds.add(Number(existing.student_id));
-        if (mode === "insert_only") {
-          skippedCount += 1;
-          continue;
-        }
-        await runAsync(
+        const stmtUpdate = nativeDb.prepare(
           `UPDATE students
            SET student_number = COALESCE(NULLIF(?, ''), student_number),
                full_name = COALESCE(NULLIF(?, ''), full_name),
@@ -6383,11 +6614,25 @@ app.post("/api/students/bulk-import", async (req, res) => {
                address = COALESCE(NULLIF(?, ''), address),
                enrollment_status = ?
            WHERE student_id = ?`,
-          [
-            normalizedStudentNumber || "",
+        );
+        const stmtInsert = nativeDb.prepare(
+          `INSERT INTO students (
+             student_number, full_name, gender, department, year_level, strand,
+             section, contactNo, email, guardian_name, address, enrollment_status, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        );
+
+        for (const rawItem of rawList) {
+          const parsed = normalizeImportRow(rawItem);
+          if (!parsed) {
+            skippedCount += 1;
+            continue;
+          }
+          const {
             fullName,
+            normalizedStudentNumber,
             gender,
-            department || "",
+            department,
             yearLevel,
             strand,
             section,
@@ -6396,85 +6641,238 @@ app.post("/api/students/bulk-import", async (req, res) => {
             guardianName,
             address,
             enrollmentStatus,
-            existing.student_id,
-          ],
-        );
-        indexStudentInMemory({
-          student_id: existing.student_id,
-          student_number: normalizedStudentNumber || existing.student_number,
-          full_name: fullName || existing.full_name,
-          department: department || existing.department,
-        });
-        updatedCount += 1;
-      } else {
-        const insertRes = await runAsync(
-          `INSERT INTO students (
-             student_number, full_name, gender, department, year_level, strand,
-             section, contactNo, email, guardian_name, address, enrollment_status, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            normalizedStudentNumber,
-            fullName,
-            gender || "",
-            department || "College",
-            yearLevel || "",
-            strand || "",
-            section || "",
-            contactNo || "",
-            email || "",
-            guardianName || "",
-            address || "",
-            enrollmentStatus,
-            nowIso,
-          ],
-        );
-        touchedStudentIds.add(Number(insertRes.lastID));
-        indexStudentInMemory({
-          student_id: insertRes.lastID,
-          student_number: normalizedStudentNumber,
-          full_name: fullName,
-          department: department || "College",
-        });
-        insertedCount += 1;
-      }
-    }
+          } = parsed;
 
-    if (rolloverAction !== "none") {
-      const targetDepts = fallbackDepartment
-        ? new Set([fallbackDepartment.toLowerCase()])
-        : importedDepartments;
-      const terminalLevelRegex = /^(grade\s*(6|10|12)\b|4th\s*year\b|fourth\s*year\b)/i;
-      for (const existingRow of existingStudents) {
-        if (touchedStudentIds.has(Number(existingRow.student_id))) continue;
-        if (String(existingRow.student_number || "").toUpperCase().startsWith("OFFICER-")) continue;
-        const rowDept = String(existingRow.department || "").trim().toLowerCase();
-        if (targetDepts.size > 0 && !targetDepts.has(rowDept)) continue;
-        if (String(existingRow.enrollment_status || "Active").toLowerCase() !== "active") continue;
+          const normNum = normalizedStudentNumber ? normalizedStudentNumber.toLowerCase() : "";
+          const normName = fullName.toLowerCase();
+          const normDept = (department || "").trim().toLowerCase();
 
-        if (rolloverAction === "mark_graduated_seniors") {
-          if (terminalLevelRegex.test(String(existingRow.year_level || "").trim())) {
-            await runAsync("UPDATE students SET enrollment_status = 'Graduated' WHERE student_id = ?", [
-              existingRow.student_id,
-            ]);
-            archivedCount += 1;
+          let existing = normNum ? byStudentNumber.get(normNum) || null : null;
+          if (!existing && normName) {
+            existing = normDept
+              ? byNameAndDept.get(`${normName}||${normDept}`) || null
+              : byNameOnly.get(normName) || null;
           }
-        } else if (rolloverAction === "mark_missing_inactive") {
-          await runAsync("UPDATE students SET enrollment_status = 'Inactive' WHERE student_id = ?", [
-            existingRow.student_id,
-          ]);
-          archivedCount += 1;
+
+          if (department) importedDepartments.add(department.toLowerCase());
+
+          if (existing) {
+            touchedStudentIds.add(Number(existing.student_id));
+            if (mode === "insert_only") {
+              skippedCount += 1;
+              continue;
+            }
+            stmtUpdate.run(
+              normalizedStudentNumber || "",
+              fullName,
+              gender,
+              department || "",
+              yearLevel,
+              strand,
+              section,
+              contactNo,
+              email,
+              guardianName,
+              address,
+              enrollmentStatus,
+              existing.student_id,
+            );
+            indexStudentInMemory({
+              student_id: existing.student_id,
+              student_number: normalizedStudentNumber || existing.student_number,
+              full_name: fullName || existing.full_name,
+              department: department || existing.department,
+            });
+            updatedCount += 1;
+          } else {
+            const insertRes = stmtInsert.run(
+              normalizedStudentNumber,
+              fullName,
+              gender || "",
+              department || "College",
+              yearLevel || "",
+              strand || "",
+              section || "",
+              contactNo || "",
+              email || "",
+              guardianName || "",
+              address || "",
+              enrollmentStatus,
+              nowIso,
+            );
+            const newId = Number(insertRes.lastInsertRowid);
+            touchedStudentIds.add(newId);
+            indexStudentInMemory({
+              student_id: newId,
+              student_number: normalizedStudentNumber,
+              full_name: fullName,
+              department: department || "College",
+            });
+            insertedCount += 1;
+          }
         }
+
+        if (rolloverAction !== "none" && !deferRollover) {
+          const targetDepts = fallbackDepartment
+            ? new Set([fallbackDepartment.toLowerCase()])
+            : importedDepartments;
+          const terminalLevelRegex = /^(grade\s*(6|10|12)\b|4th\s*year\b|fourth\s*year\b)/i;
+          const stmtGraduated = nativeDb.prepare("UPDATE students SET enrollment_status = 'Graduated' WHERE student_id = ?");
+          const stmtInactive = nativeDb.prepare("UPDATE students SET enrollment_status = 'Inactive' WHERE student_id = ?");
+          for (const existingRow of existingStudents) {
+            if (touchedStudentIds.has(Number(existingRow.student_id))) continue;
+            if (String(existingRow.student_number || "").toUpperCase().startsWith("OFFICER-")) continue;
+            const rowDept = String(existingRow.department || "").trim().toLowerCase();
+            if (targetDepts.size > 0 && !targetDepts.has(rowDept)) continue;
+            if (String(existingRow.enrollment_status || "Active").toLowerCase() !== "active") continue;
+
+            if (rolloverAction === "mark_graduated_seniors") {
+              if (terminalLevelRegex.test(String(existingRow.year_level || "").trim())) {
+                stmtGraduated.run(existingRow.student_id);
+                archivedCount += 1;
+              }
+            } else if (rolloverAction === "mark_missing_inactive") {
+              stmtInactive.run(existingRow.student_id);
+              archivedCount += 1;
+            }
+          }
+        }
+      });
+
+      executeBatchNative();
+      invalidateCacheBySql("UPDATE students");
+    } else {
+      await runAsync("BEGIN IMMEDIATE");
+      try {
+        const existingStudents = await allAsync(
+          "SELECT student_id, student_number, full_name, department, year_level, COALESCE(NULLIF(TRIM(enrollment_status), ''), 'Active') AS enrollment_status FROM students",
+        );
+        const byStudentNumber = new Map();
+        const byNameAndDept = new Map();
+        const byNameOnly = new Map();
+        const indexStudentInMemory = (row) => {
+          if (!row) return;
+          const numKey = String(row.student_number || "").trim().toLowerCase();
+          if (numKey) byStudentNumber.set(numKey, row);
+          const nameKey = String(row.full_name || "").trim().toLowerCase();
+          const deptKey = String(row.department || "").trim().toLowerCase();
+          if (nameKey) {
+            byNameAndDept.set(`${nameKey}||${deptKey}`, row);
+            if (!byNameOnly.has(nameKey)) byNameOnly.set(nameKey, row);
+          }
+        };
+        for (const s of existingStudents) indexStudentInMemory(s);
+
+        for (const rawItem of rawList) {
+          const parsed = normalizeImportRow(rawItem);
+          if (!parsed) {
+            skippedCount += 1;
+            continue;
+          }
+          const {
+            fullName,
+            normalizedStudentNumber,
+            gender,
+            department,
+            yearLevel,
+            strand,
+            section,
+            contactNo,
+            email,
+            guardianName,
+            address,
+            enrollmentStatus,
+          } = parsed;
+
+          const normNum = normalizedStudentNumber ? normalizedStudentNumber.toLowerCase() : "";
+          const normName = fullName.toLowerCase();
+          const normDept = (department || "").trim().toLowerCase();
+          let existing = normNum ? byStudentNumber.get(normNum) || null : null;
+          if (!existing && normName) {
+            existing = normDept
+              ? byNameAndDept.get(`${normName}||${normDept}`) || null
+              : byNameOnly.get(normName) || null;
+          }
+          if (department) importedDepartments.add(department.toLowerCase());
+          if (existing) {
+            touchedStudentIds.add(Number(existing.student_id));
+            if (mode === "insert_only") {
+              skippedCount += 1;
+              continue;
+            }
+            await runAsync(
+              `UPDATE students
+               SET student_number = COALESCE(NULLIF(?, ''), student_number),
+                   full_name = COALESCE(NULLIF(?, ''), full_name),
+                   gender = COALESCE(NULLIF(?, ''), gender),
+                   department = COALESCE(NULLIF(?, ''), department),
+                   year_level = COALESCE(NULLIF(?, ''), year_level),
+                   strand = COALESCE(NULLIF(?, ''), strand),
+                   section = COALESCE(NULLIF(?, ''), section),
+                   contactNo = COALESCE(NULLIF(?, ''), contactNo),
+                   email = COALESCE(NULLIF(?, ''), email),
+                   guardian_name = COALESCE(NULLIF(?, ''), guardian_name),
+                   address = COALESCE(NULLIF(?, ''), address),
+                   enrollment_status = ?
+               WHERE student_id = ?`,
+              [
+                normalizedStudentNumber || "",
+                fullName,
+                gender,
+                department || "",
+                yearLevel,
+                strand,
+                section,
+                contactNo,
+                email,
+                guardianName,
+                address,
+                enrollmentStatus,
+                existing.student_id,
+              ],
+            );
+            updatedCount += 1;
+          } else {
+            const insertRes = await runAsync(
+              `INSERT INTO students (
+                 student_number, full_name, gender, department, year_level, strand,
+                 section, contactNo, email, guardian_name, address, enrollment_status, created_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [
+                normalizedStudentNumber,
+                fullName,
+                gender || "",
+                department || "College",
+                yearLevel || "",
+                strand || "",
+                section || "",
+                contactNo || "",
+                email || "",
+                guardianName || "",
+                address || "",
+                enrollmentStatus,
+                nowIso,
+              ],
+            );
+            touchedStudentIds.add(Number(insertRes.lastID));
+            insertedCount += 1;
+          }
+        }
+        await runAsync("COMMIT");
+      } catch (innerErr) {
+        try { await runAsync("ROLLBACK"); } catch {}
+        throw innerErr;
       }
     }
 
-    await insertActivityLog(
-      { adminId: req.auth.accountId },
-      "add",
-      "Student Database Masterlist Import",
-      `Imported student database (${insertedCount} added, ${updatedCount} updated, ${skippedCount} skipped${archivedCount > 0 ? `, ${archivedCount} transitioned via ${rolloverAction}` : ""} out of ${rawList.length} records)`,
-    );
-
-    await runAsync("COMMIT");
+    if (!skipActivityLog) {
+      await insertActivityLog(
+        { adminId: req.auth.accountId },
+        "add",
+        "Student Database Masterlist Import",
+        `Imported student database (${insertedCount} added, ${updatedCount} updated, ${skippedCount} skipped${archivedCount > 0 ? `, ${archivedCount} transitioned via ${rolloverAction}` : ""} out of ${rawList.length} records)`,
+      );
+    }
 
     res.status(200).json({
       success: true,
@@ -6484,15 +6882,92 @@ app.post("/api/students/bulk-import", async (req, res) => {
       archivedCount,
       rolloverAction,
       totalProcessed: rawList.length,
+      importedDepartments: [...importedDepartments],
+      ...(returnTouchedIds ? { touchedIds: [...touchedStudentIds] } : {}),
     });
   } catch (error) {
-    try {
-      await runAsync("ROLLBACK");
-    } catch { }
     console.error("/api/students/bulk-import failed:", error);
     res.status(500).json({
       error: error instanceof Error ? error.message : "Failed to import student database records.",
     });
+  }
+});
+
+app.post("/api/students/bulk-import/finalize-rollover", async (req, res) => {
+  if (req.auth?.accountType !== "admin") {
+    return res.status(403).json({ error: "Only the Super Admin can finalize student database rollover transitions." });
+  }
+  const rolloverActionRaw = String(req.body?.rolloverAction || "none").trim().toLowerCase();
+  const rolloverAction =
+    rolloverActionRaw === "mark_graduated_seniors" || rolloverActionRaw === "mark_missing_inactive"
+      ? rolloverActionRaw
+      : "none";
+  const touchedStudentIds = new Set(
+    Array.isArray(req.body?.touchedIds)
+      ? req.body.touchedIds.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0)
+      : [],
+  );
+  const importedDepartments = new Set(
+    Array.isArray(req.body?.importedDepartments)
+      ? req.body.importedDepartments.map((d) => String(d || "").trim().toLowerCase()).filter(Boolean)
+      : [],
+  );
+  const fallbackDepartment = normalizeDepartmentValue(req.body?.defaultDepartment) || "";
+  const summaryStats = req.body?.summaryStats || {};
+
+  try {
+    let archivedCount = 0;
+    if (rolloverAction !== "none") {
+      const targetDepts = fallbackDepartment
+        ? new Set([fallbackDepartment.toLowerCase()])
+        : importedDepartments;
+      const terminalLevelRegex = /^(grade\s*(6|10|12)\b|4th\s*year\b|fourth\s*year\b)/i;
+      const nativeDb = db?.nativeDb;
+      if (nativeDb && typeof nativeDb.transaction === "function") {
+        nativeDb.transaction(() => {
+          const existingStudents = nativeDb
+            .prepare(
+              "SELECT student_id, student_number, department, year_level, COALESCE(NULLIF(TRIM(enrollment_status), ''), 'Active') AS enrollment_status FROM students",
+            )
+            .all();
+          const stmtGraduated = nativeDb.prepare("UPDATE students SET enrollment_status = 'Graduated' WHERE student_id = ?");
+          const stmtInactive = nativeDb.prepare("UPDATE students SET enrollment_status = 'Inactive' WHERE student_id = ?");
+          for (const existingRow of existingStudents) {
+            if (touchedStudentIds.has(Number(existingRow.student_id))) continue;
+            if (String(existingRow.student_number || "").toUpperCase().startsWith("OFFICER-")) continue;
+            const rowDept = String(existingRow.department || "").trim().toLowerCase();
+            if (targetDepts.size > 0 && !targetDepts.has(rowDept)) continue;
+            if (String(existingRow.enrollment_status || "Active").toLowerCase() !== "active") continue;
+            if (rolloverAction === "mark_graduated_seniors") {
+              if (terminalLevelRegex.test(String(existingRow.year_level || "").trim())) {
+                stmtGraduated.run(existingRow.student_id);
+                archivedCount += 1;
+              }
+            } else if (rolloverAction === "mark_missing_inactive") {
+              stmtInactive.run(existingRow.student_id);
+              archivedCount += 1;
+            }
+          }
+        })();
+        invalidateCacheBySql("UPDATE students");
+      }
+    }
+
+    const insCount = Number(summaryStats.insertedCount || 0);
+    const updCount = Number(summaryStats.updatedCount || 0);
+    const skpCount = Number(summaryStats.skippedCount || 0);
+    const totCount = Number(summaryStats.totalProcessed || 0);
+    await insertActivityLog(
+      { adminId: req.auth.accountId },
+      "add",
+      "Student Database Masterlist Import",
+      `Imported student database (${insCount} added, ${updCount} updated, ${skpCount} skipped${archivedCount > 0 ? `, ${archivedCount} transitioned via ${rolloverAction}` : ""} out of ${totCount} records)`,
+    );
+
+    res.json({ success: true, archivedCount });
+  } catch (error) {
+    console.error("/api/students/bulk-import/finalize-rollover failed:", error);
+    res.status(500).json({ error: "Failed to finalize bulk import rollover." });
   }
 });
 
@@ -7056,6 +7531,8 @@ app.get("/api/students/:studentId/details", async (req, res) => {
       normalizedViolations.length > 0 || complaints.length > 0 || investigations.length > 0;
     const studentWithPhoto = {
       ...student,
+      contact_number: student.contact_number || student.contactNo || "",
+      enrollment_status: String(student.enrollment_status || "").trim() || "Active",
       photo_url: student.profile_photo
         ? `/api/students/${studentId}/photo?v=${encodeURIComponent(student.profile_photo)}`
         : null,
@@ -7073,6 +7550,309 @@ app.get("/api/students/:studentId/details", async (req, res) => {
     console.error("/api/students/:studentId/details failed:", error);
     res.status(500).json({
       error: error instanceof Error ? error.message : "Failed to load student profile details.",
+    });
+  }
+});
+
+const STUDENT_ENROLLMENT_STATUS_MAP = new Map([
+  ["active", "Active"],
+  ["inactive", "Inactive"],
+  ["graduated", "Graduated"],
+]);
+
+const normalizeStudentEnrollmentStatus = (rawStatus, fallback = "Active") => {
+  const cleaned = String(rawStatus ?? "").trim().toLowerCase();
+  if (!cleaned) return fallback;
+  return STUDENT_ENROLLMENT_STATUS_MAP.get(cleaned) || null;
+};
+
+const syncStudentIdentitySnapshots = async (studentId, nextStudent) => {
+  const syncSpecs = [
+    {
+      table: "violations",
+      pairs: [
+        ["full_name", nextStudent.full_name],
+        ["student_number", nextStudent.student_number],
+        ["gender", nextStudent.gender],
+        ["department", nextStudent.department],
+        ["year_level", nextStudent.year_level],
+        ["section", nextStudent.section],
+        ["contactNo", nextStudent.contactNo],
+      ],
+    },
+    {
+      table: "assigned_officers",
+      pairs: [
+        ["officer_name", nextStudent.full_name],
+        ["department", nextStudent.department],
+      ],
+    },
+    {
+      table: "complaint_victim_details",
+      pairs: [
+        ["full_name", nextStudent.full_name],
+        ["student_number", nextStudent.student_number],
+        ["gender", nextStudent.gender],
+        ["department", nextStudent.department],
+        ["year_level", nextStudent.year_level],
+        ["section", nextStudent.section],
+        ["contact_number", nextStudent.contactNo],
+      ],
+    },
+    {
+      table: "complaint_witnesses",
+      pairs: [
+        ["witness_name", nextStudent.full_name],
+        ["department", nextStudent.department],
+      ],
+    },
+  ];
+
+  for (const spec of syncSpecs) {
+    const cols = await getTableColumnsCached(spec.table);
+    if (!cols.length) continue;
+    const colSet = new Set(cols.map((c) => c.name));
+    if (!colSet.has("student_id")) continue;
+    const applicable = spec.pairs.filter(([col]) => colSet.has(col));
+    if (!applicable.length) continue;
+    const setSql = applicable.map(([col]) => `${col} = ?`).join(", ");
+    await runAsync(
+      `UPDATE ${spec.table} SET ${setSql} WHERE student_id = ?`,
+      [...applicable.map(([, val]) => val), studentId],
+    );
+  }
+};
+
+app.put("/api/students/:studentId", async (req, res) => {
+  try {
+    const studentId = parseInt(req.params.studentId, 10);
+    if (Number.isNaN(studentId) || studentId < 1) {
+      return res.status(400).json({ error: "Invalid student ID." });
+    }
+    if (!["admin", "sub_admin"].includes(String(req.auth?.accountType || ""))) {
+      return res.status(403).json({ error: "Only Super Admins and Department Sub-Admins can edit student profiles." });
+    }
+
+    const existing = await getAsync("SELECT * FROM students WHERE student_id = ?", [studentId]);
+    if (!existing) {
+      return res.status(404).json({ error: "Student not found." });
+    }
+
+    const isSubAdmin = req.auth.accountType === "sub_admin";
+    if (isSubAdmin && departmentGroup(existing.department) !== departmentGroup(req.auth.department)) {
+      return res.status(403).json({ error: "You can only edit student profiles in your assigned department." });
+    }
+
+    const body = req.body || {};
+    const requestedDepartmentRaw = Object.hasOwn(body, "department") ? body.department : existing.department;
+    const normalizedDepartment = normalizeDepartmentValue(requestedDepartmentRaw);
+    if (!normalizedDepartment) {
+      return res.status(400).json({ error: "Please select a valid academic department." });
+    }
+    if (isSubAdmin && departmentGroup(normalizedDepartment) !== departmentGroup(req.auth.department)) {
+      return res.status(403).json({ error: "Department Sub-Admins cannot transfer students to another department." });
+    }
+
+    const rawName = Object.hasOwn(body, "full_name") ? body.full_name : existing.full_name;
+    const normalizedName = String(rawName || "").trim().replace(/\s+/g, " ");
+    if (!normalizedName) {
+      return res.status(400).json({ error: "Student full name is required." });
+    }
+
+    const rawStudentNumber = Object.hasOwn(body, "student_number")
+      ? body.student_number
+      : existing.student_number;
+    const trimmedNumberInput = String(rawStudentNumber || "").trim();
+    let sanitizedStudentNumber = null;
+    if (trimmedNumberInput) {
+      sanitizedStudentNumber = isDepEdDepartment(normalizedDepartment)
+        ? trimmedNumberInput.replace(/\D/g, "")
+        : sanitizeCollegeStudentId(trimmedNumberInput);
+      if (isDepEdDepartment(normalizedDepartment) && !isValidDepEdLrn(sanitizedStudentNumber)) {
+        return res.status(400).json({
+          error: "DepEd Learner Reference Number (LRN) for Elementary to Senior High School must be exactly 12 digits.",
+        });
+      }
+      if (isCollegeDepartment(normalizedDepartment) && !isValidCollegeStudentId(sanitizedStudentNumber)) {
+        return res.status(400).json({
+          error: "College Student ID No. must be 5–20 alphanumeric/hyphen characters (e.g., 2026-00101).",
+        });
+      }
+      const duplicateOwner = await getAsync(
+        `SELECT student_id, full_name
+         FROM students
+         WHERE LOWER(TRIM(COALESCE(student_number, ''))) = LOWER(TRIM(?))
+           AND student_id != ?
+         LIMIT 1`,
+        [sanitizedStudentNumber, studentId],
+      );
+      if (duplicateOwner) {
+        return res.status(409).json({
+          error: `Student ID / LRN ${sanitizedStudentNumber} is already assigned to ${duplicateOwner.full_name}.`,
+        });
+      }
+    } else {
+      return res.status(400).json({
+        error: isDepEdDepartment(normalizedDepartment)
+          ? "DepEd Learner Reference Number (LRN) is required."
+          : "College Student ID No. is required.",
+      });
+    }
+
+    const rawContactInput = Object.hasOwn(body, "contactNo")
+      ? body.contactNo
+      : Object.hasOwn(body, "contact_number")
+        ? body.contact_number
+        : existing.contactNo;
+    const normalizedContact = normalizeContactNumberInput(rawContactInput);
+    if (!normalizedContact.valid) {
+      return res.status(400).json({
+        error: `Contact number must contain up to ${CONTACT_NUMBER_MAX_DIGITS} digits only.`,
+      });
+    }
+    const nextContactNo = normalizedContact.provided ? (normalizedContact.value || "") : String(existing.contactNo || "");
+
+    const rawEmail = Object.hasOwn(body, "email") ? body.email : existing.email;
+    const nextEmail = String(rawEmail || "").trim();
+    if (nextEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+      return res.status(400).json({ error: "Please enter a valid student email address." });
+    }
+
+    const rawEnrollment = Object.hasOwn(body, "enrollment_status")
+      ? body.enrollment_status
+      : existing.enrollment_status || "Active";
+    const nextEnrollmentStatus = normalizeStudentEnrollmentStatus(rawEnrollment, "");
+    if (!nextEnrollmentStatus) {
+      return res.status(400).json({ error: "Enrollment status must be Active, Inactive, or Graduated." });
+    }
+
+    const nextGender = String(Object.hasOwn(body, "gender") ? body.gender : (existing.gender || "")).trim();
+    const nextYearLevel = String(Object.hasOwn(body, "year_level") ? body.year_level : (existing.year_level || "")).trim();
+    const nextSection = String(Object.hasOwn(body, "section") ? body.section : (existing.section || "")).trim();
+    const nextStrand = normalizedDepartment === "Senior High School"
+      ? normalizeShsStrandValue(
+        Object.hasOwn(body, "strand") ? body.strand : (existing.strand || ""),
+        nextSection,
+      )
+      : "";
+    const nextGuardian = String(
+      Object.hasOwn(body, "guardian_name") ? body.guardian_name : (existing.guardian_name || ""),
+    ).trim();
+    const nextAddress = String(
+      Object.hasOwn(body, "address") ? body.address : (existing.address || ""),
+    ).trim();
+
+    const nextValues = {
+      student_number: sanitizedStudentNumber,
+      full_name: normalizedName,
+      gender: nextGender,
+      department: normalizedDepartment,
+      year_level: nextYearLevel,
+      strand: nextStrand,
+      section: nextSection,
+      contactNo: nextContactNo,
+      email: nextEmail,
+      guardian_name: nextGuardian,
+      address: nextAddress,
+      enrollment_status: nextEnrollmentStatus,
+    };
+
+    const trackFields = [
+      ["full_name", existing.full_name, nextValues.full_name],
+      ["student_number", existing.student_number, nextValues.student_number],
+      ["gender", existing.gender, nextValues.gender],
+      ["department", existing.department, nextValues.department],
+      ["year_level", existing.year_level, nextValues.year_level],
+      ["strand", existing.strand, nextValues.strand],
+      ["section", existing.section, nextValues.section],
+      ["contactNo", existing.contactNo, nextValues.contactNo],
+      ["email", existing.email, nextValues.email],
+      ["guardian_name", existing.guardian_name, nextValues.guardian_name],
+      ["address", existing.address, nextValues.address],
+      ["enrollment_status", existing.enrollment_status || "Active", nextValues.enrollment_status],
+    ];
+    const changedFieldNames = trackFields
+      .filter(([, prevVal, nextVal]) => String(prevVal || "").trim() !== String(nextVal || "").trim())
+      .map(([field]) => field);
+
+    await runAsync("BEGIN IMMEDIATE");
+    try {
+      await runAsync(
+        `UPDATE students
+         SET student_number = ?,
+             full_name = ?,
+             gender = ?,
+             department = ?,
+             year_level = ?,
+             strand = ?,
+             section = ?,
+             contactNo = ?,
+             email = ?,
+             guardian_name = ?,
+             address = ?,
+             enrollment_status = ?
+         WHERE student_id = ?`,
+        [
+          nextValues.student_number,
+          nextValues.full_name,
+          nextValues.gender,
+          nextValues.department,
+          nextValues.year_level,
+          nextValues.strand,
+          nextValues.section,
+          nextValues.contactNo,
+          nextValues.email,
+          nextValues.guardian_name,
+          nextValues.address,
+          nextValues.enrollment_status,
+          studentId,
+        ],
+      );
+
+      await syncStudentIdentitySnapshots(studentId, nextValues);
+      await runAsync("COMMIT");
+    } catch (txErr) {
+      await runAsync("ROLLBACK").catch(() => {});
+      throw txErr;
+    }
+
+    bumpDbReadEpoch();
+
+    const updated = await getAsync("SELECT * FROM students WHERE student_id = ?", [studentId]);
+    const hasCases = updated ? await checkStudentHasCases(updated) : false;
+
+    if (changedFieldNames.length > 0 && updated) {
+      await insertActivityLog(
+        getActor(req),
+        "edit",
+        `Student: ${updated.full_name} (${updated.student_number || updated.student_id}) — ${updated.department}`,
+        `Updated student profile fields: ${changedFieldNames.join(", ")}`,
+      );
+    }
+
+    return res.json({
+      success: true,
+      message: "Student profile updated successfully.",
+      changedFields: changedFieldNames,
+      student: updated
+        ? {
+          ...updated,
+          contact_number: updated.contactNo || "",
+          enrollment_status: String(updated.enrollment_status || "").trim() || "Active",
+          photo_url: updated.profile_photo
+            ? `/api/students/${studentId}/photo?v=${encodeURIComponent(updated.profile_photo)}`
+            : null,
+          has_cases: hasCases,
+        }
+        : null,
+    });
+  } catch (error) {
+    console.error("PUT /api/students/:studentId failed:", error);
+    if (error?.message?.includes("UNIQUE constraint failed")) {
+      return res.status(409).json({ error: "That Student ID / LRN is already in use by another student." });
+    }
+    return res.status(500).json({
+      error: error instanceof Error ? error.message : "Failed to update student profile.",
     });
   }
 });
@@ -7706,11 +8486,12 @@ app.get("/api/dashboard/violation-severity-counts", async (req, res) => {
   }
 });
 
-const computeStudentViolationCountLookup = async (whereClause) => {
+const computeStudentViolationCountLookup = async (whereClause, params = []) => {
   const rows = await allAsync(
     `SELECT violation_id, student_id, LOWER(TRIM(COALESCE(student_number, ''))) AS norm_num
      FROM violations vcnt
      WHERE ${whereClause}`,
+    params,
   );
   const byId = new Map();
   const byNum = new Map();
@@ -7745,13 +8526,45 @@ const computeStudentViolationCountLookup = async (whereClause) => {
   };
 };
 
+const applyDrilldownPaginationAndSearch = (result, req) => {
+  if (!result || !Array.isArray(result.records)) return result;
+  if (result.page !== undefined && result.limit !== undefined) return result;
+  const searchParam = String(req.query.search || "").trim().toLowerCase();
+  const rawLimit = req.query.limit !== undefined ? Number.parseInt(String(req.query.limit), 10) : NaN;
+  const isPaginated = Number.isFinite(rawLimit) && rawLimit > 0;
+  let records = result.records;
+  if (searchParam) {
+    const tokens = searchParam.split(/\s+/).filter(Boolean).slice(0, 4);
+    records = records.filter((r) => {
+      const hay = `${r.full_name || ""} ${r.student_number || ""} ${r.department || ""} ${r.year_level || ""} ${r.strand || ""} ${r.section || ""} ${r.violation_type || ""} ${r.specific_violation || ""} ${r.sanction || ""} ${r.status || ""} ${r.details || ""}`.toLowerCase();
+      return tokens.every((t) => hay.includes(t));
+    });
+  }
+  const totalCount = records.length;
+  if (!isPaginated) {
+    return searchParam ? { ...result, totalCount, records } : result;
+  }
+  const limit = Math.min(Math.max(rawLimit, 1), 250);
+  const totalPages = Math.max(1, Math.ceil(totalCount / limit));
+  const page = Math.min(Math.max(Number.parseInt(String(req.query.page || "1"), 10) || 1, 1), totalPages);
+  const offset = (page - 1) * limit;
+  return {
+    ...result,
+    totalCount,
+    page,
+    limit,
+    totalPages,
+    records: records.slice(offset, offset + limit),
+  };
+};
+
 app.get("/api/dashboard/drilldown", async (req, res) => {
   try {
     return await sendCachedOrComputeJson(
       "dashboard_drilldown",
       req,
       res,
-      async () => {
+      async () => applyDrilldownPaginationAndSearch(await (async () => {
         const scope = String(req.query.scope || "").toLowerCase().trim();
         const value = String(req.query.value || "").trim();
         const schoolYearCtx = await resolveRequestedSchoolYear(req);
@@ -7773,8 +8586,24 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
 
         // ── Drill down into Enrolled Students (by department) ──
         if (scope === "enrolled" || (scope === "category" && value.toLowerCase().includes("enrolled"))) {
+          const searchParam = String(req.query.search || "").trim();
+          const rawLimit = req.query.limit !== undefined ? Number.parseInt(String(req.query.limit), 10) : NaN;
+          const isPaginated = Number.isFinite(rawLimit) && rawLimit > 0;
+          const enrolledConditions = [
+            "UPPER(COALESCE(s.student_number, '')) NOT LIKE 'OFFICER-%'",
+            "NULLIF(TRIM(COALESCE(s.full_name, '')), '') IS NOT NULL",
+            "LOWER(COALESCE(NULLIF(TRIM(s.enrollment_status), ''), 'active')) = 'active'",
+          ];
           const params = [];
-          let sql = `
+          if (deptFilterValues.length > 0) {
+            enrolledConditions.push(`LOWER(TRIM(COALESCE(s.department, ''))) IN(${deptPlaceholders})`);
+            params.push(...deptFilterValues);
+          }
+          if (searchParam) {
+            appendStudentSearchConditions(enrolledConditions, params, searchParam, "s");
+          }
+          const enrolledWhere = `WHERE ${enrolledConditions.join(" AND ")}`;
+          const baseSql = `
         SELECT
           s.student_id AS id,
         s.student_id,
@@ -7792,17 +8621,57 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
       'Enrolled Student' AS violation_type,
         'Student' AS record_type
         FROM students s
-        WHERE UPPER(COALESCE(s.student_number, '')) NOT LIKE 'OFFICER-%'
-          AND NULLIF(TRIM(COALESCE(s.full_name, '')), '') IS NOT NULL
-          AND LOWER(COALESCE(NULLIF(TRIM(s.enrollment_status), ''), 'active')) = 'active'
-        `;
-          if (deptFilterValues.length > 0) {
-            sql += ` AND LOWER(TRIM(COALESCE(s.department, ''))) IN(${deptPlaceholders})`;
-            params.push(...deptFilterValues);
+        ${enrolledWhere}
+        ORDER BY datetime(s.created_at) DESC, s.full_name ASC`;
+
+          if (isPaginated) {
+            const limit = Math.min(Math.max(rawLimit, 1), 250);
+            const countRow = await getAsync(`SELECT COUNT(*) AS count FROM students s ${enrolledWhere}`, params);
+            const totalCount = Number(countRow?.count || 0);
+            const totalPages = Math.max(1, Math.ceil(totalCount / limit));
+            const page = Math.min(Math.max(Number.parseInt(String(req.query.page || "1"), 10) || 1, 1), totalPages);
+            const offset = (page - 1) * limit;
+            const rawRows = await allAsync(`${baseSql} LIMIT ? OFFSET ?`, [...params, limit, offset]);
+            let countForStudent = () => 0;
+            if (rawRows.length > 0) {
+              const pIds = [...new Set(rawRows.map((r) => Number(r.student_id)).filter((id) => Number.isInteger(id) && id > 0))];
+              const pNums = [...new Set(rawRows.map((r) => String(r.student_number || "").trim().toLowerCase()).filter((n) => n && n !== "n/a"))];
+              const subClauses = [];
+              const subParams = [];
+              if (pIds.length > 0) {
+                subClauses.push(`vcnt.student_id IN (${pIds.map(() => "?").join(", ")})`);
+                subParams.push(...pIds);
+              }
+              if (pNums.length > 0) {
+                subClauses.push(`LOWER(TRIM(vcnt.student_number)) IN (${pNums.map(() => "?").join(", ")})`);
+                subParams.push(...pNums);
+              }
+              if (subClauses.length > 0) {
+                countForStudent = await computeStudentViolationCountLookup(
+                  `(${buildActiveUnresolvedViolationClause("vcnt")}) AND (${subClauses.join(" OR ")})`,
+                  subParams,
+                );
+              }
+            }
+            const rows = rawRows.map((row) => ({
+              ...row,
+              violation_count: countForStudent(row.student_id, row.student_number),
+            }));
+            return {
+              scope: "enrolled",
+              department: normalizedDept || "All Departments",
+              title: `${normalizedDept || "Institutional"} — Enrolled Students`,
+              recordType: "student",
+              totalCount,
+              page,
+              limit,
+              totalPages,
+              records: rows,
+            };
           }
-          sql += ` ORDER BY datetime(s.created_at) DESC, s.full_name ASC`;
+
           const [rawRows, countForStudent] = await Promise.all([
-            allAsync(sql, params),
+            allAsync(baseSql, params),
             computeStudentViolationCountLookup(buildActiveUnresolvedViolationClause("vcnt")),
           ]);
           const rows = rawRows.map((row) => ({
@@ -8210,7 +9079,7 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
           totalCount: rows.length,
           records: rows,
         };
-      },
+      })(), req),
       ["violations", "students", "complaints", "investigations", "analytics"],
     );
   } catch (error) {
@@ -10025,11 +10894,26 @@ app.get("/api/admin/database-info", async (req, res) => {
   }
   try {
     const stats = fs.statSync(DB_PATH);
+    const studentCountRow = await getAsync(
+      `SELECT
+         COUNT(*) AS totalCount,
+         SUM(
+           CASE
+             WHEN UPPER(COALESCE(student_number, '')) NOT LIKE 'OFFICER-%'
+               AND NULLIF(TRIM(COALESCE(full_name, '')), '') IS NOT NULL
+               AND LOWER(COALESCE(NULLIF(TRIM(enrollment_status), ''), 'active')) = 'active'
+             THEN 1 ELSE 0
+           END
+         ) AS activeCount
+       FROM students`,
+    );
     res.json({
       sizeBytes: stats.size,
       sizeFormatted: `${(stats.size / (1024 * 1024)).toFixed(2)} MB`,
       lastModified: stats.mtime.toISOString(),
       filename: path.basename(DB_PATH),
+      activeStudentCount: Number(studentCountRow?.activeCount || 0),
+      totalStudentCount: Number(studentCountRow?.totalCount || 0),
     });
   } catch (error) {
     console.error("Failed to get database info:", error);
@@ -12040,6 +12924,25 @@ app.post("/api/complaints", (req, res, next) => {
 app.post("/api/complaints/:complaintId/evidence", (req, res, next) => {
   complaintEvidenceUpload.array("evidence", 10)(req, res, (error) => {
     if (error) {
+      const status = error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE" ? 413 : 400;
+      res.status(status).json({
+        error: error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE"
+          ? "Each evidence file must be 10 MB or smaller."
+          : error instanceof multer.MulterError && error.code === "LIMIT_FILE_COUNT"
+            ? "An investigation can include up to 10 evidence files per upload."
+            : error.message || "Could not process investigation evidence.",
+      });
+      return;
+    }
+    next();
+  });
+}, async (req, res) => {
+  try {
+    const complaintId = Number(req.params.complaintId);
+    if (!Number.isInteger(complaintId) || complaintId < 1) {
+      return res.status(400).json({ error: "A valid complaint ID is required." });
+    }
+    const complaint = await getAsync(
       `SELECT c.complainant_department, s.department AS student_department
        FROM complaints c
        LEFT JOIN students s ON s.student_id = c.student_id

@@ -1,0 +1,321 @@
+{
+  "generatedAt": "2026-12-03T19:35:45.798Z",
+  "standard": "ISO/IEC 25010:2011 (8 Core Characteristics) + ISO/IEC 25010:2023 Safety",
+  "overallCore8": {
+    "scorePercent": 95.8,
+    "numeric": 4.83,
+    "label": "Highly Acceptable"
+  },
+  "overallWithSafety9": {
+    "scorePercent": 96.3,
+    "numeric": 4.85,
+    "label": "Highly Acceptable"
+  },
+  "suites": {
+    "eslintOk": true,
+    "tscOk": true,
+    "rulesOk": true,
+    "diagnosticsOk": true,
+    "dpapiOk": true,
+    "capabilitiesOk": true,
+    "capabilitiesSummary": {
+      "passed": 24,
+      "total": 24,
+      "scorePercent": 100
+    },
+    "electronSmoke": {
+      "ok": true,
+      "totalDurationMs": 96,
+      "endpointsPassed": 11,
+      "endpointsTotal": 11,
+      "dbChecksPassed": 15,
+      "dbChecksTotal": 15,
+      "capturedRuntimeErrorsCount": 0,
+      "stderrCount": 0,
+      "stderrLines": [],
+      "dpapiOrSqlCipherWarnings": [],
+      "totpResetLines": []
+    },
+    "scale15k": {
+      "ok": true,
+      "studentsCounted": 15090,
+      "violationsCounted": 20043,
+      "searchEp": {
+        "status": 200,
+        "coldMs": 72.53,
+        "warmMs": 9.76,
+        "bytes": 6969
+      },
+      "studentsPageEp": {
+        "status": 200,
+        "coldMs": 27.69,
+        "warmMs": 71.08,
+        "bytes": 22522
+      },
+      "drillEnrolledEp": {
+        "status": 200,
+        "coldMs": 42.96,
+        "warmMs": 3.64,
+        "bytes": 17419
+      },
+      "notifSummaryEp": {
+        "status": 200,
+        "coldMs": 54.37,
+        "warmMs": 4.4,
+        "bytes": 163
+      },
+      "bulk20kMs": 1410.7,
+      "inserted20k": 20000
+    }
+  },
+  "dimensions": [
+    {
+      "id": "functional_suitability",
+      "title": "1. Functional Suitability",
+      "subCharacteristics": "Completeness, Correctness, Appropriateness",
+      "passed": 4,
+      "total": 4,
+      "scorePercent": 100,
+      "likert": 5,
+      "verdict": "Highly Acceptable",
+      "checks": [
+        {
+          "name": "Business rule regression suite (DepEd LRN, College ID, CASE-GO, TOTP, Archive)",
+          "status": "PASS",
+          "evidence": "8/8 rule checks passed in isolated SQLite sandbox"
+        },
+        {
+          "name": "Functional E2E workflows (Cap A1–A6: intake, encrypted vault, 3+ resolutions, audit chain)",
+          "status": "PASS",
+          "evidence": "A1–A6 6/6 checks passed"
+        },
+        {
+          "name": "Desktop diagnostics functional & DB schema checks",
+          "status": "PASS",
+          "evidence": "33/33 integration & schema checks passed"
+        },
+        {
+          "name": "Robust 5-layer PDF watermark & document verification pipeline",
+          "status": "PASS",
+          "evidence": "pdfWatermark.ts + /api/pdf-verifications ledger active"
+        }
+      ]
+    },
+    {
+      "id": "performance_efficiency",
+      "title": "2. Performance Efficiency",
+      "subCharacteristics": "Time Behavior, Resource Utilization, Capacity (>5,000–15,000+ Students)",
+      "passed": 4,
+      "total": 4,
+      "scorePercent": 100,
+      "likert": 5,
+      "verdict": "Highly Acceptable",
+      "checks": [
+        {
+          "name": "5,000-student bulk import & 25-worker concurrency SLAs (Cap C1–C3)",
+          "status": "PASS",
+          "evidence": "5k import=139ms (35971.2 rows/s), boot=1002.8ms"
+        },
+        {
+          "name": "Above-5k Scale: Paginated /api/students & drilldown at 15,090 students / 20,043 violations",
+          "status": "PASS",
+          "evidence": "students(p1/50)=27.69ms/71.08ms (22.0KB); drilldown(p1/50)=42.96ms"
+        },
+        {
+          "name": "Above-5k Scale: Sub-100ms student quick lookup & 20,000-row chunked bulk import",
+          "status": "PASS",
+          "evidence": "search=72.53ms cold / 9.76ms warm; 20k chunked import=1410.7ms"
+        },
+        {
+          "name": "Resource utilization: byte-bounded server LRU cache & trimmed production bundle",
+          "status": "PASS",
+          "evidence": "LRU cap=48MB; dist/assets=4.95MB, entryJS=165.0KB, woff2=357.5KB, legacy .woff=0B"
+        }
+      ]
+    },
+    {
+      "id": "compatibility",
+      "title": "3. Compatibility",
+      "subCharacteristics": "Co-existence, Interoperability",
+      "passed": 3,
+      "total": 3,
+      "scorePercent": 100,
+      "likert": 5,
+      "verdict": "Highly Acceptable",
+      "checks": [
+        {
+          "name": "Multi-format institutional data interoperability (SQLite, XLSX, DOCX, PDF)",
+          "status": "PASS",
+          "evidence": "parse-sqlite + xlsx + docx + mammoth + jspdf/autotable integrated"
+        },
+        {
+          "name": "Dual Electron offline file:// bridge & HTTP LAN server co-existence",
+          "status": "PASS",
+          "evidence": "Electron file:// bridge & loopback Express IPC verified"
+        },
+        {
+          "name": "Cross-device DPAPI + portable AES-256-GCM credential interoperability",
+          "status": "PASS",
+          "evidence": "test-dpapi-electron.mjs passed"
+        }
+      ]
+    },
+    {
+      "id": "usability",
+      "title": "4. Usability (Interaction Capability)",
+      "subCharacteristics": "Recognizability, Learnability, Operability, Error Protection, UI Aesthetics, Accessibility",
+      "passed": 3,
+      "total": 3,
+      "scorePercent": 100,
+      "likert": 5,
+      "verdict": "Highly Acceptable",
+      "checks": [
+        {
+          "name": "Accessible semantics & keyboard navigation coverage across React UI",
+          "status": "PASS",
+          "evidence": "1134 aria-*/role=/alt= attributes across 161 TS/TSX files; Ctrl+K command palette active"
+        },
+        {
+          "name": "Visual hierarchy, typography legibility (>=12px), and pagination craft",
+          "status": "PASS",
+          "evidence": "12 workspaces enforce TablePagination; >=12px table floor & >=36px hit targets"
+        },
+        {
+          "name": "User error protection & draft preservation",
+          "status": "PASS",
+          "evidence": "Strict ID/LRN HTTP 400 validation + localStorage complaint draft autosave"
+        }
+      ]
+    },
+    {
+      "id": "reliability",
+      "title": "5. Reliability",
+      "subCharacteristics": "Maturity, Availability, Fault Tolerance, Recoverability",
+      "passed": 3,
+      "total": 3,
+      "scorePercent": 100,
+      "likert": 5,
+      "verdict": "Highly Acceptable",
+      "checks": [
+        {
+          "name": "Database integrity, WAL journal readiness & rolling recovery snapshots",
+          "status": "PASS",
+          "evidence": "PRAGMA quick_check OK + WAL checkpoint & rolling snapshot lifecycle"
+        },
+        {
+          "name": "Encrypted backup tamper resistance & hot live restore (Cap D1)",
+          "status": "PASS",
+          "evidence": "AES-256-GCM wrong-password & ciphertext tamper rejected (401); live restore passed"
+        },
+        {
+          "name": "Fault tolerance against unrecoverable cross-device TOTP secrets & oversized uploads",
+          "status": "PASS",
+          "evidence": "Cross-device DPAPI reset self-heals on boot; Multer enforces 10MB/file limits"
+        }
+      ]
+    },
+    {
+      "id": "security",
+      "title": "6. Security",
+      "subCharacteristics": "Confidentiality, Integrity, Non-repudiation, Accountability, Authenticity",
+      "passed": 3,
+      "total": 3,
+      "scorePercent": 100,
+      "likert": 5,
+      "verdict": "Highly Acceptable",
+      "checks": [
+        {
+          "name": "Zero auth bypass, RBAC isolation, SQLi/XSS/Traversal & P2P PIN defenses (Cap B1–B8)",
+          "status": "PASS",
+          "evidence": "B1–B8 8/8 adversarial security checks passed"
+        },
+        {
+          "name": "Immutable SHA-256 audit hash chain & SQLite trigger enforcement",
+          "status": "PASS",
+          "evidence": "917+ audit chain rows & 2 immutable SQLite BEFORE UPDATE/DELETE triggers verified"
+        },
+        {
+          "name": "Electron renderer sandboxing & cryptographic vault key separation",
+          "status": "PASS",
+          "evidence": "sandbox=true, contextIsolation=true, nodeIntegration=false across Electron windows"
+        }
+      ]
+    },
+    {
+      "id": "maintainability",
+      "title": "7. Maintainability",
+      "subCharacteristics": "Modularity, Reusability, Analysability, Modifiability, Testability",
+      "passed": 2,
+      "total": 3,
+      "scorePercent": 66.7,
+      "likert": 3.67,
+      "verdict": "Acceptable",
+      "checks": [
+        {
+          "name": "Zero ESLint errors & clean TypeScript compilation (tsc --noEmit)",
+          "status": "PASS",
+          "evidence": "ESLint=0 errors, tsc=0 errors"
+        },
+        {
+          "name": "Modular workspace architecture & automated regression testability",
+          "status": "PASS",
+          "evidence": "11 workspaces, 39 shared libs, 5 automated test harnesses"
+        },
+        {
+          "name": "Monolith size discipline advisory (backend <= 8,000 LOC & stylesheet <= 15,000 LOC)",
+          "status": "ADVISORY",
+          "evidence": "Honest advisory: server.js=18,337 LOC, src/styles.css=29,222 LOC (recommend progressive route/CSS extraction)"
+        }
+      ]
+    },
+    {
+      "id": "portability",
+      "title": "8. Portability (Flexibility)",
+      "subCharacteristics": "Adaptability, Installability, Replaceability",
+      "passed": 3,
+      "total": 3,
+      "scorePercent": 100,
+      "likert": 5,
+      "verdict": "Highly Acceptable",
+      "checks": [
+        {
+          "name": "Clean zero-PII install seed DB & baseline handbooks ready for fresh machines",
+          "status": "PASS",
+          "evidence": "seed-sqlite.db (516KB): 0 accounts/students/cases, 2 markdown handbook baselines"
+        },
+        {
+          "name": "Environment-isolated desktop cold startup (electron . --smoke-test)",
+          "status": "PASS",
+          "evidence": "Cold smoke=96ms, 11/11 APIs, 15/15 DB checks, 0 stderr"
+        },
+        {
+          "name": "Path & environment configurability (SVMS_DB_PATH, SVMS_DIST_DIR, SVMS_EVIDENCE_DIR)",
+          "status": "PASS",
+          "evidence": "All storage paths externally configurable without rebuild"
+        }
+      ]
+    },
+    {
+      "id": "safety",
+      "title": "9. Safety (ISO/IEC 25010:2023 Extension)",
+      "subCharacteristics": "Operational Constraint, Risk Identification, Fail-Safe Student Privacy",
+      "passed": 2,
+      "total": 2,
+      "scorePercent": 100,
+      "likert": 5,
+      "verdict": "Highly Acceptable",
+      "checks": [
+        {
+          "name": "Anonymous Informant isolation (0 student PII records generated)",
+          "status": "PASS",
+          "evidence": "A3 verified anonymous reporting logs complaint without creating student records"
+        },
+        {
+          "name": "OS screen-capture lock & role-masked student identifiers",
+          "status": "PASS",
+          "evidence": "Electron setContentProtection enabled by default + maskStudentNumbers privacy flag"
+        }
+      ]
+    }
+  ]
+}

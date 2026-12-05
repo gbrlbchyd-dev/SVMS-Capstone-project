@@ -8,6 +8,7 @@ import {
   Download,
   FileWarning,
   LoaderCircle,
+  Pencil,
   RotateCcw,
   Search,
   UserRound,
@@ -1288,6 +1289,18 @@ export default function DepartmentRosterWorkspace({
                                   <RowActionMenu
                                     ariaLabel={`More actions for ${student.full_name}`}
                                     items={[
+                                      {
+                                        key: "edit-profile",
+                                        label: "Edit Student Profile",
+                                        icon: <Pencil size={14} aria-hidden="true" />,
+                                        hidden: student.student_id == null,
+                                        onSelect: () => {
+                                          if (student.student_id == null) return;
+                                          navigate(`${profilePathPrefix}/${student.student_id}`, {
+                                            state: { ...student, returnTo, openEditProfile: true },
+                                          });
+                                        },
+                                      },
                                       {
                                         key: "log-violation",
                                         label: "Student Violations",

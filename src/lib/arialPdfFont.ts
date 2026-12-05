@@ -27,14 +27,26 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
+function isValidFontPayload(buffer: ArrayBuffer, contentType: string | null): boolean {
+  if (buffer.byteLength < 1024) return false;
+  if (contentType && /text\/html/i.test(contentType)) return false;
+  const view = new Uint8Array(buffer, 0, 4);
+  const tag = String.fromCharCode(view[0], view[1], view[2], view[3]);
+  const isTrueType = view[0] === 0x00 && view[1] === 0x01 && view[2] === 0x00 && view[3] === 0x00;
+  return isTrueType || tag === "OTTO" || tag === "true" || tag === "ttcf";
+}
+
 async function fetchFontBase64(vfsName: string): Promise<string> {
-  const candidates = [`./fonts/pdf/${vfsName}`, `/api/assets/pdf-font/${vfsName}`];
+  const isFileProtocol = typeof window !== "undefined" && window.location.protocol === "file:";
+  const candidates = isFileProtocol
+    ? [`./fonts/pdf/${vfsName}`, `/api/assets/pdf-font/${vfsName}`]
+    : [`/fonts/pdf/${vfsName}`, `/api/assets/pdf-font/${vfsName}`, `./fonts/pdf/${vfsName}`];
   for (const url of candidates) {
     try {
       const response = await fetch(url);
       if (response.ok) {
         const buffer = await response.arrayBuffer();
-        if (buffer.byteLength > 0) {
+        if (isValidFontPayload(buffer, response.headers.get("content-type"))) {
           return arrayBufferToBase64(buffer);
         }
       }

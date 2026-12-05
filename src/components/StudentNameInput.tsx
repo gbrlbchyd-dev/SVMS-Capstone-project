@@ -40,6 +40,8 @@ interface StudentNameInputProps<T extends StudentNameInputOption> {
   placeholder?: string;
   inputClassName?: string;
   students: T[];
+  serverSearch?: boolean;
+  serverSearchDepartment?: string;
   maskStudentNumbers?: boolean;
   maxLength?: number;
   isValidValue?: (value: string) => boolean;
@@ -52,6 +54,8 @@ export default function StudentNameInput<T extends StudentNameInputOption>({
   placeholder = "Click or type student name / ID to auto-fill...",
   inputClassName = "rpt-input",
   students,
+  serverSearch = false,
+  serverSearchDepartment,
   maskStudentNumbers = false,
   maxLength,
   isValidValue,
@@ -63,7 +67,10 @@ export default function StudentNameInput<T extends StudentNameInputOption>({
   const [isOpen, setIsOpen] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [remoteStudents, setRemoteStudents] = useState<T[]>([]);
+  const [remoteFailed, setRemoteFailed] = useState(false);
   const closeTimerRef = useRef<number | null>(null);
+  const useRemoteSearch = (serverSearch || students.length >= 1000) && !remoteFailed;
 
   const openList = () => {
     if (closeTimerRef.current !== null) {
@@ -96,7 +103,33 @@ export default function StudentNameInput<T extends StudentNameInputOption>({
     };
   }, []);
 
+  useEffect(() => {
+    if (!useRemoteSearch || !isOpen) return;
+    const q = search.trim();
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      const params = new URLSearchParams({ limit: "25" });
+      if (q) params.set("q", q);
+      if (serverSearchDepartment) params.set("department", serverSearchDepartment);
+      fetch(`/api/students/search?${params.toString()}`, { cache: "no-store", signal: controller.signal })
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+        .then((rows) => {
+          if (Array.isArray(rows)) setRemoteStudents(rows as T[]);
+        })
+        .catch(() => {
+          if (!controller.signal.aborted && students.length > 0) {
+            setRemoteFailed(true);
+          }
+        });
+    }, q ? 140 : 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [useRemoteSearch, serverSearchDepartment, isOpen, search, students.length]);
+
   const matchingStudents = useMemo(() => {
+    if (useRemoteSearch) return remoteStudents.slice(0, 25);
     const q = (isOpen ? search : value).trim().toLowerCase();
     if (!q) return students.slice(0, 25);
     return students
@@ -115,17 +148,18 @@ export default function StudentNameInput<T extends StudentNameInputOption>({
         );
       })
       .slice(0, 25);
-  }, [students, search, value, isOpen]);
+  }, [useRemoteSearch, remoteStudents, students, search, value, isOpen]);
 
   const matchedRecord = useMemo(() => {
     const trimmed = value.trim().toLowerCase();
     if (!trimmed) return null;
+    const pool = useRemoteSearch && remoteStudents.length > 0 ? remoteStudents : students;
     return (
-      students.find(
+      pool.find(
         (s) => (s.full_name || "").trim().toLowerCase() === trimmed,
       ) || null
     );
-  }, [students, value]);
+  }, [useRemoteSearch, remoteStudents, students, value]);
 
   const selectStudent = (student: T) => {
     const fullName = student.full_name || "";

@@ -202,6 +202,14 @@ const downloadReplacementKey = (key: string, username: string) => {
 
 const preloadDashboardRoute = (route: string): Promise<void> => preloadRouteModule(route);
 
+const normalizeAttemptIdentifier = (raw: string) => {
+  const trimmed = raw.trim();
+  return trimmed.includes("@") ? trimmed.toLowerCase() : trimmed;
+};
+
+const buildAttemptKey = (role: "admin" | "sub_admin", identifier: string) =>
+  `${role}:${normalizeAttemptIdentifier(identifier) || "__active__"}`;
+
 const App: React.FC = () => {
   const navigate = useNavigate();
 
@@ -342,9 +350,7 @@ const App: React.FC = () => {
     return () => { cancelled = true; };
   }, []);
 
-  const normalizedLoginIdentifier = loginEmail.trim().toLowerCase();
-  const buildAttemptKey = (role: "admin" | "sub_admin", identifier: string) =>
-    `${role}:${identifier.trim().toLowerCase() || "__active__"}`;
+  const normalizedLoginIdentifier = normalizeAttemptIdentifier(loginEmail);
 
   const activeAttemptStatus = (() => {
     if (normalizedLoginIdentifier) {
@@ -814,7 +820,7 @@ const App: React.FC = () => {
             ...prev,
             [trackerKey]: {
               role: loginRole,
-              identifier: loginEmail.trim().toLowerCase(),
+              identifier: normalizeAttemptIdentifier(loginEmail),
               failedAttempts: Number(errData.failedAttempts || maxAttempts),
               maxAttempts,
               attemptsRemaining: 0,
@@ -851,7 +857,7 @@ const App: React.FC = () => {
               ...prev,
               [trackerKey]: {
                 role: loginRole,
-                identifier: loginEmail.trim().toLowerCase(),
+                identifier: normalizeAttemptIdentifier(loginEmail),
                 failedAttempts: failed,
                 maxAttempts,
                 attemptsRemaining: remaining,

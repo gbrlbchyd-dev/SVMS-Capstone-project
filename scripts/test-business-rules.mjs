@@ -320,6 +320,126 @@ async function main() {
       return `Assigned ${ref}`;
     });
 
+    // 4b. Super Admin & Sub-Admin Student Profile Editing + Department Isolation
+    await runCheck("PUT /api/students/:id enforces Super Admin + Sub-Admin RBAC, validation & propagation", async () => {
+      assert(createdStudentId, "Missing test student from previous step");
+
+      // Super Admin updates full details cleanly
+      const superEdit = await fetch(`${BASE_URL}/api/students/${createdStudentId}`, {
+        method: "PUT",
+        headers: hdrs,
+        body: JSON.stringify({
+          student_number: "402615999222",
+          full_name: "Regression Edited Elem Student",
+          gender: "Female",
+          department: "Elementary",
+          year_level: "Grade 6",
+          section: "Mabini",
+          contactNo: "09171234567",
+          email: "elem.edited@example.edu.ph",
+          guardian_name: "Maria Santos",
+          address: "Alaminos, Laguna",
+          enrollment_status: "Active",
+        }),
+      });
+      assert.equal(superEdit.status, 200, `Expected HTTP 200 for Super Admin student edit, got ${superEdit.status}`);
+      const superData = await superEdit.json();
+      assert.equal(superData?.student?.full_name, "Regression Edited Elem Student");
+      assert.equal(superData?.student?.section, "Mabini");
+      assert.equal(superData?.student?.guardian_name, "Maria Santos");
+
+      // Linked violation snapshot should reflect updated student details
+      const detailsAfter = await (await fetch(`${BASE_URL}/api/students/${createdStudentId}/details`, { headers: hdrs })).json();
+      assert.equal(detailsAfter?.violations?.[0]?.full_name, "Regression Edited Elem Student");
+      assert.equal(detailsAfter?.violations?.[0]?.section, "Mabini");
+
+      // Invalid LRN rejected with 400; duplicate LRN rejected with 409
+      const badLrn = await fetch(`${BASE_URL}/api/students/${createdStudentId}`, {
+        method: "PUT",
+        headers: hdrs,
+        body: JSON.stringify({ full_name: "Bad LRN Test", department: "Elementary", student_number: "12345" }),
+      });
+      assert.equal(badLrn.status, 400, `Expected HTTP 400 for invalid DepEd LRN, got ${badLrn.status}`);
+
+      const dupLrn = await fetch(`${BASE_URL}/api/students/${createdStudentId}`, {
+        method: "PUT",
+        headers: hdrs,
+        body: JSON.stringify({ full_name: "Dup LRN Test", department: "Elementary", student_number: "402625999444" }),
+      });
+      assert.equal(dupLrn.status, 409, `Expected HTTP 409 for duplicate student LRN, got ${dupLrn.status}`);
+
+      // Sub-Admin session for Elementary (create temp active session on Elementary sub_admin)
+      const subDb = await new Promise((resolve, reject) => {
+        const conn = openSvmsDatabase(tmpDb, (err) => (err ? reject(err) : resolve(conn)));
+      });
+      let elemSub = await new Promise((resolve, reject) =>
+        subDb.get("SELECT id FROM sub_admin WHERE LOWER(department) LIKE '%elementary%' LIMIT 1", (e, r) => (e ? reject(e) : resolve(r))),
+      );
+      if (!elemSub) {
+        const salt = crypto.randomBytes(16).toString("hex");
+        const pwdHash = `scrypt$${salt}$${crypto.scryptSync("SubPass!2026", salt, 64).toString("hex")}`;
+        await new Promise((resolve, reject) =>
+          subDb.run(
+            `INSERT INTO sub_admin (employee_id, username, email, full_name, department, position, password)
+             VALUES (?, ?, ?, 'Elem Guidance SubAdmin', 'Elementary', 'Registered Guidance Counselor', ?)`,
+            [`EMP-ELEM-${Date.now()}`, `elemsub_${Date.now()}`, `elemsub_${Date.now()}@example.edu.ph`, pwdHash],
+            (e) => (e ? reject(e) : resolve()),
+          ),
+        );
+        elemSub = await new Promise((resolve, reject) =>
+          subDb.get("SELECT last_insert_rowid() AS id", (e, r) => (e ? reject(e) : resolve(r))),
+        );
+      }
+      const shsRow = await new Promise((resolve, reject) =>
+        subDb.get("SELECT student_id FROM students WHERE student_number = '402625999444' LIMIT 1", (e, r) => (e ? reject(e) : resolve(r))),
+      );
+      const subToken = `subrules-${crypto.randomBytes(8).toString("hex")}`;
+      const subHash = crypto.createHash("sha256").update(subToken).digest("hex");
+      await new Promise((resolve, reject) =>
+        subDb.run(
+          "INSERT INTO auth_sessions (session_hash, account_type, account_id, expires_at, recovery_acknowledged, ip_address, user_agent) VALUES (?, 'sub_admin', ?, ?, 1, '127.0.0.1', 'RulesSuite')",
+          [subHash, elemSub.id, new Date(Date.now() + 3600000).toISOString()],
+          (e) => (e ? reject(e) : resolve()),
+        ),
+      );
+      await new Promise((resolve) => subDb.close(resolve));
+
+      const subHdrs = { cookie: `svms_session=${subToken}`, "Content-Type": "application/json" };
+      const subOwnEdit = await fetch(`${BASE_URL}/api/students/${createdStudentId}`, {
+        method: "PUT",
+        headers: subHdrs,
+        body: JSON.stringify({
+          student_number: "402615999222",
+          full_name: "Elem SubAdmin Edited Student",
+          department: "Elementary",
+          year_level: "Grade 6",
+          section: "Bonifacio",
+        }),
+      });
+      assert.equal(subOwnEdit.status, 200, `Expected HTTP 200 for Elementary Sub-Admin own-dept edit, got ${subOwnEdit.status}`);
+
+      const subTransferAttempt = await fetch(`${BASE_URL}/api/students/${createdStudentId}`, {
+        method: "PUT",
+        headers: subHdrs,
+        body: JSON.stringify({
+          student_number: "402615999222",
+          full_name: "Cross Dept Blocked",
+          department: "College",
+        }),
+      });
+      assert.equal(subTransferAttempt.status, 403, `Expected HTTP 403 when Sub-Admin tries changing department, got ${subTransferAttempt.status}`);
+
+      if (shsRow?.student_id) {
+        const subCrossDept = await fetch(`${BASE_URL}/api/students/${shsRow.student_id}`, {
+          method: "PUT",
+          headers: subHdrs,
+          body: JSON.stringify({ full_name: "Unauthorized SHS Edit", department: "Senior High School", student_number: "402625999444" }),
+        });
+        assert.equal(subCrossDept.status, 403, `Expected HTTP 403 when Elementary Sub-Admin edits SHS student, got ${subCrossDept.status}`);
+      }
+      return "Verified Super Admin cross-dept edit, Sub-Admin own-dept edit & 403 isolation";
+    });
+
     // 5. Sub-Admin account deletion with historical activity_logs
     await runCheck("DELETE /api/admin-users/:id removes Sub-Admin with activity logs while preserving SHA-256 audit chain", async () => {
       const usersRes = await fetch(`${BASE_URL}/api/admin-users`, { headers: hdrs });
@@ -382,6 +502,21 @@ async function main() {
       const timeRes = await (await fetch(`${BASE_URL}/api/auth/time-sync`)).json();
       const serverNow = Number(timeRes.serverTimeMs || Date.now());
       const validCode = computeTotpAtMs(plainTotpSecret, serverNow);
+
+      // Uppercase variant of a lowercase username must be rejected, while email lookup remains case-insensitive
+      const wrongCaseLogin = await fetch(`${BASE_URL}/api/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: testUsername.toUpperCase(), password: restorePassword }),
+      });
+      assert.equal(wrongCaseLogin.status, 401, `Expected HTTP 401 for uppercase username, got ${wrongCaseLogin.status}`);
+
+      const emailLogin = await fetch(`${BASE_URL}/api/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: `${testUsername.toUpperCase()}@EXAMPLE.EDU.PH`, password: restorePassword }),
+      });
+      assert.equal(emailLogin.status, 200, `Expected HTTP 200 for case-insensitive email, got ${emailLogin.status}`);
 
       const login1 = await fetch(`${BASE_URL}/api/login`, {
         method: "POST",

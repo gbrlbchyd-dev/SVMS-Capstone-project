@@ -20197,6 +20197,10 @@ button.rpt-check-item.is-done:hover {
   --svms-modal-max-width: 680px;
 }
 
+.svms-modal-card--preview {
+  --svms-modal-max-width: 820px;
+}
+
 .svms-modal-card--xl {
   --svms-modal-max-width: 1000px;
 }
@@ -20713,6 +20717,11 @@ button.rpt-check-item.is-done:hover {
   .svms-popup-grid,
   .svms-popup-grid--3 {
     grid-template-columns: 1fr;
+  }
+
+  .svms-modal-footer .svms-popup-btn,
+  .svms-gm-profile-link-btn {
+    min-height: 40px;
   }
 }
 

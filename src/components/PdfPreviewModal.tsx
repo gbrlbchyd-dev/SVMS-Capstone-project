@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Download, Eye, Printer } from "lucide-react";
 import type { jsPDF } from "jspdf";
 import { UnifiedModal } from "./PopupSystem";
@@ -25,6 +25,7 @@ export default function PdfPreviewModal({
   previewSheet,
 }: PdfPreviewModalProps) {
   const [blobState, setBlobState] = useState<{ doc: jsPDF; url: string } | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
   useEffect(() => {
     if (!open || !pdfDoc) return;
@@ -45,6 +46,16 @@ export default function PdfPreviewModal({
 
   const handlePrint = () => {
     if (!blobUrl) return;
+    try {
+      const frameWin = iframeRef.current?.contentWindow;
+      if (frameWin) {
+        frameWin.focus();
+        frameWin.print();
+        return;
+      }
+    } catch {
+      // Fallback to dedicated preview window if direct frame print is restricted
+    }
     const win = window.open(blobUrl, "_blank", "noopener,noreferrer");
     if (win) {
       win.addEventListener("load", () => {
@@ -66,6 +77,8 @@ export default function PdfPreviewModal({
       isClosing={isClosing}
       onClose={requestClose}
       size="lg"
+      className="svms-modal-card--preview"
+      zIndex={9700}
       eyebrow="Print Preview"
       title={title}
       subtitle={subtitle}
@@ -73,24 +86,21 @@ export default function PdfPreviewModal({
       footerAlign="between"
       footer={
         <>
-          <span style={{ fontSize: 12, color: "#64748b" }}>
-            Verify crests, student details, dry seal box, and signatures before printing.
-          </span>
-          <div style={{ display: "flex", gap: 8 }}>
-            <button
-              type="button"
-              className="svms-popup-btn svms-popup-btn--secondary"
-              onClick={requestClose}
-            >
-              Close
-            </button>
+          <button
+            type="button"
+            className="svms-popup-btn svms-popup-btn--secondary"
+            onClick={requestClose}
+          >
+            Close
+          </button>
+          <div className="svms-popup-actions">
             <button
               type="button"
               className="svms-popup-btn svms-popup-btn--secondary"
               disabled={!blobUrl}
               onClick={handlePrint}
             >
-              <Printer size={14} />
+              <Printer size={14} aria-hidden="true" />
               <span>Print</span>
             </button>
             <button
@@ -101,7 +111,7 @@ export default function PdfPreviewModal({
                 if (pdfDoc) downloadPdf(pdfDoc, filename);
               }}
             >
-              <Download size={14} />
+              <Download size={14} aria-hidden="true" />
               <span>Download PDF</span>
             </button>
           </div>
@@ -110,9 +120,23 @@ export default function PdfPreviewModal({
     >
       <div
         style={{
+          fontSize: 12,
+          color: "#475569",
+          marginBottom: 8,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+          flexWrap: "wrap",
+        }}
+      >
+        <span>Verify crests, student details, dry seal box, and signatures before printing.</span>
+      </div>
+      <div
+        style={{
           width: "100%",
-          height: "68vh",
-          minHeight: 420,
+          height: "66vh",
+          minHeight: 400,
           borderRadius: 8,
           border: "1px solid #cbd5e1",
           overflow: previewSheet ? "auto" : "hidden",
@@ -138,6 +162,7 @@ export default function PdfPreviewModal({
           </div>
         ) : blobUrl ? (
           <iframe
+            ref={iframeRef}
             title={title}
             src={`${blobUrl}#toolbar=1&view=FitH`}
             style={{ width: "100%", height: "100%", border: "none", display: "block" }}

@@ -460,15 +460,11 @@ export default function AdminProfileSettings({
           fetch("/api/admin/database-info")
             .then((r) => r.ok ? r.json() : null)
             .then((dbData) => {
-              if (dbData) setDatabaseInfo(dbData);
-            })
-            .catch(console.error);
-
-          fetch("/api/students")
-            .then((r) => r.ok ? r.json() : null)
-            .then((studentsData) => {
-              if (Array.isArray(studentsData)) {
-                setStudentMasterlistCount(studentsData.length);
+              if (dbData) {
+                setDatabaseInfo(dbData);
+                if (typeof dbData.activeStudentCount === "number") {
+                  setStudentMasterlistCount(dbData.activeStudentCount);
+                }
               }
             })
             .catch(console.error);

@@ -419,6 +419,7 @@ export default function StudentDatabaseImportModal({
 
   const [parsing, setParsing] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState<{ current: number; total: number } | null>(null);
   const { isClosing, requestClose } = useModalClosing(isOpen, onClose, !importing);
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [resultSummary, setResultSummary] = useState<{
@@ -757,29 +758,108 @@ export default function StudentDatabaseImportModal({
   const handleExecuteImport = async () => {
     if (normalizedPreview.length === 0 || importing) return;
     setImporting(true);
+    setImportProgress(null);
     setErrorMsg("");
     try {
-      const response = await fetch("/api/students/bulk-import", {
+      const CHUNK_SIZE = 2500;
+      const totalRows = normalizedPreview.length;
+      if (totalRows <= CHUNK_SIZE) {
+        const response = await fetch("/api/students/bulk-import", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            students: normalizedPreview,
+            mode: importMode,
+            rolloverAction,
+            defaultDepartment: fallbackDepartment,
+          }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          throw new Error(data.error || "Failed to import student database.");
+        }
+        const summary = {
+          insertedCount: Number(data.insertedCount || 0),
+          updatedCount: Number(data.updatedCount || 0),
+          skippedCount: Number(data.skippedCount || 0),
+          archivedCount: Number(data.archivedCount || 0),
+          totalProcessed: Number(data.totalProcessed || totalRows),
+        };
+        setResultSummary(summary);
+        window.dispatchEvent(new CustomEvent("svms:students-imported", { detail: summary }));
+        onImportSuccess?.(summary);
+        return;
+      }
+
+      const chunks: typeof normalizedPreview[] = [];
+      for (let i = 0; i < totalRows; i += CHUNK_SIZE) {
+        chunks.push(normalizedPreview.slice(i, i + CHUNK_SIZE));
+      }
+      let insertedCount = 0;
+      let updatedCount = 0;
+      let skippedCount = 0;
+      let totalProcessed = 0;
+      const touchedIdsSet = new Set<number>();
+      const importedDeptSet = new Set<string>();
+
+      for (let idx = 0; idx < chunks.length; idx += 1) {
+        setImportProgress({ current: idx + 1, total: chunks.length });
+        const response = await fetch("/api/students/bulk-import", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            students: chunks[idx],
+            mode: importMode,
+            rolloverAction: "none",
+            deferRollover: true,
+            skipActivityLog: true,
+            returnTouchedIds: true,
+            defaultDepartment: fallbackDepartment,
+          }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          throw new Error(data.error || `Failed to import student batch ${idx + 1} of ${chunks.length}.`);
+        }
+        insertedCount += Number(data.insertedCount || 0);
+        updatedCount += Number(data.updatedCount || 0);
+        skippedCount += Number(data.skippedCount || 0);
+        totalProcessed += Number(data.totalProcessed || chunks[idx].length);
+        if (Array.isArray(data.touchedIds)) {
+          for (const id of data.touchedIds) {
+            const n = Number(id);
+            if (Number.isInteger(n) && n > 0) touchedIdsSet.add(n);
+          }
+        }
+        if (Array.isArray(data.importedDepartments)) {
+          for (const d of data.importedDepartments) {
+            if (d) importedDeptSet.add(String(d));
+          }
+        }
+      }
+
+      const finRes = await fetch("/api/students/bulk-import/finalize-rollover", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          students: normalizedPreview,
-          mode: importMode,
           rolloverAction,
           defaultDepartment: fallbackDepartment,
+          importedDepartments: [...importedDeptSet],
+          touchedIds: [...touchedIdsSet],
+          summaryStats: { insertedCount, updatedCount, skippedCount, totalProcessed },
         }),
       });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(data.error || "Failed to import student database.");
+      const finData = await finRes.json().catch(() => ({}));
+      if (!finRes.ok) {
+        throw new Error(finData.error || "Failed to finalize chunked import.");
       }
 
       const summary = {
-        insertedCount: Number(data.insertedCount || 0),
-        updatedCount: Number(data.updatedCount || 0),
-        skippedCount: Number(data.skippedCount || 0),
-        archivedCount: Number(data.archivedCount || 0),
-        totalProcessed: Number(data.totalProcessed || normalizedPreview.length),
+        insertedCount,
+        updatedCount,
+        skippedCount,
+        archivedCount: Number(finData.archivedCount || 0),
+        totalProcessed,
       };
       setResultSummary(summary);
       window.dispatchEvent(new CustomEvent("svms:students-imported", { detail: summary }));
@@ -788,6 +868,7 @@ export default function StudentDatabaseImportModal({
       setErrorMsg(err instanceof Error ? err.message : "Failed to import student database.");
     } finally {
       setImporting(false);
+      setImportProgress(null);
     }
   };
 
@@ -854,7 +935,11 @@ export default function StudentDatabaseImportModal({
               {importing ? (
                 <>
                   <RefreshCw size={14} className="dm-spin" aria-hidden="true" />
-                  <span>Importing {normalizedPreview.length.toLocaleString()} Students...</span>
+                  <span>
+                    {importProgress
+                      ? `Importing Batch ${importProgress.current} of ${importProgress.total}...`
+                      : `Importing ${normalizedPreview.length.toLocaleString()} Students...`}
+                  </span>
                 </>
               ) : (
                 <>

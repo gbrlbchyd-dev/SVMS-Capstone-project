@@ -1491,8 +1491,28 @@ async function createMainWindow() {
       popup.loadURL(`${BACKEND_URL}${fileApiRoute}`);
       return { action: "deny" };
     }
-    if (url.startsWith("http://127.0.0.1") || url.startsWith("http://localhost")) {
-      return { action: "allow" };
+    if (
+      url.startsWith("http://127.0.0.1") ||
+      url.startsWith("http://localhost") ||
+      url.startsWith("blob:http://127.0.0.1") ||
+      url.startsWith("blob:http://localhost") ||
+      url.startsWith("blob:file://")
+    ) {
+      return {
+        action: "allow",
+        overrideBrowserWindowOptions: {
+          width: 1120,
+          height: 780,
+          title: "SVMS Document Viewer",
+          icon: paths.iconPath,
+          webPreferences: {
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+            plugins: true,
+          },
+        },
+      };
     }
     try {
       const parsed = new URL(String(url || ""));

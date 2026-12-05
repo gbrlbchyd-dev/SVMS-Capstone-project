@@ -38,8 +38,6 @@ import {
 } from "../components/TableEnhancements";
 import { FloatingPopupToast, UnifiedModal } from "../components/PopupSystem";
 import PdfPreviewModal from "../components/PdfPreviewModal";
-import mfmcCrest from "../assets/marcellino.png";
-import alaminosCrest from "../assets/alaminos.png";
 import type { jsPDF } from "jspdf";
 import { loadAcademicPeriod } from "../lib/academicPeriod";
 import { CASE_OFFENSE_THEMES, classifyCaseOffense, formatCaseReference } from "../lib/caseSeverity";
@@ -47,12 +45,10 @@ import { cachedFetchJson } from "../lib/fetchCache";
 import {
   formatCertificateControlNo,
   type GoodMoralClearanceState,
-  type GoodMoralNarrative,
   type GoodMoralPendingCaseItem,
   type GoodMoralResolvedCaseItem,
   type GoodMoralStudentRecord,
 } from "../lib/goodMoralPdf";
-import type { SignatoryDetails } from "../lib/pdfBranding";
 import { logActivity } from "../lib/logActivity";
 import { REPORT_ROLE_CONFIG, type ReportRole, useReportSubmoduleSwitch, useGlidingThumb } from "../lib/reportNavigation";
 import { getStudentIdFieldLabel } from "../lib/studentNumber";
@@ -166,12 +162,6 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
     filename: string;
     title: string;
     subtitle?: string;
-    student?: GoodMoralStudentRecord;
-    controlNo?: string;
-    purpose?: string;
-    remarks?: string;
-    narrative?: GoodMoralNarrative;
-    signatory?: SignatoryDetails;
   }>({ open: false, pdfDoc: null, filename: "", title: "" });
 
   const [toast, setToast] = useState<{
@@ -772,23 +762,8 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
     }
     setIssuingId(student.student_id);
     try {
-      const [
-        { createGoodMoralCertificatePdfDoc, buildGoodMoralNarrativeRuns },
-        { fetchSuperAdminSignatory },
-      ] = await Promise.all([
-        import("../lib/goodMoralPdf"),
-        import("../lib/pdfBranding"),
-      ]);
-      const [{ pdf, filename, controlNo }, signatory] = await Promise.all([
-        createGoodMoralCertificatePdfDoc({
-          student,
-          purpose: purposeValue,
-          schoolYear,
-          remarks: remarksValue,
-        }),
-        fetchSuperAdminSignatory(student.department),
-      ]);
-      const narrative = buildGoodMoralNarrativeRuns({
+      const { createGoodMoralCertificatePdfDoc } = await import("../lib/goodMoralPdf");
+      const { pdf, filename, controlNo } = await createGoodMoralCertificatePdfDoc({
         student,
         purpose: purposeValue,
         schoolYear,
@@ -800,12 +775,6 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
         filename,
         title: "Good Moral Certificate Preview",
         subtitle: `${student.full_name} · ${controlNo}`,
-        student,
-        controlNo,
-        purpose: purposeValue,
-        remarks: remarksValue,
-        narrative,
-        signatory,
       });
     } catch (err) {
       setToast({
@@ -1670,21 +1639,10 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
             : undefined
         }
         icon={<Award size={18} />}
+        footerAlign="between"
         footer={
           previewStudent && (
             <>
-              <button
-                type="button"
-                className="svms-popup-btn svms-popup-btn--secondary"
-                onClick={() =>
-                  navigate(`/profile/${previewStudent.student_id}`, {
-                    state: { returnTo: config.routes.goodMoral },
-                  })
-                }
-              >
-                <ExternalLink size={14} />
-                <span>Open Student Profile</span>
-              </button>
               <button
                 type="button"
                 className="svms-popup-btn svms-popup-btn--secondary"
@@ -1692,36 +1650,38 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
               >
                 Close
               </button>
-              <button
-                type="button"
-                className="svms-popup-btn svms-popup-btn--secondary"
-                disabled={!canIssueStudent(previewStudent) || issuingId !== null}
-                onClick={() =>
-                  void handlePreviewSinglePdf(previewStudent, modalResolvedPurpose, modalRemarks)
-                }
-              >
-                <Eye size={14} />
-                <span>Preview Official PDF</span>
-              </button>
-              <button
-                type="button"
-                className="svms-popup-btn svms-popup-btn--primary"
-                disabled={!canIssueStudent(previewStudent) || issuingId !== null}
-                onClick={() =>
-                  void handleGenerateSingle(previewStudent, modalResolvedPurpose, modalRemarks)
-                }
-              >
-                <Download size={14} />
-                <span>
-                  {issuingId === previewStudent.student_id
-                    ? "Generating PDF..."
-                    : !canIssueStudent(previewStudent)
-                      ? "Clearance Blocked"
-                      : previewStudent.clearanceState === "blocked"
-                        ? "Issue with Pending Case(s)"
-                        : "Generate Official PDF"}
-                </span>
-              </button>
+              <div className="svms-popup-actions">
+                <button
+                  type="button"
+                  className="svms-popup-btn svms-popup-btn--secondary"
+                  disabled={!canIssueStudent(previewStudent) || issuingId !== null}
+                  onClick={() =>
+                    void handlePreviewSinglePdf(previewStudent, modalResolvedPurpose, modalRemarks)
+                  }
+                >
+                  <Eye size={14} aria-hidden="true" />
+                  <span>Preview Official PDF</span>
+                </button>
+                <button
+                  type="button"
+                  className="svms-popup-btn svms-popup-btn--primary"
+                  disabled={!canIssueStudent(previewStudent) || issuingId !== null}
+                  onClick={() =>
+                    void handleGenerateSingle(previewStudent, modalResolvedPurpose, modalRemarks)
+                  }
+                >
+                  <Download size={14} aria-hidden="true" />
+                  <span>
+                    {issuingId === previewStudent.student_id
+                      ? "Generating PDF..."
+                      : !canIssueStudent(previewStudent)
+                        ? "Clearance Blocked"
+                        : previewStudent.clearanceState === "blocked"
+                          ? "Issue with Pending Case(s)"
+                          : "Generate Official PDF"}
+                  </span>
+                </button>
+              </div>
             </>
           )
         }
@@ -1767,7 +1727,7 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                   {previewStudent.clearanceReason}
                 </div>
               </div>
-              <span className="rpt-cell-mono" style={{ fontWeight: 700, color: "#0f172a" }}>
+              <span className="rpt-cell-mono" style={{ fontWeight: 700, color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
                 {formatCertificateControlNo(previewStudent)}
               </span>
             </div>
@@ -1800,7 +1760,7 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                         Pending Disciplinary Cases on Record ({previewStudent.pendingCases?.length || 1})
                       </span>
                     </div>
-                    <span style={{ fontSize: 11.5, color: "#7f1d1d" }}>
+                    <span style={{ fontSize: 12, color: "#7f1d1d" }}>
                       {isSuperAdmin
                         ? "Included cleanly on the issued Good Moral PDF"
                         : "Must be resolved before Sub-Admin issuance"}
@@ -1840,7 +1800,7 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                             <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                               <span
                                 className={`rpt-case-pill rpt-case-pill--${theme.code.toLowerCase()}`}
-                                style={{ fontSize: 11, padding: "1px 7px" }}
+                                style={{ fontSize: 12, padding: "1px 7px" }}
                               >
                                 <span className="rpt-case-dot" />
                                 {item.caseRef}
@@ -1853,10 +1813,10 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
                               )}
                           </div>
                           <div style={{ textAlign: "right", flexShrink: 0, display: "grid", gap: 2 }}>
-                            <span style={{ fontSize: 11.5, fontWeight: 700, color: "#b45309" }}>
+                            <span style={{ fontSize: 12, fontWeight: 700, color: "#b45309" }}>
                               {item.status}
                             </span>
-                            <span className="rpt-cell-mono" style={{ fontSize: 11, color: "#64748b" }}>
+                            <span className="rpt-cell-mono" style={{ fontSize: 12, color: "#64748b", fontVariantNumeric: "tabular-nums" }}>
                               {item.dateLabel}
                             </span>
                           </div>
@@ -1869,43 +1829,84 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
 
             <div
               style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
-                gap: 10,
-                padding: "12px 14px",
                 borderRadius: 10,
                 background: "#f8fafc",
                 border: "1px solid #e2e8f0",
-                fontSize: 13,
+                overflow: "hidden",
               }}
             >
-              <div>
-                <div style={{ fontSize: 11, fontWeight: 700, color: "#64748b", textTransform: "uppercase" }}>
-                  {getStudentIdFieldLabel(previewStudent.department)}
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 10,
+                  flexWrap: "wrap",
+                  padding: "10px 14px",
+                  borderBottom: "1px solid #e2e8f0",
+                  background: "#f1f5f9",
+                }}
+              >
+                <span
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 700,
+                    color: "#334155",
+                    textTransform: "uppercase",
+                    letterSpacing: "0.04em",
+                  }}
+                >
+                  Student Record Details
+                </span>
+                <button
+                  type="button"
+                  className="svms-popup-btn svms-popup-btn--secondary svms-gm-profile-link-btn"
+                  onClick={() =>
+                    navigate(`/profile/${previewStudent.student_id}`, {
+                      state: { returnTo: config.routes.goodMoral },
+                    })
+                  }
+                >
+                  <ExternalLink size={14} aria-hidden="true" />
+                  <span>Open Student Profile</span>
+                </button>
+              </div>
+              <div
+                className="svms-popup-grid"
+                style={{
+                  gap: 10,
+                  padding: "12px 14px",
+                  fontSize: 13,
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: "#475569", textTransform: "uppercase" }}>
+                    {getStudentIdFieldLabel(previewStudent.department)}
+                  </div>
+                  <div className="rpt-cell-mono" style={{ marginTop: 2, fontVariantNumeric: "tabular-nums" }}>{previewStudent.student_number || "—"}</div>
                 </div>
-                <div className="rpt-cell-mono" style={{ marginTop: 2 }}>{previewStudent.student_number || "—"}</div>
-              </div>
-              <div>
-                <div style={{ fontSize: 11, fontWeight: 700, color: "#64748b" }}>DEPARTMENT</div>
-                <div style={{ fontWeight: 600, marginTop: 2 }}>{previewStudent.department}</div>
-              </div>
-              <div>
-                <div style={{ fontSize: 11, fontWeight: 700, color: "#64748b" }}>GRADE / STRAND &amp; SECTION</div>
-                <div style={{ fontWeight: 600, marginTop: 2 }}>
-                  {[
-                    previewStudent.year_level,
-                    isSeniorHighDepartment(previewStudent.department)
-                      ? inferStrandFromSection(previewStudent.section, previewStudent.strand)
-                      : "",
-                    previewStudent.section,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ") || "—"}
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: "#475569", textTransform: "uppercase" }}>Department</div>
+                  <div style={{ fontWeight: 600, marginTop: 2 }}>{previewStudent.department}</div>
                 </div>
-              </div>
-              <div>
-                <div style={{ fontSize: 11, fontWeight: 700, color: "#64748b" }}>ACADEMIC YEAR</div>
-                <div style={{ fontWeight: 600, marginTop: 2 }}>{schoolYear}</div>
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: "#475569", textTransform: "uppercase" }}>Grade / Strand &amp; Section</div>
+                  <div style={{ fontWeight: 600, marginTop: 2 }}>
+                    {[
+                      previewStudent.year_level,
+                      isSeniorHighDepartment(previewStudent.department)
+                        ? inferStrandFromSection(previewStudent.section, previewStudent.strand)
+                        : "",
+                      previewStudent.section,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ") || "—"}
+                  </div>
+                </div>
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: "#475569", textTransform: "uppercase" }}>Academic Year</div>
+                  <div style={{ fontWeight: 600, marginTop: 2, fontVariantNumeric: "tabular-nums" }}>{schoolYear}</div>
+                </div>
               </div>
             </div>
 
@@ -2016,135 +2017,6 @@ export default function GoodMoralWorkspace({ role }: GoodMoralWorkspaceProps) {
         subtitle={pdfPreviewState.subtitle}
         pdfDoc={pdfPreviewState.pdfDoc}
         filename={pdfPreviewState.filename}
-        previewSheet={
-          pdfPreviewState.student ? (
-            <div style={{ border: "1.5px solid #14532d", padding: 3 }}>
-              <div style={{ border: "0.75px solid #0f172a", padding: "18px 22px 16px", fontFamily: "Georgia, 'Times New Roman', serif" }}>
-                {/* Institutional Header */}
-                <div style={{ display: "grid", gridTemplateColumns: "56px 1fr 56px", alignItems: "center", gap: 10, paddingBottom: 10, borderBottom: "1.5px solid #14532d" }}>
-                  <img src={mfmcCrest} alt="MFMC Crest" style={{ width: 52, height: 52, objectFit: "contain", margin: "0 auto" }} />
-                  <div style={{ textAlign: "center", fontFamily: "Arial, sans-serif" }}>
-                    <div style={{ fontSize: 9.5, letterSpacing: "0.08em", color: "#475569", textTransform: "uppercase" }}>Republic of the Philippines · Province of Laguna</div>
-                    <div style={{ fontSize: 13.5, fontWeight: 800, color: "#14532d", letterSpacing: "0.02em", marginTop: 2 }}>MARCELINO FULE MEMORIAL COLLEGE</div>
-                    <div style={{ fontSize: 9.5, fontWeight: 600, color: "#0f172a", marginTop: 1 }}>Guidance Office</div>
-                    <div style={{ fontSize: 8.5, color: "#64748b" }}>Del Pilar St., Brgy. II, Alaminos, Laguna</div>
-                  </div>
-                  <img src={alaminosCrest} alt="Municipality Seal" style={{ width: 50, height: 50, objectFit: "contain", margin: "0 auto" }} />
-                </div>
-
-                {/* Title */}
-                <div style={{ textAlign: "center", margin: "18px 0 14px" }}>
-                  <div style={{ fontSize: 9, fontFamily: "Inter, sans-serif", fontWeight: 700, letterSpacing: "0.14em", color: "#475569", textTransform: "uppercase" }}>
-                    Official Institutional Clearance
-                  </div>
-                  <h3 style={{ margin: "4px 0 6px", fontSize: 16.5, fontWeight: 700, letterSpacing: "0.06em", color: "#0f172a" }}>
-                    CERTIFICATE OF GOOD MORAL CHARACTER
-                  </h3>
-                  <div style={{ width: 120, height: 1.5, background: "#14532d", margin: "0 auto" }} />
-                </div>
-
-                {/* Reference Meta */}
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8, padding: "8px 10px", border: "1px solid #cbd5e1", background: "#f8fafc", fontFamily: "Inter, sans-serif", fontSize: 10.5, marginBottom: 16 }}>
-                  <div>
-                    <div style={{ fontSize: 8.5, fontWeight: 700, color: "#64748b", textTransform: "uppercase" }}>Control No.</div>
-                    <div style={{ fontFamily: "var(--font-mono, monospace)", fontWeight: 700, color: "#0f172a", marginTop: 1 }}>{pdfPreviewState.controlNo}</div>
-                  </div>
-                  <div>
-                    <div style={{ fontSize: 8.5, fontWeight: 700, color: "#64748b", textTransform: "uppercase" }}>
-                      {getStudentIdFieldLabel(pdfPreviewState.student.department, { short: true })}
-                    </div>
-                    <div style={{ fontFamily: "var(--font-mono, monospace)", fontWeight: 600, color: "#0f172a", marginTop: 1 }}>{pdfPreviewState.student.student_number || "—"}</div>
-                  </div>
-                  <div>
-                    <div style={{ fontSize: 8.5, fontWeight: 700, color: "#64748b", textTransform: "uppercase" }}>Academic Year</div>
-                    <div style={{ fontWeight: 600, color: "#0f172a", marginTop: 1 }}>{schoolYear}</div>
-                  </div>
-                </div>
-
-                {/* Formal Body */}
-                <div style={{ fontSize: 12.5, lineHeight: 1.65, color: "#0f172a", textAlign: "justify", fontFamily: "Arial, sans-serif" }}>
-                  <p style={{ margin: "0 0 10px", fontWeight: 700 }}>TO WHOM IT MAY CONCERN:</p>
-                  {pdfPreviewState.narrative ? (
-                    <>
-                      <p style={{ margin: "0 0 10px", textIndent: "2em" }}>
-                        {pdfPreviewState.narrative.paragraph1.map((run, idx) =>
-                          run.bold ? <strong key={idx}>{run.text}</strong> : <span key={idx}>{run.text}</span>
-                        )}
-                      </p>
-                      <p style={{ margin: "0 0 10px", textIndent: "2em" }}>
-                        {pdfPreviewState.narrative.paragraph2.map((run, idx) =>
-                          run.bold ? <strong key={idx}>{run.text}</strong> : <span key={idx}>{run.text}</span>
-                        )}
-                      </p>
-                      {pdfPreviewState.narrative.isPendingIssuance && (
-                        <div style={{ border: "1px solid #fecaca", borderRadius: 4, margin: "8px 0 12px", overflow: "hidden", fontSize: 10.5 }}>
-                          <div style={{ background: "#fef2f2", color: "#991b1b", fontWeight: 700, padding: "5px 8px", borderBottom: "1px solid #fecaca", fontSize: 10 }}>
-                            PENDING DISCIPLINARY CASE(S) ON RECORD ({pdfPreviewState.narrative.pendingCases.length})
-                          </div>
-                          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 10 }}>
-                            <thead>
-                              <tr style={{ background: "#f8fafc", color: "#475569", textAlign: "left" }}>
-                                <th style={{ padding: "4px 6px", borderBottom: "1px solid #e2e8f0" }}>Case Ref</th>
-                                <th style={{ padding: "4px 6px", borderBottom: "1px solid #e2e8f0" }}>Offense / Violation</th>
-                                <th style={{ padding: "4px 6px", borderBottom: "1px solid #e2e8f0" }}>Date</th>
-                                <th style={{ padding: "4px 6px", borderBottom: "1px solid #e2e8f0" }}>Status</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {pdfPreviewState.narrative.pendingCases.map((item) => (
-                                <tr key={item.id}>
-                                  <td style={{ padding: "4px 6px", borderBottom: "1px solid #f1f5f9", fontWeight: 700, color: "#991b1b" }}>{item.caseRef}</td>
-                                  <td style={{ padding: "4px 6px", borderBottom: "1px solid #f1f5f9" }}>{item.offenseTitle}</td>
-                                  <td style={{ padding: "4px 6px", borderBottom: "1px solid #f1f5f9" }}>{item.dateLabel}</td>
-                                  <td style={{ padding: "4px 6px", borderBottom: "1px solid #f1f5f9", fontWeight: 600, color: "#b45309" }}>{item.status}</td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
-                      <p style={{ margin: "0 0 10px", textIndent: "2em" }}>
-                        {pdfPreviewState.narrative.paragraph3.map((run, idx) =>
-                          run.bold ? <strong key={idx}>{run.text}</strong> : <span key={idx}>{run.text}</span>
-                        )}
-                      </p>
-                      {pdfPreviewState.remarks?.trim() && (
-                        <p style={{ margin: "0 0 10px", fontStyle: "italic", color: "#334155", fontSize: 11.5 }}>
-                          Remarks: {pdfPreviewState.remarks.trim()}.
-                        </p>
-                      )}
-                    </>
-                  ) : null}
-                </div>
-
-                {/* Dry Seal & Super Admin Signatory Only */}
-                <div style={{ display: "grid", gridTemplateColumns: "92px 1fr", gap: 20, alignItems: "end", marginTop: 22, paddingTop: 12, borderTop: "1px solid #cbd5e1", fontFamily: "Arial, sans-serif" }}>
-                  <div style={{ width: 68, height: 68, borderRadius: "50%", border: "1.5px dashed #14532d", display: "grid", placeItems: "center", textAlign: "center", fontSize: 7.5, fontWeight: 800, color: "#14532d", lineHeight: 1.2, padding: 4 }}>
-                    OFFICIAL SCHOOL DRY SEAL
-                  </div>
-                  <div style={{ maxWidth: 260, justifySelf: "end", width: "100%", textAlign: "center" }}>
-                    <div style={{ fontSize: 8.5, fontWeight: 700, color: "#64748b", textTransform: "uppercase", marginBottom: pdfPreviewState.signatory?.signatureDataUrl ? 4 : 18 }}>
-                      Noted &amp; Approved by
-                    </div>
-                    {pdfPreviewState.signatory?.signatureDataUrl && (
-                      <img
-                        src={pdfPreviewState.signatory.signatureDataUrl}
-                        alt="Super Admin Signature"
-                        style={{ maxHeight: 36, maxWidth: 140, objectFit: "contain", display: "block", margin: "0 auto 2px" }}
-                      />
-                    )}
-                    <div style={{ borderTop: "1px solid #0f172a", paddingTop: 4, fontSize: 10.5, fontWeight: 700, textTransform: "uppercase" }}>
-                      {pdfPreviewState.signatory?.signatoryName || "Super Admin"}
-                    </div>
-                    <div style={{ fontSize: 9, color: "#475569" }}>
-                      {pdfPreviewState.signatory?.designation || "Super Administrator"}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          ) : undefined
-        }
       />
 
       {toast && (
