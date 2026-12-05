@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-03T19:35:45.798Z",
+  "generatedAt": "2026-12-05T10:13:53.005Z",
   "standard": "ISO/IEC 25010:2011 (8 Core Characteristics) + ISO/IEC 25010:2023 Safety",
   "overallCore8": {
     "scorePercent": 95.8,
@@ -19,13 +19,13 @@
     "dpapiOk": true,
     "capabilitiesOk": true,
     "capabilitiesSummary": {
-      "passed": 24,
-      "total": 24,
+      "passed": 27,
+      "total": 27,
       "scorePercent": 100
     },
     "electronSmoke": {
       "ok": true,
-      "totalDurationMs": 96,
+      "totalDurationMs": 82,
       "endpointsPassed": 11,
       "endpointsTotal": 11,
       "dbChecksPassed": 15,
@@ -42,29 +42,29 @@
       "violationsCounted": 20043,
       "searchEp": {
         "status": 200,
-        "coldMs": 72.53,
-        "warmMs": 9.76,
+        "coldMs": 19.98,
+        "warmMs": 8.51,
         "bytes": 6969
       },
       "studentsPageEp": {
         "status": 200,
-        "coldMs": 27.69,
-        "warmMs": 71.08,
+        "coldMs": 25.45,
+        "warmMs": 9.5,
         "bytes": 22522
       },
       "drillEnrolledEp": {
         "status": 200,
-        "coldMs": 42.96,
-        "warmMs": 3.64,
-        "bytes": 17419
+        "coldMs": 14.67,
+        "warmMs": 7.18,
+        "bytes": 17441
       },
       "notifSummaryEp": {
         "status": 200,
-        "coldMs": 54.37,
-        "warmMs": 4.4,
+        "coldMs": 65.04,
+        "warmMs": 49.95,
         "bytes": 163
       },
-      "bulk20kMs": 1410.7,
+      "bulk20kMs": 3116.9,
       "inserted20k": 20000
     }
   },
@@ -87,7 +87,7 @@
         {
           "name": "Functional E2E workflows (Cap A1–A6: intake, encrypted vault, 3+ resolutions, audit chain)",
           "status": "PASS",
-          "evidence": "A1–A6 6/6 checks passed"
+          "evidence": "A1–A6 8/6 checks passed"
         },
         {
           "name": "Desktop diagnostics functional & DB schema checks",
@@ -114,22 +114,22 @@
         {
           "name": "5,000-student bulk import & 25-worker concurrency SLAs (Cap C1–C3)",
           "status": "PASS",
-          "evidence": "5k import=139ms (35971.2 rows/s), boot=1002.8ms"
+          "evidence": "5k import=590.8ms (8463.1 rows/s), boot=831.1ms"
         },
         {
           "name": "Above-5k Scale: Paginated /api/students & drilldown at 15,090 students / 20,043 violations",
           "status": "PASS",
-          "evidence": "students(p1/50)=27.69ms/71.08ms (22.0KB); drilldown(p1/50)=42.96ms"
+          "evidence": "students(p1/50)=25.45ms/9.5ms (22.0KB); drilldown(p1/50)=14.67ms"
         },
         {
           "name": "Above-5k Scale: Sub-100ms student quick lookup & 20,000-row chunked bulk import",
           "status": "PASS",
-          "evidence": "search=72.53ms cold / 9.76ms warm; 20k chunked import=1410.7ms"
+          "evidence": "search=19.98ms cold / 8.51ms warm; 20k chunked import=3116.9ms"
         },
         {
           "name": "Resource utilization: byte-bounded server LRU cache & trimmed production bundle",
           "status": "PASS",
-          "evidence": "LRU cap=48MB; dist/assets=4.95MB, entryJS=165.0KB, woff2=357.5KB, legacy .woff=0B"
+          "evidence": "LRU cap=48MB; dist/assets=4.90MB, entryJS=165.0KB, woff2=357.5KB, legacy .woff=0B"
         }
       ]
     },
@@ -173,7 +173,7 @@
         {
           "name": "Accessible semantics & keyboard navigation coverage across React UI",
           "status": "PASS",
-          "evidence": "1134 aria-*/role=/alt= attributes across 161 TS/TSX files; Ctrl+K command palette active"
+          "evidence": "1140 aria-*/role=/alt= attributes across 161 TS/TSX files; Ctrl+K command palette active"
         },
         {
           "name": "Visual hierarchy, typography legibility (>=12px), and pagination craft",
@@ -264,7 +264,7 @@
         {
           "name": "Monolith size discipline advisory (backend <= 8,000 LOC & stylesheet <= 15,000 LOC)",
           "status": "ADVISORY",
-          "evidence": "Honest advisory: server.js=18,337 LOC, src/styles.css=29,222 LOC (recommend progressive route/CSS extraction)"
+          "evidence": "Honest advisory: server.js=18,886 LOC, src/styles.css=29,231 LOC (recommend progressive route/CSS extraction)"
         }
       ]
     },
@@ -281,12 +281,12 @@
         {
           "name": "Clean zero-PII install seed DB & baseline handbooks ready for fresh machines",
           "status": "PASS",
-          "evidence": "seed-sqlite.db (516KB): 0 accounts/students/cases, 2 markdown handbook baselines"
+          "evidence": "seed-sqlite.db (580KB): 0 accounts/students/cases, 2 markdown handbook baselines"
         },
         {
           "name": "Environment-isolated desktop cold startup (electron . --smoke-test)",
           "status": "PASS",
-          "evidence": "Cold smoke=96ms, 11/11 APIs, 15/15 DB checks, 0 stderr"
+          "evidence": "Cold smoke=82ms, 11/11 APIs, 15/15 DB checks, 0 stderr"
         },
         {
           "name": "Path & environment configurability (SVMS_DB_PATH, SVMS_DIST_DIR, SVMS_EVIDENCE_DIR)",

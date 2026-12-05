@@ -1730,13 +1730,13 @@ export default function DepartmentDashboardShell({
                         <XAxis
                           dataKey="label"
                           interval={0}
-                          tick={{ fontSize: 11, fill: "#475569", fontWeight: 500 }}
+                          tick={{ fontSize: 12, fill: "#475569", fontWeight: 500 }}
                           axisLine={{ stroke: "#e2e8f0" }}
                           tickLine={false}
                         />
                         <YAxis
                           allowDecimals={false}
-                          tick={{ fontSize: 11, fill: "#64748b" }}
+                          tick={{ fontSize: 12, fill: "#64748b" }}
                           axisLine={false}
                           tickLine={false}
                         />

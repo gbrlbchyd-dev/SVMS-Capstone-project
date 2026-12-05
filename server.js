@@ -230,11 +230,26 @@ async function refreshAuthoritativeUtcOffset(force = false) {
 }
 
 const getAuthoritativeNowMs = () => Date.now() + authoritativeUtcOffsetMs;
+const SERVER_ENTRY_MTIME_MS = (() => {
+  try {
+    return Math.round(fs.statSync(fileURLToPath(import.meta.url)).mtimeMs);
+  } catch {
+    return 0;
+  }
+})();
 
 app.get("/api/health", (_req, res) => {
+  let schemaVersion = null;
+  try {
+    schemaVersion = SVMS_SCHEMA_VERSION;
+  } catch {
+    schemaVersion = null;
+  }
   res.json({
     status: "ok",
     app: "SVMS",
+    schemaVersion,
+    serverMtimeMs: SERVER_ENTRY_MTIME_MS,
     timestamp: new Date(getAuthoritativeNowMs()).toISOString(),
     serverTimeMs: getAuthoritativeNowMs(),
     utcSynced: authoritativeUtcSynced,
@@ -377,7 +392,7 @@ setInterval(() => {
   }
 }, 60000);
 app.use((req, res, next) => {
-  if (process.env.NODE_ENV !== "production") {
+  if (process.env.SVMS_VERBOSE_HTTP === "1") {
     console.log("REQUEST", req.method, req.originalUrl);
   }
   next();
@@ -1968,6 +1983,8 @@ CREATE TABLE IF NOT EXISTS guidance_calendar_events (
 `;
 
 let dbReadEpoch = 0;
+let hasStudentsFts = false;
+let hasLegacyStudentDeptAliases = false;
 const hotReadSnapshotCache = new Map();
 const hotReadInFlight = new Map();
 const sessionLookupCache = new Map();
@@ -2355,7 +2372,7 @@ const getTableColumnsCached = (tableName) => {
   return tableColumnCache.get(tableName);
 };
 
-const SVMS_SCHEMA_VERSION = "2026.12.02.v1";
+const SVMS_SCHEMA_VERSION = "2026.12.05.v3";
 
 const initializeDatabase = () =>
   new Promise((resolve, reject) => {
@@ -2399,6 +2416,14 @@ const initializeDatabase = () =>
               await runAsync("DELETE FROM auth_sessions WHERE expires_at <= ?", [new Date().toISOString()]);
               ensureHandbookBaselineFiles();
               await refreshHandbookTierCache();
+              hasStudentsFts = Boolean(
+                await getAsync("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'students_fts'"),
+              );
+              hasLegacyStudentDeptAliases = Boolean(
+                await getAsync(
+                  "SELECT 1 FROM students WHERE LOWER(TRIM(COALESCE(department, ''))) NOT IN ('elementary', 'junior high school', 'senior high school', 'college', '') LIMIT 1",
+                ),
+              );
               return { fastPath: true, expectedStamp };
             }
           }
@@ -3366,15 +3391,21 @@ const initializeDatabase = () =>
             await runAsync("CREATE INDEX IF NOT EXISTS idx_students_lower_num ON students(LOWER(TRIM(student_number)))");
             await runAsync("CREATE INDEX IF NOT EXISTS idx_students_full_name_nocase ON students(full_name COLLATE NOCASE)");
             await runAsync("CREATE INDEX IF NOT EXISTS idx_students_created_desc ON students(created_at DESC, student_id DESC)");
+            await runAsync("DROP INDEX IF EXISTS idx_students_norm_dept_status");
+            await runAsync("DROP INDEX IF EXISTS idx_students_norm_status_name");
+            await runAsync("CREATE INDEX IF NOT EXISTS idx_students_lower_coalesce_num ON students(LOWER(TRIM(COALESCE(student_number, ''))))");
             await runAsync("CREATE INDEX IF NOT EXISTS idx_violations_dept_status ON violations(department, status)");
             await runAsync("CREATE INDEX IF NOT EXISTS idx_violations_status ON violations(status)");
             await runAsync("CREATE INDEX IF NOT EXISTS idx_violations_sy_status ON violations(school_year, status)");
             await runAsync("CREATE INDEX IF NOT EXISTS idx_violations_complaint_id ON violations(complaint_id)");
+            await runAsync("CREATE INDEX IF NOT EXISTS idx_complaints_student_id ON complaints(student_id)");
             await runAsync("CREATE INDEX IF NOT EXISTS idx_complaints_dept ON complaints(complainant_department)");
             await runAsync("CREATE INDEX IF NOT EXISTS idx_complaints_sy_dept ON complaints(school_year, complainant_department)");
             await runAsync("CREATE INDEX IF NOT EXISTS idx_complaint_victims_cid ON complaint_victims(complaint_id)");
             await runAsync("CREATE INDEX IF NOT EXISTS idx_complaint_victim_details_cid ON complaint_victim_details(complaint_id)");
+            await runAsync("CREATE INDEX IF NOT EXISTS idx_complaint_victim_details_sid ON complaint_victim_details(student_id)");
             await runAsync("CREATE INDEX IF NOT EXISTS idx_complaint_witnesses_cid ON complaint_witnesses(complaint_id)");
+            await runAsync("CREATE INDEX IF NOT EXISTS idx_complaint_witnesses_sid ON complaint_witnesses(student_id)");
             await runAsync("CREATE INDEX IF NOT EXISTS idx_investigations_complaint_id ON investigations(complaint_id)");
             await runAsync("CREATE INDEX IF NOT EXISTS idx_investigations_student_id ON investigations(student_id)");
             await runAsync("CREATE INDEX IF NOT EXISTS idx_investigations_status ON investigations(current_status)");
@@ -3385,6 +3416,80 @@ const initializeDatabase = () =>
             await runAsync("CREATE INDEX IF NOT EXISTS idx_student_resolutions_school_year ON student_resolutions(school_year)");
             await runAsync("CREATE INDEX IF NOT EXISTS idx_activity_logs_created ON activity_logs(created_at DESC)");
             await runAsync("CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth_sessions(expires_at)");
+            await runAsync(`
+              CREATE INDEX IF NOT EXISTS idx_students_active_created_desc
+              ON students(created_at DESC, student_id DESC)
+              WHERE UPPER(COALESCE(student_number, '')) NOT LIKE 'OFFICER-%'
+                AND NULLIF(TRIM(COALESCE(full_name, '')), '') IS NOT NULL
+                AND LOWER(COALESCE(NULLIF(TRIM(enrollment_status), ''), 'active')) = 'active'
+            `);
+            await runAsync(`
+              CREATE INDEX IF NOT EXISTS idx_students_active_dept_created_desc
+              ON students(LOWER(TRIM(COALESCE(department, ''))), created_at DESC, student_id DESC)
+              WHERE UPPER(COALESCE(student_number, '')) NOT LIKE 'OFFICER-%'
+                AND NULLIF(TRIM(COALESCE(full_name, '')), '') IS NOT NULL
+                AND LOWER(COALESCE(NULLIF(TRIM(enrollment_status), ''), 'active')) = 'active'
+            `);
+            await runAsync(`
+              CREATE INDEX IF NOT EXISTS idx_students_active_name_nocase
+              ON students(full_name COLLATE NOCASE, student_id DESC)
+              WHERE UPPER(COALESCE(student_number, '')) NOT LIKE 'OFFICER-%'
+                AND NULLIF(TRIM(COALESCE(full_name, '')), '') IS NOT NULL
+                AND LOWER(COALESCE(NULLIF(TRIM(enrollment_status), ''), 'active')) = 'active'
+            `);
+            await runAsync(`
+              CREATE INDEX IF NOT EXISTS idx_students_active_dept_name_nocase
+              ON students(LOWER(TRIM(COALESCE(department, ''))), full_name COLLATE NOCASE, student_id DESC)
+              WHERE UPPER(COALESCE(student_number, '')) NOT LIKE 'OFFICER-%'
+                AND NULLIF(TRIM(COALESCE(full_name, '')), '') IS NOT NULL
+                AND LOWER(COALESCE(NULLIF(TRIM(enrollment_status), ''), 'active')) = 'active'
+            `);
+            await runAsync("CREATE INDEX IF NOT EXISTS idx_complaints_lower_coalesce_num ON complaints(LOWER(TRIM(COALESCE(complainant_student_number, ''))))");
+            await runAsync("CREATE INDEX IF NOT EXISTS idx_violations_lower_coalesce_num ON violations(LOWER(TRIM(COALESCE(student_number, ''))))");
+            await runAsync("CREATE INDEX IF NOT EXISTS idx_complaint_victims_sid ON complaint_victims(student_id)");
+            await runAsync("CREATE INDEX IF NOT EXISTS idx_assigned_officers_sid ON assigned_officers(student_id)");
+
+            try {
+              const existingFts = await getAsync("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'students_fts'");
+              await runAsync(`
+                CREATE VIRTUAL TABLE IF NOT EXISTS students_fts USING fts5(
+                  full_name, student_number, section, year_level, department, strand,
+                  content='students', content_rowid='student_id', tokenize='trigram'
+                )
+              `);
+              await runAsync(`
+                CREATE TRIGGER IF NOT EXISTS students_fts_ai AFTER INSERT ON students BEGIN
+                  INSERT INTO students_fts(rowid, full_name, student_number, section, year_level, department, strand)
+                  VALUES (new.student_id, new.full_name, new.student_number, new.section, new.year_level, new.department, new.strand);
+                END
+              `);
+              await runAsync(`
+                CREATE TRIGGER IF NOT EXISTS students_fts_ad AFTER DELETE ON students BEGIN
+                  INSERT INTO students_fts(students_fts, rowid, full_name, student_number, section, year_level, department, strand)
+                  VALUES('delete', old.student_id, old.full_name, old.student_number, old.section, old.year_level, old.department, old.strand);
+                END
+              `);
+              await runAsync(`
+                CREATE TRIGGER IF NOT EXISTS students_fts_au AFTER UPDATE OF full_name, student_number, section, year_level, department, strand ON students BEGIN
+                  INSERT INTO students_fts(students_fts, rowid, full_name, student_number, section, year_level, department, strand)
+                  VALUES('delete', old.student_id, old.full_name, old.student_number, old.section, old.year_level, old.department, old.strand);
+                  INSERT INTO students_fts(rowid, full_name, student_number, section, year_level, department, strand)
+                  VALUES (new.student_id, new.full_name, new.student_number, new.section, new.year_level, new.department, new.strand);
+                END
+              `);
+              if (!existingFts) {
+                await runAsync("INSERT INTO students_fts(students_fts) VALUES('rebuild')");
+              }
+              hasStudentsFts = true;
+            } catch (ftsErr) {
+              hasStudentsFts = false;
+              console.warn("Optional FTS5 student search index unavailable, falling back to LIKE:", ftsErr);
+            }
+            hasLegacyStudentDeptAliases = Boolean(
+              await getAsync(
+                "SELECT 1 FROM students WHERE LOWER(TRIM(COALESCE(department, ''))) NOT IN ('elementary', 'junior high school', 'senior high school', 'college', '') LIMIT 1",
+              ),
+            );
 
             // Apply SQLite engine performance optimizations (WAL, RAM cache, memory-mapped I/O)
             try {
@@ -3802,6 +3907,14 @@ const getDepartmentFilterValues = (department) => {
 
 const getLowerDepartmentFilterValues = (department) =>
   getDepartmentFilterValues(department).map((d) => d.trim().toLowerCase());
+
+const getStudentDeptFilterValues = (department) => {
+  const normalized = normalizeDepartmentValue(department);
+  if (!normalized) return [];
+  return hasLegacyStudentDeptAliases
+    ? getLowerDepartmentFilterValues(normalized)
+    : [normalized.trim().toLowerCase()];
+};
 
 const resolveNotificationDepartmentScope = (req) => {
   if (req.auth?.accountType === "sub_admin") {
@@ -5987,7 +6100,16 @@ const appendStudentSearchConditions = (whereConditions, params, searchRaw, alias
     .split(/\s+/)
     .filter(Boolean)
     .slice(0, 4);
-  for (const token of tokens) {
+  const ftsTokens = hasStudentsFts ? tokens.filter((token) => [...token].length >= 3) : [];
+  const likeTokens = hasStudentsFts ? tokens.filter((token) => [...token].length < 3) : tokens;
+  if (ftsTokens.length > 0) {
+    const ftsQuery = ftsTokens.map((token) => `"${token.replace(/"/g, '""')}"`).join(" ");
+    whereConditions.push(
+      `${alias}.student_id IN (SELECT rowid FROM students_fts WHERE students_fts MATCH ?)`,
+    );
+    params.push(ftsQuery);
+  }
+  for (const token of likeTokens) {
     const likePattern = `%${token}%`;
     whereConditions.push(`(
       LOWER(COALESCE(${alias}.full_name, '')) LIKE ?
@@ -6011,8 +6133,7 @@ app.get("/api/students/search", async (req, res) => {
         const departmentParam = req.auth.accountType === "sub_admin"
           ? req.auth.department
           : req.query.department?.toString();
-        const departmentFilters = getDepartmentFilterValues(departmentParam);
-        const departmentFiltersLower = departmentFilters.map((d) => d.trim().toLowerCase());
+        const departmentFiltersLower = getStudentDeptFilterValues(departmentParam);
         const enrollmentStatusParam = String(req.query.enrollment_status || "").trim().toLowerCase();
         const includeInactive = req.query.include_inactive === "true" || enrollmentStatusParam === "all";
         const q = String(req.query.q ?? req.query.search ?? "").trim();
@@ -6024,23 +6145,111 @@ app.get("/api/students/search", async (req, res) => {
           "NULLIF(TRIM(COALESCE(s.full_name, '')), '') IS NOT NULL",
         ];
         const params = [];
-        if (departmentFiltersLower.length) {
+        if (departmentFiltersLower.length === 1) {
+          whereConditions.push("LOWER(TRIM(COALESCE(s.department, ''))) = ?");
+          params.push(departmentFiltersLower[0]);
+        } else if (departmentFiltersLower.length > 1) {
           whereConditions.push(`LOWER(TRIM(COALESCE(s.department, ''))) IN (${departmentFiltersLower.map(() => "?").join(", ")})`);
           params.push(...departmentFiltersLower);
         }
         if (!includeInactive) {
           const targetStatus =
-            enrollmentStatusParam === "graduated" || enrollmentStatusParam === "inactive"
-              ? enrollmentStatusParam
-              : "active";
-          whereConditions.push("LOWER(COALESCE(NULLIF(TRIM(s.enrollment_status), ''), 'active')) = ?");
-          params.push(targetStatus);
+            enrollmentStatusParam === "graduated"
+              ? "'graduated'"
+              : enrollmentStatusParam === "inactive"
+                ? "'inactive'"
+                : "'active'";
+          whereConditions.push(`LOWER(COALESCE(NULLIF(TRIM(s.enrollment_status), ''), 'active')) = ${targetStatus}`);
         }
+        const searchSelectCols = `
+          SELECT
+            s.student_id,
+            s.student_number,
+            s.full_name,
+            s.gender,
+            s.department,
+            s.year_level,
+            s.strand,
+            s.section,
+            s.contactNo,
+            s.email,
+            s.guardian_name,
+            s.address,
+            COALESCE(NULLIF(TRIM(s.enrollment_status), ''), 'Active') AS enrollment_status`;
+        const qLower = q.toLowerCase();
+
+        if (q && !qLower.includes("%") && !qLower.includes("_")) {
+          const collected = [];
+          const seenIds = new Set();
+          const appendUniqueRows = (rows) => {
+            for (const row of rows) {
+              const sid = Number(row.student_id);
+              if (!seenIds.has(sid)) {
+                seenIds.add(sid);
+                collected.push(row);
+              }
+            }
+          };
+
+          // Tier 0: Exact student number lookup (indexed)
+          const tier0Rows = await allAsync(
+            `${searchSelectCols}
+             FROM students AS s
+             WHERE ${[...whereConditions, "LOWER(TRIM(COALESCE(s.student_number, ''))) = ?"].join(" AND ")}
+             ORDER BY s.full_name COLLATE NOCASE ASC, s.student_id DESC
+             LIMIT ?`,
+            [...params, qLower, limit],
+          );
+          appendUniqueRows(tier0Rows);
+
+          // Tier 1: Prefix full_name lookup using COLLATE NOCASE index range (stops at LIMIT without scanning 20k rows)
+          if (collected.length < limit) {
+            const tier1Conditions = [
+              ...whereConditions,
+              "s.full_name COLLATE NOCASE >= ?",
+              "s.full_name COLLATE NOCASE < ?",
+            ];
+            if (seenIds.size > 0) {
+              tier1Conditions.push(`s.student_id NOT IN (${[...seenIds].map(() => "?").join(", ")})`);
+            }
+            const tier1Rows = await allAsync(
+              `${searchSelectCols}
+               FROM students AS s
+               WHERE ${tier1Conditions.join(" AND ")}
+               ORDER BY s.full_name COLLATE NOCASE ASC, s.student_id DESC
+               LIMIT ?`,
+              [...params, qLower, `${qLower}\uffff`, ...seenIds, limit - collected.length],
+            );
+            appendUniqueRows(tier1Rows);
+          }
+
+          // Tier 2: Substring/multi-field FTS5 + fallback search for remaining slots
+          if (collected.length < limit) {
+            const tier2Conditions = [...whereConditions];
+            const tier2Params = [...params];
+            appendStudentSearchConditions(tier2Conditions, tier2Params, q, "s");
+            if (seenIds.size > 0) {
+              tier2Conditions.push(`s.student_id NOT IN (${[...seenIds].map(() => "?").join(", ")})`);
+              tier2Params.push(...seenIds);
+            }
+            const tier2Rows = await allAsync(
+              `${searchSelectCols}
+               FROM students AS s
+               WHERE ${tier2Conditions.join(" AND ")}
+               ORDER BY s.full_name COLLATE NOCASE ASC, s.student_id DESC
+               LIMIT ?`,
+              [...tier2Params, limit - collected.length],
+            );
+            appendUniqueRows(tier2Rows);
+          }
+
+          return collected;
+        }
+
         if (q) {
           appendStudentSearchConditions(whereConditions, params, q, "s");
         }
         const whereClause = `WHERE ${whereConditions.join(" AND ")}`;
-        const qLower = q.toLowerCase();
         const orderClause = qLower
           ? `ORDER BY
                CASE
@@ -6057,20 +6266,7 @@ app.get("/api/students/search", async (req, res) => {
         params.push(limit);
 
         return await allAsync(
-          `SELECT
-             s.student_id,
-             s.student_number,
-             s.full_name,
-             s.gender,
-             s.department,
-             s.year_level,
-             s.strand,
-             s.section,
-             s.contactNo,
-             s.email,
-             s.guardian_name,
-             s.address,
-             COALESCE(NULLIF(TRIM(s.enrollment_status), ''), 'Active') AS enrollment_status
+          `${searchSelectCols}
            FROM students AS s
            ${whereClause}
            ${orderClause}
@@ -6122,18 +6318,23 @@ app.get("/api/students", async (req, res) => {
         "UPPER(COALESCE(s.student_number, '')) NOT LIKE 'OFFICER-%'",
         "NULLIF(TRIM(COALESCE(s.full_name, '')), '') IS NOT NULL",
       ];
+      const studentDeptFiltersLower = getStudentDeptFilterValues(departmentParam);
       const studentQueryParams = [];
-      if (departmentFiltersLower.length) {
-        whereConditions.push(`LOWER(TRIM(COALESCE(s.department, ''))) IN (${departmentPlaceholders})`);
-        studentQueryParams.push(...departmentFiltersLower);
+      if (studentDeptFiltersLower.length === 1) {
+        whereConditions.push("LOWER(TRIM(COALESCE(s.department, ''))) = ?");
+        studentQueryParams.push(studentDeptFiltersLower[0]);
+      } else if (studentDeptFiltersLower.length > 1) {
+        whereConditions.push(`LOWER(TRIM(COALESCE(s.department, ''))) IN (${studentDeptFiltersLower.map(() => "?").join(", ")})`);
+        studentQueryParams.push(...studentDeptFiltersLower);
       }
       if (!violationsOnly && !includeInactive) {
         const targetEnrollmentStatus =
-          enrollmentStatusParam === "graduated" || enrollmentStatusParam === "inactive"
-            ? enrollmentStatusParam
-            : "active";
-        whereConditions.push("LOWER(COALESCE(NULLIF(TRIM(s.enrollment_status), ''), 'active')) = ?");
-        studentQueryParams.push(targetEnrollmentStatus);
+          enrollmentStatusParam === "graduated"
+            ? "'graduated'"
+            : enrollmentStatusParam === "inactive"
+              ? "'inactive'"
+              : "'active'";
+        whereConditions.push(`LOWER(COALESCE(NULLIF(TRIM(s.enrollment_status), ''), 'active')) = ${targetEnrollmentStatus}`);
       }
       if (yearLevelParam && yearLevelParam !== "all") {
         whereConditions.push("LOWER(TRIM(COALESCE(s.year_level, ''))) = ?");
@@ -6221,34 +6422,8 @@ app.get("/api/students", async (req, res) => {
       const scopedViolFilter = buildScopeFilter("v.student_id", "v.student_number", scopedViolParams);
       const scopedLinkedParams = [];
       const scopedLinkedFilter = buildScopeFilter("student_id", "student_number", scopedLinkedParams);
-      const scopedCompParams = [...cCountSyParams];
-      const scopedCompFilter = scopedIds
-        ? ` AND (${[
-            ...(scopedIds.length > 0 ? [`c.student_id IN (${scopedIds.map(() => "?").join(", ")})`] : []),
-            ...(scopedNums.length > 0
-              ? [`LOWER(TRIM(c.complainant_student_number)) IN (${scopedNums.map(() => "?").join(", ")})`]
-              : []),
-            `EXISTS (SELECT 1 FROM violations vl WHERE vl.complaint_id = c.complaint_id${buildScopeFilter("vl.student_id", "vl.student_number", scopedCompParams)})`,
-          ].join(" OR ")})`
-        : "";
-      if (scopedIds && scopedIds.length > 0) scopedCompParams.splice(cCountSyParams.length, 0, ...scopedIds);
-      if (scopedNums && scopedNums.length > 0) scopedCompParams.splice(cCountSyParams.length + (scopedIds?.length || 0), 0, ...scopedNums);
-      const scopedInvParams = [...iCountSyParams];
-      const scopedInvFilter = scopedIds
-        ? ` AND (${[
-            ...(scopedIds.length > 0 ? [`i.student_id IN (${scopedIds.map(() => "?").join(", ")})`] : []),
-            `EXISTS (SELECT 1 FROM violations vl2 WHERE vl2.complaint_id = i.complaint_id${buildScopeFilter("vl2.student_id", "vl2.student_number", scopedInvParams)})`,
-          ].join(" OR ")})`
-        : "";
-      if (scopedIds && scopedIds.length > 0) scopedInvParams.splice(iCountSyParams.length, 0, ...scopedIds);
 
-      const [resolvedInvRows, yearViolations, allLinkedViolations, yearComplaints, yearInvestigations] = await Promise.all([
-        allAsync(
-          `SELECT DISTINCT complaint_id FROM investigations
-           WHERE complaint_id IS NOT NULL
-             AND (LOWER(TRIM(COALESCE(current_status, ''))) IN ('resolved', 'closed', 'dismissed', 'completed')
-                  OR NULLIF(TRIM(COALESCE(date_resolved, '')), '') IS NOT NULL)`,
-        ),
+      const [yearViolations, allLinkedViolations] = await Promise.all([
         allAsync(
           `SELECT v.violation_id, v.student_id, LOWER(TRIM(COALESCE(v.student_number, ''))) AS norm_num,
                   LOWER(TRIM(COALESCE(v.department, ''))) AS norm_dept, v.complaint_id,
@@ -6263,6 +6438,40 @@ app.get("/api/students", async (req, res) => {
            WHERE complaint_id IS NOT NULL${scopedLinkedFilter}`,
           scopedLinkedParams,
         ),
+      ]);
+
+      const linkedCids = scopedIds
+        ? [...new Set(allLinkedViolations.map((lv) => Number(lv.complaint_id)).filter((cid) => Number.isInteger(cid) && cid > 0))]
+        : [];
+      const scopedCompParams = [...cCountSyParams];
+      const scopedCompFilter = scopedIds
+        ? ` AND (${[
+            ...(scopedIds.length > 0 ? [`c.student_id IN (${scopedIds.map(() => "?").join(", ")})`] : []),
+            ...(scopedNums.length > 0
+              ? [`LOWER(TRIM(COALESCE(c.complainant_student_number, ''))) IN (${scopedNums.map(() => "?").join(", ")})`]
+              : []),
+            ...(linkedCids.length > 0 ? [`c.complaint_id IN (${linkedCids.map(() => "?").join(", ")})`] : []),
+          ].join(" OR ") || "1=0"})`
+        : "";
+      if (scopedIds && scopedIds.length > 0) scopedCompParams.push(...scopedIds);
+      if (scopedNums && scopedNums.length > 0) scopedCompParams.push(...scopedNums);
+      if (scopedIds && linkedCids.length > 0) scopedCompParams.push(...linkedCids);
+
+      const scopedInvParams = [...iCountSyParams];
+      const scopedInvFilter = scopedIds
+        ? ` AND (${[
+            ...(scopedIds.length > 0 ? [`i.student_id IN (${scopedIds.map(() => "?").join(", ")})`] : []),
+            ...(linkedCids.length > 0 ? [`i.complaint_id IN (${linkedCids.map(() => "?").join(", ")})`] : []),
+          ].join(" OR ") || "1=0"})`
+        : "";
+      if (scopedIds && scopedIds.length > 0) scopedInvParams.push(...scopedIds);
+      if (scopedIds && linkedCids.length > 0) scopedInvParams.push(...linkedCids);
+
+      const violComplaintIds = [
+        ...new Set(yearViolations.map((v) => Number(v.complaint_id)).filter((cid) => Number.isInteger(cid) && cid > 0)),
+      ];
+
+      const [yearComplaints, yearInvestigations, resolvedInvRows] = await Promise.all([
         allAsync(
           `SELECT c.complaint_id, c.student_id, LOWER(TRIM(COALESCE(c.complainant_student_number, ''))) AS norm_num
            FROM complaints AS c
@@ -6275,6 +6484,15 @@ app.get("/api/students", async (req, res) => {
            WHERE (${iCountSyClause})${scopedInvFilter}`,
           scopedInvParams,
         ),
+        violComplaintIds.length > 0
+          ? allAsync(
+              `SELECT DISTINCT complaint_id FROM investigations
+               WHERE complaint_id IN (${violComplaintIds.map(() => "?").join(", ")})
+                 AND (LOWER(TRIM(COALESCE(current_status, ''))) IN ('resolved', 'closed', 'dismissed', 'completed')
+                      OR NULLIF(TRIM(COALESCE(date_resolved, '')), '') IS NOT NULL)`,
+              violComplaintIds,
+            )
+          : Promise.resolve([]),
       ]);
 
       const resolvedInvComplaints = new Set(resolvedInvRows.map((r) => Number(r.complaint_id)));
@@ -7045,7 +7263,6 @@ app.post("/api/assigned-officers", async (req, res) => {
 });
 
 app.post("/api/students", async (req, res) => {
-  console.log("POST /api/students body:", req.body);
   try {
     const {
       student_number,
@@ -7566,54 +7783,58 @@ const normalizeStudentEnrollmentStatus = (rawStatus, fallback = "Active") => {
   return STUDENT_ENROLLMENT_STATUS_MAP.get(cleaned) || null;
 };
 
-const syncStudentIdentitySnapshots = async (studentId, nextStudent) => {
+const syncStudentIdentitySnapshots = async (studentId, nextStudent, changedFieldNames = null) => {
+  const changedSet = Array.isArray(changedFieldNames) ? new Set(changedFieldNames) : null;
   const syncSpecs = [
     {
       table: "violations",
       pairs: [
-        ["full_name", nextStudent.full_name],
-        ["student_number", nextStudent.student_number],
-        ["gender", nextStudent.gender],
-        ["department", nextStudent.department],
-        ["year_level", nextStudent.year_level],
-        ["section", nextStudent.section],
-        ["contactNo", nextStudent.contactNo],
+        ["full_name", nextStudent.full_name, "full_name"],
+        ["student_number", nextStudent.student_number, "student_number"],
+        ["gender", nextStudent.gender, "gender"],
+        ["department", nextStudent.department, "department"],
+        ["year_level", nextStudent.year_level, "year_level"],
+        ["section", nextStudent.section, "section"],
+        ["contactNo", nextStudent.contactNo, "contactNo"],
       ],
     },
     {
       table: "assigned_officers",
       pairs: [
-        ["officer_name", nextStudent.full_name],
-        ["department", nextStudent.department],
+        ["officer_name", nextStudent.full_name, "full_name"],
+        ["department", nextStudent.department, "department"],
       ],
     },
     {
       table: "complaint_victim_details",
       pairs: [
-        ["full_name", nextStudent.full_name],
-        ["student_number", nextStudent.student_number],
-        ["gender", nextStudent.gender],
-        ["department", nextStudent.department],
-        ["year_level", nextStudent.year_level],
-        ["section", nextStudent.section],
-        ["contact_number", nextStudent.contactNo],
+        ["full_name", nextStudent.full_name, "full_name"],
+        ["student_number", nextStudent.student_number, "student_number"],
+        ["gender", nextStudent.gender, "gender"],
+        ["department", nextStudent.department, "department"],
+        ["year_level", nextStudent.year_level, "year_level"],
+        ["section", nextStudent.section, "section"],
+        ["contact_number", nextStudent.contactNo, "contactNo"],
       ],
     },
     {
       table: "complaint_witnesses",
       pairs: [
-        ["witness_name", nextStudent.full_name],
-        ["department", nextStudent.department],
+        ["witness_name", nextStudent.full_name, "full_name"],
+        ["department", nextStudent.department, "department"],
       ],
     },
   ];
 
   for (const spec of syncSpecs) {
+    if (changedSet && !spec.pairs.some(([, , srcField]) => changedSet.has(srcField))) {
+      continue;
+    }
     const cols = await getTableColumnsCached(spec.table);
     if (!cols.length) continue;
     const colSet = new Set(cols.map((c) => c.name));
     if (!colSet.has("student_id")) continue;
-    const applicable = spec.pairs.filter(([col]) => colSet.has(col));
+    const applicable = spec.pairs.filter(([col, , srcField]) => colSet.has(col) && (!changedSet || changedSet.has(srcField)));
     if (!applicable.length) continue;
     const setSql = applicable.map(([col]) => `${col} = ?`).join(", ");
     await runAsync(
@@ -7774,6 +7995,9 @@ app.put("/api/students/:studentId", async (req, res) => {
     const changedFieldNames = trackFields
       .filter(([, prevVal, nextVal]) => String(prevVal || "").trim() !== String(nextVal || "").trim())
       .map(([field]) => field);
+    const needsSnapshotSync = changedFieldNames.some((f) =>
+      ["full_name", "student_number", "gender", "department", "year_level", "section", "contactNo"].includes(f),
+    );
 
     await runAsync("BEGIN IMMEDIATE");
     try {
@@ -7809,14 +8033,23 @@ app.put("/api/students/:studentId", async (req, res) => {
         ],
       );
 
-      await syncStudentIdentitySnapshots(studentId, nextValues);
+      if (needsSnapshotSync) {
+        await syncStudentIdentitySnapshots(studentId, nextValues, changedFieldNames);
+      }
       await runAsync("COMMIT");
     } catch (txErr) {
       await runAsync("ROLLBACK").catch(() => {});
       throw txErr;
     }
 
-    bumpDbReadEpoch();
+    if (changedFieldNames.length > 0) {
+      const invalidateDomains = needsSnapshotSync
+        ? ["students", "analytics", "violations", "complaints"]
+        : ["students", "analytics"];
+      for (const domain of invalidateDomains) {
+        domainEpochs[domain] += 1;
+      }
+    }
 
     const updated = await getAsync("SELECT * FROM students WHERE student_id = ?", [studentId]);
     const hasCases = updated ? await checkStudentHasCases(updated) : false;
@@ -7910,32 +8143,46 @@ const checkStudentHasCases = async (student) => {
   );
   if (vioRow) return true;
 
-  const compRow = await getAsync(
+  const compDirectRow = await getAsync(
     `SELECT 1 AS found FROM complaints c
-     WHERE c.student_id = ?
-        ${studentNumber ? "OR LOWER(TRIM(COALESCE(c.complainant_student_number, ''))) = LOWER(TRIM(?))" : ""}
-        OR EXISTS (
-          SELECT 1 FROM complaint_victims cv
-          WHERE cv.complaint_id = c.complaint_id AND cv.student_id = ?
-        )
+     WHERE c.student_id = ?${studentNumber ? " OR LOWER(TRIM(COALESCE(c.complainant_student_number, ''))) = LOWER(TRIM(?))" : ""}
      LIMIT 1`,
-    studentNumber ? [studentId, studentNumber, studentId] : [studentId, studentId],
+    studentNumber ? [studentId, studentNumber] : [studentId],
   );
-  if (compRow) return true;
+  if (compDirectRow) return true;
 
-  const invRow = await getAsync(
-    `SELECT 1 AS found FROM investigations i
-     LEFT JOIN complaints c ON c.complaint_id = i.complaint_id
-     WHERE i.student_id = ?
-        OR c.student_id = ?
-        OR EXISTS (
-          SELECT 1 FROM complaint_victims cv
-          WHERE cv.complaint_id = i.complaint_id AND cv.student_id = ?
-        )
+  const compVictimRow = await getAsync(
+    `SELECT 1 AS found FROM complaint_victims cv
+     JOIN complaints c ON c.complaint_id = cv.complaint_id
+     WHERE cv.student_id = ?
      LIMIT 1`,
-    [studentId, studentId, studentId],
+    [studentId],
   );
-  return Boolean(invRow);
+  if (compVictimRow) return true;
+
+  const invDirectRow = await getAsync(
+    `SELECT 1 AS found FROM investigations WHERE student_id = ? LIMIT 1`,
+    [studentId],
+  );
+  if (invDirectRow) return true;
+
+  const invCompRow = await getAsync(
+    `SELECT 1 AS found FROM complaints c
+     JOIN investigations i ON i.complaint_id = c.complaint_id
+     WHERE c.student_id = ?
+     LIMIT 1`,
+    [studentId],
+  );
+  if (invCompRow) return true;
+
+  const invVictimRow = await getAsync(
+    `SELECT 1 AS found FROM complaint_victims cv
+     JOIN investigations i ON i.complaint_id = cv.complaint_id
+     WHERE cv.student_id = ?
+     LIMIT 1`,
+    [studentId],
+  );
+  return Boolean(invVictimRow);
 };
 
 const studentPhotoUpload = multer({
@@ -8594,10 +8841,14 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
             "NULLIF(TRIM(COALESCE(s.full_name, '')), '') IS NOT NULL",
             "LOWER(COALESCE(NULLIF(TRIM(s.enrollment_status), ''), 'active')) = 'active'",
           ];
+          const studentDeptValues = normalizedDept ? getStudentDeptFilterValues(normalizedDept) : [];
           const params = [];
-          if (deptFilterValues.length > 0) {
-            enrolledConditions.push(`LOWER(TRIM(COALESCE(s.department, ''))) IN(${deptPlaceholders})`);
-            params.push(...deptFilterValues);
+          if (studentDeptValues.length === 1) {
+            enrolledConditions.push("LOWER(TRIM(COALESCE(s.department, ''))) = ?");
+            params.push(studentDeptValues[0]);
+          } else if (studentDeptValues.length > 1) {
+            enrolledConditions.push(`LOWER(TRIM(COALESCE(s.department, ''))) IN (${studentDeptValues.map(() => "?").join(", ")})`);
+            params.push(...studentDeptValues);
           }
           if (searchParam) {
             appendStudentSearchConditions(enrolledConditions, params, searchParam, "s");
@@ -8622,7 +8873,7 @@ app.get("/api/dashboard/drilldown", async (req, res) => {
         'Student' AS record_type
         FROM students s
         ${enrolledWhere}
-        ORDER BY datetime(s.created_at) DESC, s.full_name ASC`;
+        ORDER BY s.created_at DESC, s.student_id DESC`;
 
           if (isPaginated) {
             const limit = Math.min(Math.max(rawLimit, 1), 250);

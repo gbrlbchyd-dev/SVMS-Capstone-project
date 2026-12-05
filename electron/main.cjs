@@ -478,6 +478,34 @@ function checkBackendHealth(timeoutMs = 1000) {
   });
 }
 
+function checkBackendHealthMeta(timeoutMs = 1000) {
+  return new Promise((resolve) => {
+    const req = http.get(`${BACKEND_URL}/api/health`, (res) => {
+      let raw = "";
+      res.on("data", (chunk) => {
+        raw += chunk;
+      });
+      res.on("end", () => {
+        if (res.statusCode !== 200) {
+          resolve({ ok: false });
+          return;
+        }
+        try {
+          const parsed = raw ? JSON.parse(raw) : {};
+          resolve({ ok: true, ...parsed });
+        } catch {
+          resolve({ ok: true });
+        }
+      });
+    });
+    req.on("error", () => resolve({ ok: false }));
+    req.setTimeout(timeoutMs, () => {
+      req.destroy();
+      resolve({ ok: false });
+    });
+  });
+}
+
 function isPortOccupied(port, timeoutMs = 150) {
   return new Promise((resolve) => {
     const socket = netNode.connect({ port, host: "127.0.0.1" });
@@ -528,15 +556,33 @@ const desktopCookieJar = new Map();
 let offlineFileBridgeRegistered = false;
 let activeBackendReadyPromise = null;
 
+function getDistAssetsSignature(distDir) {
+  try {
+    const assetsDir = path.join(distDir, "assets");
+    if (!fs.existsSync(assetsDir)) return "no-assets";
+    const entries = fs.readdirSync(assetsDir).sort();
+    return crypto.createHash("sha256").update(entries.join("|")).digest("hex").slice(0, 16);
+  } catch {
+    return "err";
+  }
+}
+
 function getBundleBuildSignature(distDir) {
   const indexHtmlPath = path.join(distDir, "index.html");
   const serverJsPath = path.join(__dirname, "..", "server.js");
+  const sqliteAdapterPath = path.join(__dirname, "..", "server", "lib", "encryptedSqlite.js");
+  const pkgJsonPath = path.join(__dirname, "..", "package.json");
+  const preloadPath = path.join(__dirname, "preload.cjs");
   const mainCjsPath = path.join(__dirname, "main.cjs");
   return JSON.stringify({
     version: app.getVersion(),
     isPackaged: app.isPackaged,
     indexStamp: computeFileSignature(indexHtmlPath),
+    assetsDigest: getDistAssetsSignature(distDir),
     serverStamp: computeFileSignature(serverJsPath),
+    sqliteAdapterStamp: computeFileSignature(sqliteAdapterPath),
+    pkgStamp: computeFileSignature(pkgJsonPath),
+    preloadStamp: computeFileSignature(preloadPath),
     mainStamp: computeFileSignature(mainCjsPath),
   });
 }
@@ -557,9 +603,13 @@ async function clearStaleBundleCacheIfNeeded(distDir) {
       await session.defaultSession.clearStorageData({
         storages: ["serviceworkers", "cachestorage"],
       });
+      const compileCacheDir = path.join(app.getPath("userData"), "v8-compile-cache");
+      if (fs.existsSync(compileCacheDir)) {
+        fs.rmSync(compileCacheDir, { recursive: true, force: true });
+      }
       fs.mkdirSync(path.dirname(stampFilePath), { recursive: true });
       fs.writeFileSync(stampFilePath, currentSignature, "utf8");
-      pushBackendLog("INFO", "[Desktop] Cleared Chromium HTTP cache & service worker storage for updated bundle.");
+      pushBackendLog("INFO", "[Desktop] Cleared Chromium HTTP cache, service worker storage & Node compile cache for updated bundle.");
     } catch (err) {
       pushBackendLog("WARN", `[Desktop] Cache cleanup warning: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -679,12 +729,19 @@ async function startBackendServer(onBootStage) {
   onBootStage?.(1, app.isPackaged || (process.env.SVMS_ENABLE_DPAPI_VAULT === "1" && Boolean(process.env.SVMS_DB_PATH)) ? "DPAPI Key" : "Checking DB");
   ensureWritableDatabase(paths, false);
 
-  if (!app.isPackaged && !IS_SMOKE_TEST && !process.env.SVMS_DB_PATH) {
-    const alreadyUp = await checkBackendHealth(800);
-    if (alreadyUp) {
-      pushBackendLog("INFO", `[Desktop] Connected to existing SVMS backend at ${BACKEND_URL}`);
+  if (!app.isPackaged && !IS_SMOKE_TEST && !process.env.SVMS_DB_PATH && process.env.SVMS_FORCE_FRESH_BACKEND !== "1") {
+    const healthMeta = await checkBackendHealthMeta(800);
+    let diskServerMtimeMs = 0;
+    try {
+      diskServerMtimeMs = Math.round(fs.statSync(paths.serverScript).mtimeMs);
+    } catch (_) {}
+    if (healthMeta.ok && Number(healthMeta.serverMtimeMs || 0) === diskServerMtimeMs) {
+      pushBackendLog("INFO", `[Desktop] Connected to up-to-date SVMS backend at ${BACKEND_URL}`);
       onBootStage?.(2, `127.0.0.1:${BACKEND_PORT}`);
       return true;
+    }
+    if (healthMeta.ok) {
+      pushBackendLog("INFO", `[Desktop] Existing dev backend at ${BACKEND_URL} is stale; launching fresh backend instance.`);
     }
   }
 

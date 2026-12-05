@@ -1989,7 +1989,7 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
                                     >
                                       {file.name}
                                     </span>
-                                    <span style={{ fontSize: 11.5, color: "#64748b" }}>
+                                    <span style={{ fontSize: 12, color: "#64748b" }}>
                                       ({formatBytes(file.size)})
                                     </span>
                                   </div>
@@ -2104,7 +2104,7 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
                         {item.done ? (
                           <CheckCircle2 size={15} color="#15803d" aria-hidden="true" />
                         ) : (
-                          <span style={{ fontSize: 11, color: "#64748b", fontWeight: 600 }}>
+                          <span style={{ fontSize: 12, color: "#64748b", fontWeight: 600 }}>
                             Stage {item.stage}
                           </span>
                         )}

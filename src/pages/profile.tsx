@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import AppHeader from "../components/AppHeader";
 import TablePagination from "../components/TablePagination";
@@ -37,8 +36,6 @@ import {
   classifyCaseOffenseBreakdown,
   formatCaseReference,
 } from "../lib/caseSeverity";
-import { getStudentIdFieldLabel } from "../lib/studentNumber";
-import { formatYearSectionWithStrand, inferStrandFromSection, isSeniorHighDepartment } from "../lib/shsStrands";
 import {
   getStudentIdFieldLabel,
   getStudentIdMaxLength,
@@ -792,11 +789,6 @@ export default function ViolationProfile() {
       .catch((err) => console.warn("Could not load signatory info for PDF:", err));
   }, []);
 
-  const navigate = useNavigate();
-  const params = useParams();
-  const currentRole = (sessionStorage.getItem("role") || "").trim().toLowerCase().replace(/[-\s]+/g, "_");
-  const canEditStudentRecords = currentRole.includes("admin");
-  const canEditViolations = canEditStudentRecords;
   const canEditThisStudentProfile = canViewerEditStudent(student, viewerPermissions, effectiveSubAdminDept);
   const canEditStudentRecords = canEditThisStudentProfile;
   const canEditViolations = canEditThisStudentProfile;
@@ -3199,7 +3191,7 @@ return (
                                     key={code}
                                     className={`rpt-case-pill rpt-case-pill--${code.toLowerCase()}`}
                                     title={`Also includes ${extra.label}`}
-                                    style={{ fontSize: 10, padding: "1px 6px", fontWeight: 700 }}
+                                    style={{ fontSize: 12, padding: "1px 6px", fontWeight: 700 }}
                                   >
                                     <span className="rpt-case-dot" />
                                     +{extra.shortLabel}
@@ -3224,7 +3216,7 @@ return (
                                 <span
                                   style={{
                                     display: "block",
-                                    fontSize: 11,
+                                    fontSize: 12,
                                     color: "#64748b",
                                     marginTop: 2,
                                   }}
@@ -3468,7 +3460,7 @@ return (
                                     <span
                                       key={code}
                                       className={`rpt-case-pill rpt-case-pill--${code.toLowerCase()}`}
-                                      style={{ fontSize: 10, padding: "1px 6px", fontWeight: 700 }}
+                                      style={{ fontSize: 12, padding: "1px 6px", fontWeight: 700 }}
                                     >
                                       <span className="rpt-case-dot" />+{extra.shortLabel}
                                     </span>

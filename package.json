@@ -26,9 +26,9 @@
     "electron:preview-setup": "node scripts/preview-initial-setup.mjs",
     "electron:dev": "npm run build && electron .",
     "electron:smoke": "electron . --smoke-test",
-    "electron:pack": "npm run build && electron-builder --dir",
-    "electron:dist": "npm run build && electron-builder --win nsis",
-    "dist:win": "npm run build && electron-builder --win nsis"
+    "electron:pack": "npm run build && electron-builder --dir && node scripts/sync-desktop-app.mjs --installed-only",
+    "electron:dist": "npm run build && electron-builder --win nsis && node scripts/sync-desktop-app.mjs --installed-only",
+    "dist:win": "npm run electron:dist"
   },
   "dependencies": {
     "better-sqlite3-multiple-ciphers": "^13.2.0",

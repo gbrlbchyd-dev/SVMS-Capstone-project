@@ -194,6 +194,7 @@ async function main() {
     bulkImportRowsPerSec: 0,
     readBenchmarks: {},
     concurrentMixedWriteBenchmark: {},
+    multiRole20kScale: {},
     concurrentReadUnderWriteBenchmark: {},
     bundleFootprint: {},
   };
@@ -593,6 +594,90 @@ async function main() {
       });
       assert.equal(delRes.status, 403, "Expected DELETE /api/activity-logs/archived to enforce immutability (403)");
       return `${chain.totalVerifiedRows} chained row(s) valid, 2/2 SQLite triggers active`;
+    });
+
+    await record("FUNCTIONAL", "High", "A7: Exact case-sensitive username login & case-insensitive email resolution", async () => {
+      const caseUser = `qa_case_${Date.now()}`;
+      const caseEmail = `${caseUser}@mfmc.edu.ph`;
+      const caseDb = await openDbAsync(tmpDb);
+      await dbRun(
+        caseDb,
+        `INSERT INTO admin (employee_id, username, full_name, email, department, role, password, is_active, two_factor_enabled, totp_secret, last_totp_step)
+         VALUES (?, ?, 'QA Case Sensitivity', ?, 'All Departments', 'Super Admin', ?, 1, 0, ?, 0)`,
+        [`QA-CASE-${Date.now()}`, caseUser, caseEmail, hashPassword(superPass), encTotp],
+      );
+      await closeDbAsync(caseDb);
+
+      const upperLogin = await fetch(`${BASE_URL}/api/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: caseUser.toUpperCase(), password: superPass }),
+      });
+      assert.equal(upperLogin.status, 401, `Expected HTTP 401 for uppercase username, got ${upperLogin.status}`);
+
+      const emailLogin = await fetch(`${BASE_URL}/api/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: caseEmail.toUpperCase(), password: superPass }),
+      });
+      assert.equal(emailLogin.status, 200, `Expected HTTP 200 for uppercase email, got ${emailLogin.status}`);
+
+      const exactLogin = await fetch(`${BASE_URL}/api/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: caseUser, password: superPass }),
+      });
+      assert.equal(exactLogin.status, 200, `Expected HTTP 200 for exact lowercase username, got ${exactLogin.status}`);
+      return "Uppercase username rejected (401); exact username & uppercase email succeeded (200)";
+    });
+
+    await record("FUNCTIONAL", "High", "A8: 5-role student profile editing (PUT /api/students/:id) & cross-dept RBAC", async () => {
+      const colList = await (await fetch(`${BASE_URL}/api/students?department=College&page=1&limit=5`, { headers: superHeaders })).json();
+      const colStudent = (Array.isArray(colList) ? colList : colList.records || colList.students || [])[0];
+      const elemList = await (await fetch(`${BASE_URL}/api/students?department=Elementary&page=1&limit=5`, { headers: superHeaders })).json();
+      const elemStudent = (Array.isArray(elemList) ? elemList : elemList.records || elemList.students || [])[0];
+      assert(colStudent?.student_id && elemStudent?.student_id, "Missing College and Elementary test students");
+
+      // Super Admin can edit across any department cleanly
+      const saPut = await fetch(`${BASE_URL}/api/students/${elemStudent.student_id}`, {
+        method: "PUT",
+        headers: superHeaders,
+        body: JSON.stringify({
+          full_name: elemStudent.full_name,
+          student_number: elemStudent.student_number,
+          department: "Elementary",
+          section: "QA-Audit-Sec",
+          guardian_name: "Guardian QA Verified",
+          enrollment_status: "Active",
+        }),
+      });
+      assert.equal(saPut.status, 200, `Expected Super Admin PUT 200, got ${saPut.status}`);
+
+      // Elementary Sub-Admin succeeds on Elementary student, blocked on College student & dept change
+      const elemSubHeaders = { cookie: subAdminCookies.Elementary, "Content-Type": "application/json" };
+      const ownEdit = await fetch(`${BASE_URL}/api/students/${elemStudent.student_id}`, {
+        method: "PUT",
+        headers: elemSubHeaders,
+        body: JSON.stringify({
+          full_name: elemStudent.full_name,
+          student_number: elemStudent.student_number,
+          department: "Elementary",
+          section: "QA-SubAdmin-Sec",
+        }),
+      });
+      assert.equal(ownEdit.status, 200, `Expected Sub-Admin own-dept PUT 200, got ${ownEdit.status}`);
+
+      const crossEdit = await fetch(`${BASE_URL}/api/students/${colStudent.student_id}`, {
+        method: "PUT",
+        headers: elemSubHeaders,
+        body: JSON.stringify({
+          full_name: colStudent.full_name,
+          student_number: colStudent.student_number,
+          department: "College",
+        }),
+      });
+      assert.equal(crossEdit.status, 403, `Expected Sub-Admin cross-dept PUT 403, got ${crossEdit.status}`);
+      return "Super Admin cross-dept edit (200), Sub-Admin own-dept edit (200), cross-dept blocked (403)";
     });
 
     // =========================================================================
@@ -1091,6 +1176,117 @@ async function main() {
         `Write P95=${writeStats.p95Ms}ms exceeded SLA ${SLA.writeP95Ms}ms`,
       );
       return `100 writes: 0 errors, P50=${writeStats.p50Ms}ms, P95=${writeStats.p95Ms}ms, ${writeStats.throughputRps} req/s`;
+    });
+
+    await record("PERFORMANCE", "High", "C4: 20,000+ student expansion & 5-role concurrent read/write burst (0% errors)", async () => {
+      const scaleDepts = [
+        { dept: "Elementary", yl: "Grade 4", sec: "Mabini", deped: true },
+        { dept: "Junior High School", yl: "Grade 9", sec: "Rizal", deped: true },
+        { dept: "Senior High School", yl: "Grade 11", sec: "STEM-B", strand: "STEM", deped: true },
+        { dept: "College", yl: "2nd Year", sec: "BSIT-2B", deped: false },
+      ];
+      const extraRows = [];
+      for (let i = 1; i <= 15000; i += 1) {
+        const d = scaleDepts[i % scaleDepts.length];
+        const sNum = d.deped
+          ? `4029${String(i).padStart(8, "0")}`
+          : `2026-C20K${String(i).padStart(5, "0")}`;
+        extraRows.push({
+          student_number: sNum,
+          full_name: `Scale20k Student ${i}`,
+          gender: i % 2 === 0 ? "Female" : "Male",
+          department: d.dept,
+          year_level: d.yl,
+          strand: d.strand || "",
+          section: d.sec,
+          contactNo: `0918${String(i).padStart(7, "0").slice(-7)}`,
+          enrollment_status: "Active",
+        });
+      }
+
+      const importT0 = performance.now();
+      for (let offset = 0; offset < extraRows.length; offset += 2500) {
+        const chunkRes = await fetch(`${BASE_URL}/api/students/bulk-import`, {
+          method: "POST",
+          headers: superHeaders,
+          body: JSON.stringify({ students: extraRows.slice(offset, offset + 2500), targetYear: activeSy }),
+        });
+        assert.equal(chunkRes.status, 200, `Chunked bulk-import failed at ${offset}: HTTP ${chunkRes.status}`);
+      }
+      const chunkImportMs = Number((performance.now() - importT0).toFixed(1));
+
+      const dbInfo = await (await fetch(`${BASE_URL}/api/admin/database-info`, { headers: superHeaders })).json();
+      assert(Number(dbInfo.activeStudentCount || 0) >= 20000, `Expected >= 20,000 active students, got ${dbInfo.activeStudentCount}`);
+
+      const deptFirstStudents = {};
+      for (const d of subAdminDepts) {
+        const pageRes = await (
+          await fetch(`${BASE_URL}/api/students?department=${encodeURIComponent(d)}&page=1&limit=5`, {
+            headers: { cookie: subAdminCookies[d] },
+          })
+        ).json();
+        const firstRow = (Array.isArray(pageRes) ? pageRes : pageRes.records || pageRes.students || [])[0];
+        if (firstRow) deptFirstStudents[d] = firstRow;
+      }
+
+      const rolePool = [
+        { role: "Super Admin", cookie: superCookie, dept: "All" },
+        ...subAdminDepts.map((d) => ({ role: d, cookie: subAdminCookies[d], dept: d })),
+      ];
+
+      const mixed20kStats = await runConcurrentWorkers(25, 4, async (wIdx, iter) => {
+        const actor = rolePool[(wIdx + iter) % rolePool.length];
+        const opKind = (wIdx + iter) % 4;
+        if (opKind === 0) {
+          const r = await fetch(
+            `${BASE_URL}/api/students?page=1&limit=50${actor.dept !== "All" ? `&department=${encodeURIComponent(actor.dept)}` : ""}`,
+            { headers: { cookie: actor.cookie } },
+          );
+          assert.equal(r.status, 200, `${actor.role} /api/students HTTP ${r.status}`);
+          await r.arrayBuffer();
+        } else if (opKind === 1) {
+          const r = await fetch(`${BASE_URL}/api/students/search?q=Scale20k&limit=25`, {
+            headers: { cookie: actor.cookie },
+          });
+          assert.equal(r.status, 200, `${actor.role} /api/students/search HTTP ${r.status}`);
+          await r.arrayBuffer();
+        } else if (opKind === 2) {
+          const r = await fetch(`${BASE_URL}/api/dashboard/drilldown?scope=enrolled&page=1&limit=50`, {
+            headers: { cookie: actor.cookie },
+          });
+          assert.equal(r.status, 200, `${actor.role} /api/dashboard/drilldown HTTP ${r.status}`);
+          await r.arrayBuffer();
+        } else {
+          const targetDept = actor.dept === "All" ? "College" : actor.dept;
+          const target = deptFirstStudents[targetDept];
+          if (target) {
+            const r = await fetch(`${BASE_URL}/api/students/${target.student_id}`, {
+              method: "PUT",
+              headers: { cookie: actor.cookie, "Content-Type": "application/json" },
+              body: JSON.stringify({
+                full_name: target.full_name,
+                student_number: target.student_number,
+                department: targetDept,
+                section: `Sync-${(iter % 5) + 1}`,
+              }),
+            });
+            assert.equal(r.status, 200, `${actor.role} PUT /api/students HTTP ${r.status}`);
+            await r.arrayBuffer();
+          }
+        }
+        return true;
+      });
+
+      const rssMB = Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(1));
+      metrics.multiRole20kScale = {
+        activeStudentCount: Number(dbInfo.activeStudentCount),
+        chunked15kImportMs: chunkImportMs,
+        rssMB,
+        ...mixed20kStats,
+      };
+      assert.equal(mixed20kStats.errorCount, 0, `20k multi-role concurrency errors: ${mixed20kStats.errorsSample.join("; ")}`);
+      assert(mixed20kStats.p95Ms <= SLA.writeP95Ms, `20k mixed concurrency P95=${mixed20kStats.p95Ms}ms exceeded SLA ${SLA.writeP95Ms}ms`);
+      return `${dbInfo.activeStudentCount} students | 15k import=${chunkImportMs}ms | 5-role 25w P50=${mixed20kStats.p50Ms}ms, P95=${mixed20kStats.p95Ms}ms, ${mixed20kStats.throughputRps} req/s`;
     });
 
     // =========================================================================

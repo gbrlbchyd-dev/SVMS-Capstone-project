@@ -1585,7 +1585,7 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                             title={`${item.category} · Resolved ${formatDateShort(item.dateResolved || item.dateFiled)}`}
                           >
                             <span>{item.caseRef}</span>
-                            <span style={{ opacity: 0.85, fontSize: 11 }}>
+                            <span style={{ opacity: 0.85, fontSize: 12 }}>
                               · {item.category} ({formatDateShort(item.dateResolved || item.dateFiled)})
                             </span>
                           </button>
@@ -1657,7 +1657,7 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                               <button
                                 type="button"
                                 className="rpt-btn rpt-btn-ghost rpt-btn-sm"
-                                style={{ padding: "2px 6px", height: 22, fontSize: 11 }}
+                                style={{ padding: "2px 6px", height: 24, fontSize: 12 }}
                                 onClick={() => openStudentProfile(partyProfileId)}
                               >
                                 <UserRound size={11} color="#047857" />
@@ -1812,7 +1812,7 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
                       {previewDossier.evidenceFiles.map((f, i) => (
                         <div key={`${f.name}-${i}`} className="rpt-file-item">
                           <span>{f.name}</span>
-                          <span style={{ color: "#64748b", fontSize: 11.5 }}>{f.mimeType || "File"}</span>
+                          <span style={{ color: "#64748b", fontSize: 12 }}>{f.mimeType || "File"}</span>
                         </div>
                       ))}
                     </div>

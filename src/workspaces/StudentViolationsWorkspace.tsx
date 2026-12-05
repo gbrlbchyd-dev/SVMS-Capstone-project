@@ -1749,7 +1749,7 @@ export default function StudentViolationsWorkspace({
                                               key={code}
                                               className={`rpt-case-pill rpt-case-pill--${code.toLowerCase()}`}
                                               title={`Also includes ${extraTheme.label}`}
-                                              style={{ flexShrink: 0, fontSize: 10, padding: "1px 6px", fontWeight: 700 }}
+                                              style={{ flexShrink: 0, fontSize: 12, padding: "1px 6px", fontWeight: 700 }}
                                             >
                                               <span className="rpt-case-dot" />
                                               +{extraTheme.shortLabel}

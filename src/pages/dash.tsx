@@ -375,7 +375,7 @@ body{ background: var(--bg); color:var(--text); font-family:'Inter',sans-serif; 
 .year-opt:hover{ background:#f0fdf4; color:#065f46; }
 .year-opt.active{ background:#ecfdf5; color:#047857; font-weight:700; }
 .dept-wrap .year-menu{ min-width:255px; }
-.dept-badge{ font-size:10px; font-weight:700; padding:2px 8px; border-radius:999px; letter-spacing:0.04em; }
+.dept-badge{ font-size:12px; font-weight:700; padding:2px 8px; border-radius:999px; letter-spacing:0.04em; }
 .dept-divider{ height:1px; background:#e2e8f0; margin:4px 6px; }
 @media (max-width: 780px){
   .dash-hero-header{ padding:16px; }
@@ -400,7 +400,7 @@ body{ background: var(--bg); color:var(--text); font-family:'Inter',sans-serif; 
   box-shadow:none;
 }
 .dash-ux-quickbar__label{
-  font-size:11.5px; font-weight:600; color:#64748b;
+  font-size:12px; font-weight:600; color:#64748b;
   display:inline-flex; align-items:center; gap:6px; white-space:nowrap;
 }
 .dash-ux-shortcuts{
@@ -441,7 +441,7 @@ body{ background: var(--bg); color:var(--text); font-family:'Inter',sans-serif; 
 .q-tab-count{
   display:inline-flex; align-items:center; justify-content:center;
   min-width:19px; height:18px; padding:0 6px; margin-left:6px;
-  border-radius:5px; font-size:11px; font-weight:700; font-variant-numeric:tabular-nums;
+  border-radius:5px; font-size:12px; font-weight:700; font-variant-numeric:tabular-nums;
   background:rgba(15, 23, 42, 0.07); color:inherit;
 }
 .q-tab.active .q-tab-count{
@@ -533,16 +533,16 @@ body{ background: var(--bg); color:var(--text); font-family:'Inter',sans-serif; 
 .chart-box > .chart-inner{ flex:1 0 186px; min-height:186px; height:190px; min-width:0; width:100%; }
 .chart-box.pie-area{ grid-area:pie; } .chart-box.bar-area{ grid-area:bar; } .chart-box.line-area{ grid-area:line; height:220px; min-height:220px; }
 .chart-title{ display:flex; align-items:center; justify-content:flex-start; gap:8px; font-family:'Plus Jakarta Sans','Inter',sans-serif; font-size:14px; font-weight:600; letter-spacing:-0.01em; text-transform:none; color:#0f172a; margin-bottom:12px; text-align:left; }
-.chart-drilldown-hint{ margin-left:auto; font-size:11.5px; font-weight:500; color:#64748b; background:transparent; border:none; padding:0; white-space:nowrap; }
+.chart-drilldown-hint{ margin-left:auto; font-size:12px; font-weight:500; color:#64748b; background:transparent; border:none; padding:0; white-space:nowrap; }
 
 .analytics-heading{ display:flex; flex-direction:row; align-items:flex-end; justify-content:space-between; text-align:left; gap:16px; margin:24px 0 12px; }
 .analytics-heading__title{ margin:0; font-family:'Plus Jakarta Sans','Inter',sans-serif; color:#0f172a; font-size:15px; font-weight:600; letter-spacing:-0.01em; }
 .analytics-heading__copy{ margin:3px 0 0; color:#64748b; font-size:12.5px; }
 @media(max-width:560px){ .analytics-heading{ align-items:flex-start; flex-direction:column; } }
 
-.trend-badge{ display:inline-flex; align-items:center; gap:3px; font-size:11px; font-weight:600; padding:3px 8px; border-radius:6px; margin-bottom:8px; }
+.trend-badge{ display:inline-flex; align-items:center; gap:3px; font-size:12px; font-weight:600; padding:3px 8px; border-radius:6px; margin-bottom:8px; }
 .dash-offense-legend{ display:inline-flex; align-items:center; gap:8px; flex-wrap:wrap; }
-.dash-offense-legend__label{ font-size:11px; font-weight:600; color:#64748b; }
+.dash-offense-legend__label{ font-size:12px; font-weight:600; color:#64748b; }
 /* Integrated Offense Severity Breakdown Strip */
 .offense-tier-panel{
   display:grid; grid-template-columns:repeat(3, minmax(0, 1fr));
@@ -815,11 +815,11 @@ function AcademicYearMonthlyChart({
               <XAxis
                 dataKey="shortLabel"
                 interval={0}
-                tick={{ fontSize: 11, fill: "#475569", fontWeight: 600 }}
+                tick={{ fontSize: 12, fill: "#475569", fontWeight: 600 }}
                 axisLine={{ stroke: "#e2e8f0" }}
                 tickLine={false}
               />
-              <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
+              <YAxis allowDecimals={false} tick={{ fontSize: 12, fill: "#64748b" }} axisLine={false} tickLine={false} />
               <Tooltip
                 cursor={{ fill: "rgba(18,71,45,0.06)" }}
                 contentStyle={CHART_TOOLTIP_STYLE}
@@ -855,7 +855,7 @@ function AcademicYearMonthlyChart({
                         y={Math.max(10, Number(p.y || 0) - 6)}
                         textAnchor="middle"
                         fill="#334155"
-                        fontSize={11}
+                        fontSize={12}
                         fontWeight={700}
                         style={{ fontVariantNumeric: "tabular-nums" }}
                       >
@@ -885,7 +885,7 @@ function AcademicYearMonthlyChart({
                   position="top"
                   offset={6}
                   formatter={(val: unknown) => (Number(val) > 0 ? String(val) : "")}
-                  style={{ fontSize: 11, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }}
+                  style={{ fontSize: 12, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }}
                 />
               </Bar>
             </BarChart>
@@ -899,11 +899,11 @@ function AcademicYearMonthlyChart({
               <XAxis
                 dataKey="shortLabel"
                 interval={0}
-                tick={{ fontSize: 11, fill: "#475569", fontWeight: 600 }}
+                tick={{ fontSize: 12, fill: "#475569", fontWeight: 600 }}
                 axisLine={{ stroke: "#e2e8f0" }}
                 tickLine={false}
               />
-              <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
+              <YAxis allowDecimals={false} tick={{ fontSize: 12, fill: "#64748b" }} axisLine={false} tickLine={false} />
               <Tooltip
                 contentStyle={CHART_TOOLTIP_STYLE}
                 labelFormatter={(_label, payload) =>
@@ -936,7 +936,7 @@ function AcademicYearMonthlyChart({
                   position="top"
                   offset={8}
                   formatter={(val: unknown) => (Number(val) > 0 ? String(val) : "")}
-                  style={{ fontSize: 11, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }}
+                  style={{ fontSize: 12, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }}
                 />
               </Line>
             </LineChart>
@@ -1399,8 +1399,8 @@ function DepartmentView({
             <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 320, height: 198 }}>
               <LineChart accessibilityLayer={false} data={periodData} margin={{ top: 20, right: 16, left: -24, bottom: 0 }}>
                 <CartesianGrid stroke="#edf2f7" vertical={false} />
-                <XAxis dataKey="period" tick={{ fontSize: 11, fill: "#475569", fontWeight: 500 }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
-                <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
+                <XAxis dataKey="period" tick={{ fontSize: 12, fill: "#475569", fontWeight: 500 }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
+                <YAxis allowDecimals={false} tick={{ fontSize: 12, fill: "#64748b" }} axisLine={false} tickLine={false} />
                 <Tooltip contentStyle={CHART_TOOLTIP_STYLE} />
                 <Line
                   type="monotone"
@@ -1434,7 +1434,7 @@ function DepartmentView({
                     },
                   }}
                 >
-                  <LabelList dataKey="violations" position="top" offset={8} style={{ fontSize: 11, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }} />
+                  <LabelList dataKey="violations" position="top" offset={8} style={{ fontSize: 12, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }} />
                 </Line>
               </LineChart>
             </ResponsiveContainer>
@@ -1458,8 +1458,8 @@ function DepartmentView({
               <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 320, height: 198 }}>
                 <BarChart accessibilityLayer={false} data={barData} margin={{ top: 22, right: 12, left: -24, bottom: 0 }}>
                   <CartesianGrid stroke="#edf2f7" vertical={false} />
-                  <XAxis dataKey="display" tick={{ fontSize: 11, fill: "#475569", fontWeight: 600 }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
-                  <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
+                  <XAxis dataKey="display" tick={{ fontSize: 12, fill: "#475569", fontWeight: 600 }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 12, fill: "#64748b" }} axisLine={false} tickLine={false} />
                   <Tooltip cursor={{ fill: "rgba(15,23,42,0.04)" }} contentStyle={CHART_TOOLTIP_STYLE} />
                   <Bar
                     dataKey="count"
@@ -1483,7 +1483,7 @@ function DepartmentView({
                       }
                     }}
                   >
-                    <LabelList dataKey="count" position="top" offset={6} style={{ fontSize: 11, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }} />
+                    <LabelList dataKey="count" position="top" offset={6} style={{ fontSize: 12, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }} />
                     {barData.map((entry, i) => (
                       <Cell
                         key={entry.label || i}
@@ -1565,12 +1565,12 @@ function DepartmentView({
                 margin={{ top: 4, right: 38, left: 10, bottom: 4 }}
               >
                 <CartesianGrid stroke="#edf2f7" horizontal={false} />
-                <XAxis type="number" allowDecimals={false} tick={{ fontSize: 11, fill: "#64748b" }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
+                <XAxis type="number" allowDecimals={false} tick={{ fontSize: 12, fill: "#64748b" }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
                 <YAxis
                   type="category"
                   dataKey="shortLabel"
                   width={150}
-                  tick={{ fontSize: 11, fill: "#0f172a", fontWeight: 500 }}
+                  tick={{ fontSize: 12, fill: "#0f172a", fontWeight: 500 }}
                   axisLine={false}
                   tickLine={false}
                 />
@@ -1612,7 +1612,7 @@ function DepartmentView({
                     }
                   }}
                 >
-                  <LabelList dataKey="count" position="right" offset={8} style={{ fontSize: 11, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }} />
+                  <LabelList dataKey="count" position="right" offset={8} style={{ fontSize: 12, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }} />
                   {deptOffenseMetrics.topCategories.map((entry) => (
                     <Cell key={entry.type} fill={entry.color} style={{ cursor: "pointer" }} />
                   ))}
@@ -1978,12 +1978,12 @@ function OverallView({
                   margin={{ top: 4, right: 38, left: 6, bottom: 4 }}
                 >
                   <CartesianGrid stroke="#edf2f7" horizontal={false} />
-                  <XAxis type="number" allowDecimals={false} tick={{ fontSize: 11, fill: "#64748b" }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
+                  <XAxis type="number" allowDecimals={false} tick={{ fontSize: 12, fill: "#64748b" }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
                   <YAxis
                     type="category"
                     dataKey="shortLabel"
                     width={145}
-                    tick={{ fontSize: 11, fill: "#0f172a", fontWeight: 500 }}
+                    tick={{ fontSize: 12, fill: "#0f172a", fontWeight: 500 }}
                     axisLine={false}
                     tickLine={false}
                   />
@@ -2029,7 +2029,7 @@ function OverallView({
                       }
                     }}
                   >
-                    <LabelList dataKey="count" position="right" offset={8} style={{ fontSize: 11, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }} />
+                    <LabelList dataKey="count" position="right" offset={8} style={{ fontSize: 12, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }} />
                     {offenseMetrics.topCategories.map((entry) => (
                       <Cell key={entry.type} fill={entry.color} style={{ cursor: "pointer" }} />
                     ))}
@@ -2108,8 +2108,8 @@ function OverallView({
                     margin={{ top: 14, right: 12, left: -24, bottom: 0 }}
                   >
                     <CartesianGrid stroke="#edf2f7" vertical={false} />
-                    <XAxis dataKey="dept" tick={{ fontSize: 11, fill: "#475569", fontWeight: 600 }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
-                    <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
+                    <XAxis dataKey="dept" tick={{ fontSize: 12, fill: "#475569", fontWeight: 600 }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 12, fill: "#64748b" }} axisLine={false} tickLine={false} />
                     <Tooltip cursor={{ fill: "rgba(15,23,42,0.04)" }} contentStyle={CHART_TOOLTIP_STYLE} />
                     <Bar dataKey="LO" name="Light (LO)" stackId="offense" fill={CASE_OFFENSE_THEMES.LO.ui.dot} barSize={40} isAnimationActive animationDuration={480} animationEasing="ease-out" animationBegin={60} />
                     <Bar dataKey="MO" name="Major (MO)" stackId="offense" fill={CASE_OFFENSE_THEMES.MO.ui.dot} barSize={40} isAnimationActive animationDuration={480} animationEasing="ease-out" animationBegin={110} />
@@ -2145,8 +2145,8 @@ function OverallView({
                   <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 0, height: 220 }}>
                     <BarChart accessibilityLayer={false} data={allBarData} margin={{ top: 22, right: 12, left: -24, bottom: 0 }}>
                       <CartesianGrid stroke="#edf2f7" vertical={false} />
-                      <XAxis dataKey="dept" interval={0} tick={{ fontSize: 10.5, fill: "#475569", fontWeight: 500 }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
-                      <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
+                      <XAxis dataKey="dept" interval={0} tick={{ fontSize: 12, fill: "#475569", fontWeight: 500 }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
+                      <YAxis allowDecimals={false} tick={{ fontSize: 12, fill: "#64748b" }} axisLine={false} tickLine={false} />
                       <Tooltip cursor={{ fill: "rgba(15,23,42,0.04)" }} contentStyle={CHART_TOOLTIP_STYLE} />
                       <Bar
                         dataKey="count"
@@ -2175,7 +2175,7 @@ function OverallView({
                           }
                         }}
                       >
-                        <LabelList dataKey="count" position="top" offset={6} style={{ fontSize: 11, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }} />
+                        <LabelList dataKey="count" position="top" offset={6} style={{ fontSize: 12, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }} />
                         {allBarData.map((entry, i) => (
                           <Cell
                             key={entry.dept}
@@ -2274,8 +2274,8 @@ function OverallView({
                 <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 480, height: 198 }}>
                   <LineChart accessibilityLayer={false} data={lineData} margin={{ top: 20, right: 20, left: -24, bottom: 0 }}>
                     <CartesianGrid stroke="#edf2f7" vertical={false} />
-                    <XAxis dataKey="year" tick={{ fontSize: 11, fill: "#475569", fontWeight: 600 }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
-                    <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
+                    <XAxis dataKey="year" tick={{ fontSize: 12, fill: "#475569", fontWeight: 600 }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 12, fill: "#64748b" }} axisLine={false} tickLine={false} />
                     <Tooltip contentStyle={CHART_TOOLTIP_STYLE} />
                     <Line
                       type="monotone"
@@ -2306,7 +2306,7 @@ function OverallView({
                         },
                       }}
                     >
-                      <LabelList dataKey="total" position="top" offset={8} style={{ fontSize: 11, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }} />
+                      <LabelList dataKey="total" position="top" offset={8} style={{ fontSize: 12, fontWeight: 700, fill: "#334155", fontVariantNumeric: "tabular-nums" }} />
                     </Line>
                   </LineChart>
                 </ResponsiveContainer>

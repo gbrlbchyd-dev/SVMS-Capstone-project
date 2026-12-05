@@ -38,7 +38,7 @@ export default function CaseReferencePill({
             key={code}
             className={`rpt-case-pill rpt-case-pill--${t.code.toLowerCase()}`}
             title={`Also includes ${t.label}`}
-            style={{ fontSize: 10, padding: "1px 6px", fontWeight: 700 }}
+            style={{ fontSize: 12, padding: "1px 6px", fontWeight: 700 }}
           >
             <span className="rpt-case-dot" />
             +{t.shortLabel}

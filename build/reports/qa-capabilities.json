@@ -1,0 +1,351 @@
+{
+  "mode": "verification",
+  "timestamp": "2026-12-05T10:08:33.618Z",
+  "sla": {
+    "readP95Ms": 150,
+    "writeP95Ms": 350,
+    "bulkImport5kMs": 5000,
+    "errorRateMax": 0,
+    "bootMaxMs": 10000
+  },
+  "bootMs": 887.3,
+  "bulkImport5kMs": 661.2,
+  "bulkImportRowsPerSec": 7562,
+  "readBenchmarks": {
+    "dashboard_metrics": {
+      "count": 100,
+      "minMs": 17.62,
+      "avgMs": 44.1,
+      "p50Ms": 32.05,
+      "p95Ms": 101.02,
+      "p99Ms": 106.18,
+      "maxMs": 107.39,
+      "totalWallMs": 188.55,
+      "throughputRps": 530.35,
+      "errorCount": 0,
+      "errorsSample": [],
+      "coldMs": 66.3
+    },
+    "students_all_5k": {
+      "count": 100,
+      "minMs": 20.38,
+      "avgMs": 39.21,
+      "p50Ms": 31.4,
+      "p95Ms": 77.6,
+      "p99Ms": 82.11,
+      "maxMs": 83,
+      "totalWallMs": 170.87,
+      "throughputRps": 585.25,
+      "errorCount": 0,
+      "errorsSample": [],
+      "coldMs": 88.9
+    },
+    "students_college": {
+      "count": 100,
+      "minMs": 4.82,
+      "avgMs": 23.67,
+      "p50Ms": 19.38,
+      "p95Ms": 52.35,
+      "p99Ms": 54.64,
+      "maxMs": 55.46,
+      "totalWallMs": 97.69,
+      "throughputRps": 1023.62,
+      "errorCount": 0,
+      "errorsSample": [],
+      "coldMs": 34.5
+    },
+    "violations_2_5k": {
+      "count": 100,
+      "minMs": 25.77,
+      "avgMs": 41.8,
+      "p50Ms": 41.2,
+      "p95Ms": 57.53,
+      "p99Ms": 57.92,
+      "maxMs": 58.12,
+      "totalWallMs": 184.93,
+      "throughputRps": 540.75,
+      "errorCount": 0,
+      "errorsSample": [],
+      "coldMs": 52.2
+    },
+    "complaints_1k": {
+      "count": 100,
+      "minMs": 25.86,
+      "avgMs": 40.58,
+      "p50Ms": 36.54,
+      "p95Ms": 75.28,
+      "p99Ms": 78.18,
+      "maxMs": 78.95,
+      "totalWallMs": 179.21,
+      "throughputRps": 558,
+      "errorCount": 0,
+      "errorsSample": [],
+      "coldMs": 84.3
+    }
+  },
+  "concurrentMixedWriteBenchmark": {
+    "count": 100,
+    "minMs": 33.91,
+    "avgMs": 64.38,
+    "p50Ms": 65.56,
+    "p95Ms": 87.77,
+    "p99Ms": 90.54,
+    "maxMs": 93.33,
+    "totalWallMs": 288.41,
+    "throughputRps": 346.73,
+    "errorCount": 0,
+    "errorsSample": []
+  },
+  "multiRole20kScale": {
+    "activeStudentCount": 20091,
+    "chunked15kImportMs": 3036.6,
+    "rssMB": 101.4,
+    "count": 100,
+    "minMs": 28.09,
+    "avgMs": 154.47,
+    "p50Ms": 152.86,
+    "p95Ms": 209.6,
+    "p99Ms": 215.31,
+    "maxMs": 219.94,
+    "totalWallMs": 722.03,
+    "throughputRps": 138.5,
+    "errorCount": 0,
+    "errorsSample": []
+  },
+  "concurrentReadUnderWriteBenchmark": {},
+  "bundleFootprint": {
+    "totalFiles": 142,
+    "jsMB": 3.83,
+    "cssKB": 505.4,
+    "fontMB": 0.58
+  },
+  "coldUncachedMs": {
+    "dashboard_metrics": 66.3,
+    "students_all_5k": 88.9,
+    "students_college": 34.5,
+    "violations_2_5k": 52.2,
+    "complaints_1k": 84.3
+  },
+  "totalChecks": 27,
+  "passedChecks": 27,
+  "failedChecks": 0,
+  "scorePercent": 100,
+  "checks": [
+    {
+      "dimension": "FUNCTIONAL",
+      "severity": "High",
+      "name": "A1: DepEd LRN & College ID intake validation",
+      "passed": true,
+      "durationMs": 69,
+      "detail": "Rejected invalid LRN (400); created College student #401"
+    },
+    {
+      "dimension": "FUNCTIONAL",
+      "severity": "High",
+      "name": "A2: Complaint intake + encrypted PDF evidence round-trip",
+      "passed": true,
+      "durationMs": 152.4,
+      "detail": "Complaint #115 (CASE-MO-115) & PDF evidence #41 verified"
+    },
+    {
+      "dimension": "FUNCTIONAL",
+      "severity": "High",
+      "name": "A3: Anonymous Informant filing creates 0 student rows",
+      "passed": true,
+      "durationMs": 27.2,
+      "detail": "0 synthetic student rows created (initial total seeded=90)"
+    },
+    {
+      "dimension": "FUNCTIONAL",
+      "severity": "High",
+      "name": "A4: Investigation vault encryption at rest & resolution sync",
+      "passed": true,
+      "durationMs": 274.8,
+      "detail": "Investigation #34 encrypted at rest (enc:v1:...) & resolved synced roster"
+    },
+    {
+      "dimension": "FUNCTIONAL",
+      "severity": "High",
+      "name": "A5: Repeat Offender (3+ offenses) formal resolution issuance",
+      "passed": true,
+      "durationMs": 65.4,
+      "detail": "Issued RES-2026-0006, resolved 3 violation(s)"
+    },
+    {
+      "dimension": "FUNCTIONAL",
+      "severity": "Medium",
+      "name": "A6: Cryptographic SHA-256 audit chain & trigger immutability",
+      "passed": true,
+      "durationMs": 19.4,
+      "detail": "934 chained row(s) valid, 2/2 SQLite triggers active"
+    },
+    {
+      "dimension": "FUNCTIONAL",
+      "severity": "High",
+      "name": "A7: Exact case-sensitive username login & case-insensitive email resolution",
+      "passed": true,
+      "durationMs": 418.7,
+      "detail": "Uppercase username rejected (401); exact username & uppercase email succeeded (200)"
+    },
+    {
+      "dimension": "FUNCTIONAL",
+      "severity": "High",
+      "name": "A8: 5-role student profile editing (PUT /api/students/:id) & cross-dept RBAC",
+      "passed": true,
+      "durationMs": 35.2,
+      "detail": "Super Admin cross-dept edit (200), Sub-Admin own-dept edit (200), cross-dept blocked (403)"
+    },
+    {
+      "dimension": "SECURITY",
+      "severity": "Critical",
+      "name": "B1: Loopback/Auth query-string bypass (?x=/evidence-transfer/upload)",
+      "passed": true,
+      "durationMs": 7.6,
+      "detail": "All 3 query-string bypass probes blocked with HTTP 401/403"
+    },
+    {
+      "dimension": "SECURITY",
+      "severity": "Critical",
+      "name": "B2: Unauthenticated admin endpoints blocked without session cookie",
+      "passed": true,
+      "durationMs": 10.4,
+      "detail": "5/5 admin endpoints returned 401/403 without session"
+    },
+    {
+      "dimension": "SECURITY",
+      "severity": "High",
+      "name": "B3: Frontend SuperAdminOnly route guard integrity (no shadow routes)",
+      "passed": true,
+      "durationMs": 1.4,
+      "detail": "0 duplicate unguarded <Route> shadows in AppRoutes.tsx"
+    },
+    {
+      "dimension": "SECURITY",
+      "severity": "High",
+      "name": "B4: Sub-Admin cross-department isolation across all 4 departments",
+      "passed": true,
+      "durationMs": 31.2,
+      "detail": "5/5 cross-department access attempts blocked (403); 4/4 Sub-Admins scoped cleanly"
+    },
+    {
+      "dimension": "SECURITY",
+      "severity": "High",
+      "name": "B5: Sub-Admin privilege escalation blocked on Super Admin APIs",
+      "passed": true,
+      "durationMs": 19.6,
+      "detail": "8/8 privileged routes returned HTTP 403 to Sub-Admin"
+    },
+    {
+      "dimension": "SECURITY",
+      "severity": "High",
+      "name": "B6: Path traversal, SQLi & XSS sanitization defenses",
+      "passed": true,
+      "durationMs": 35,
+      "detail": "Traversal (4xx), SQLi parameterized, XSS/magic-byte validation verified"
+    },
+    {
+      "dimension": "SECURITY",
+      "severity": "High",
+      "name": "B7: LAN QR P2P upload PIN guard, maxFiles cap & valid upload",
+      "passed": true,
+      "durationMs": 231.9,
+      "detail": "PIN brute-force blocked (403), valid PNG ingested (200), cap enforced (400)"
+    },
+    {
+      "dimension": "SECURITY",
+      "severity": "High",
+      "name": "B8: Login TOTP verification, anti-replay & HttpOnly cookie flags",
+      "passed": true,
+      "durationMs": 494.6,
+      "detail": "2FA RFC-6238 login verified, HttpOnly cookie set, TOTP replay blocked (401)"
+    },
+    {
+      "dimension": "PERFORMANCE",
+      "severity": "High",
+      "name": "C1: Bulk import 5,000 synthetic students (SLA < 5000ms)",
+      "passed": true,
+      "durationMs": 665,
+      "detail": "5000 inserted in 661.2ms (7562 rows/sec)"
+    },
+    {
+      "dimension": "PERFORMANCE",
+      "severity": "High",
+      "name": "C2 (dashboard_metrics): Cold <= 150ms & 25-worker burst P95 < 150ms",
+      "passed": true,
+      "durationMs": 189.3,
+      "detail": "Cold=66.3ms | 25w P50=32.05ms, P95=101.02ms, 530.35 req/s"
+    },
+    {
+      "dimension": "PERFORMANCE",
+      "severity": "High",
+      "name": "C2 (students_all_5k): Cold <= 150ms & 25-worker burst P95 < 150ms",
+      "passed": true,
+      "durationMs": 171,
+      "detail": "Cold=88.9ms | 25w P50=31.4ms, P95=77.6ms, 585.25 req/s"
+    },
+    {
+      "dimension": "PERFORMANCE",
+      "severity": "High",
+      "name": "C2 (students_college): Cold <= 150ms & 25-worker burst P95 < 150ms",
+      "passed": true,
+      "durationMs": 97.9,
+      "detail": "Cold=34.5ms | 25w P50=19.38ms, P95=52.35ms, 1023.62 req/s"
+    },
+    {
+      "dimension": "PERFORMANCE",
+      "severity": "High",
+      "name": "C2 (violations_2_5k): Cold <= 150ms & 25-worker burst P95 < 150ms",
+      "passed": true,
+      "durationMs": 185.1,
+      "detail": "Cold=52.2ms | 25w P50=41.2ms, P95=57.53ms, 540.75 req/s"
+    },
+    {
+      "dimension": "PERFORMANCE",
+      "severity": "High",
+      "name": "C2 (complaints_1k): Cold <= 150ms & 25-worker burst P95 < 150ms",
+      "passed": true,
+      "durationMs": 179.4,
+      "detail": "Cold=84.3ms | 25w P50=36.54ms, P95=75.28ms, 558 req/s"
+    },
+    {
+      "dimension": "PERFORMANCE",
+      "severity": "High",
+      "name": "C3: 25 concurrent mixed-write burst P95 < 350ms & 0% DB busy errors",
+      "passed": true,
+      "durationMs": 289,
+      "detail": "100 writes: 0 errors, P50=65.56ms, P95=87.77ms, 346.73 req/s"
+    },
+    {
+      "dimension": "PERFORMANCE",
+      "severity": "High",
+      "name": "C4: 20,000+ student expansion & 5-role concurrent read/write burst (0% errors)",
+      "passed": true,
+      "durationMs": 3841.4,
+      "detail": "20091 students | 15k import=3036.6ms | 5-role 25w P50=152.86ms, P95=209.6ms, 138.5 req/s"
+    },
+    {
+      "dimension": "RELIABILITY",
+      "severity": "Critical",
+      "name": "D1: AES-256-GCM .svms-enc backup, wrong-password/tamper reject & live restore",
+      "passed": true,
+      "durationMs": 7277.1,
+      "detail": "Backup 18573.7 KB; rejected bad password & tamper; hot restored cleanly"
+    },
+    {
+      "dimension": "COMPATIBILITY",
+      "severity": "High",
+      "name": "E1: Electron BrowserWindow hardening & security posture",
+      "passed": true,
+      "durationMs": 4.7,
+      "detail": "contextIsolation=true, nodeIntegration=false, setContentProtection active, singleInstanceLock"
+    },
+    {
+      "dimension": "PERFORMANCE",
+      "severity": "Medium",
+      "name": "E2: Production frontend bundle footprint audit (dist/assets)",
+      "passed": true,
+      "durationMs": 174.6,
+      "detail": "142 asset(s): JS=3.83MB, CSS=505.4KB, Fonts=0.58MB"
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { isPlaintextSqliteFile, openSvmsDatabase } from "../server/lib/encryptedSqlite.js";
@@ -178,7 +179,50 @@ function copyRuntimePackages(sourceNodeModulesDir, targetNodeModulesDir, package
   return synced;
 }
 
+function clearInstalledStaleCaches(userDataRoot) {
+  if (!userDataRoot || !fs.existsSync(userDataRoot)) return;
+  const bundleStampPath = path.join(userDataRoot, "svms-bundle-stamp.json");
+  if (fs.existsSync(bundleStampPath)) {
+    fs.rmSync(bundleStampPath, { force: true });
+    console.log(`[desktop:sync] Cleared bundle cache stamp -> ${bundleStampPath}`);
+  }
+  for (const dirName of ["Cache", "Code Cache", "v8-compile-cache"]) {
+    const cacheDir = path.join(userDataRoot, dirName);
+    if (fs.existsSync(cacheDir)) {
+      try {
+        fs.rmSync(cacheDir, { recursive: true, force: true });
+        console.log(`[desktop:sync] Cleared stale desktop cache -> ${cacheDir}`);
+      } catch (err) {
+        if (err && (err.code === "EPERM" || err.code === "EBUSY")) {
+          console.warn(`[desktop:sync] Skipped locked cache folder ${cacheDir} (${err.code})`);
+        }
+      }
+    }
+  }
+}
+
+function isInstalledExecutableRunning(exePath) {
+  if (process.platform !== "win32" || !exePath || !fs.existsSync(exePath)) return false;
+  try {
+    const normExe = path.resolve(exePath).replace(/'/g, "''");
+    const out = execFileSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-Command",
+        `@(Get-Process -Name 'SVMS Desktop' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq '${normExe}' }).Count`,
+      ],
+      { encoding: "utf8", windowsHide: true, timeout: 4000 },
+    );
+    return Number.parseInt(String(out || "0").trim(), 10) > 0;
+  } catch {
+    return false;
+  }
+}
+
 async function main() {
+  const args = new Set(process.argv.slice(2));
+  const installedOnly = args.has("--installed-only");
   const distSrc = path.join(repoRoot, "dist");
   const serverJsSrc = path.join(repoRoot, "server.js");
   const serverDirSrc = path.join(repoRoot, "server");
@@ -187,7 +231,9 @@ async function main() {
   const dbFileSrc = path.join(repoRoot, "db", "sqlite.db");
   const seedTarget = path.join(buildDirSrc, "seed-sqlite.db");
   let stagedSeedPath;
-  if (process.env.SVMS_SEED_MODE === "populated") {
+  if (installedOnly && fs.existsSync(seedTarget)) {
+    stagedSeedPath = seedTarget;
+  } else if (process.env.SVMS_SEED_MODE === "populated") {
     await checkpointSourceDatabase(dbFileSrc);
     stagedSeedPath = (await createSanitizedSeedDb(dbFileSrc, seedTarget)) || dbFileSrc;
   } else {
@@ -202,7 +248,9 @@ async function main() {
     : "";
 
   const targets = [
-    { name: "release/win-unpacked", dir: releaseUnpackedDir, isInstalledProgram: false },
+    ...(installedOnly
+      ? []
+      : [{ name: "release/win-unpacked", dir: releaseUnpackedDir, isInstalledProgram: false }]),
     ...(installedProgramDir
       ? [{ name: "LocalAppData/Programs/SVMS Desktop", dir: installedProgramDir, isInstalledProgram: true }]
       : []),
@@ -212,6 +260,10 @@ async function main() {
 
   for (const target of targets) {
     if (!target.dir || !fs.existsSync(target.dir)) continue;
+
+    if (target.isInstalledProgram && isInstalledExecutableRunning(path.join(target.dir, "SVMS Desktop.exe"))) {
+      console.warn(`[desktop:sync] Warning: SVMS Desktop.exe is currently running at ${target.dir}; close it so locked files update cleanly.`);
+    }
 
     const appDir = path.join(target.dir, "resources", "app");
     const resourcesDbDir = path.join(target.dir, "resources", "db");
@@ -259,15 +311,9 @@ async function main() {
   }
 
   // Preserve the user's existing writable %APPDATA%\SVMS Desktop\db\sqlite.db across syncs;
-  // only clear the bundle stamp so Electron refreshes updated UI assets on next launch.
+  // clear stale bundle stamp and compiled caches so updated UI & backend code load on next launch.
   const userDataRoot = process.env.APPDATA ? path.join(process.env.APPDATA, "SVMS Desktop") : "";
-  if (userDataRoot && fs.existsSync(userDataRoot)) {
-    const bundleStampPath = path.join(userDataRoot, "svms-bundle-stamp.json");
-    if (fs.existsSync(bundleStampPath)) {
-      fs.rmSync(bundleStampPath, { force: true });
-      console.log(`[desktop:sync] Cleared bundle cache stamp -> ${bundleStampPath}`);
-    }
-  }
+  clearInstalledStaleCaches(userDataRoot);
 
   if (syncedTargets.length === 0) {
     console.log("[desktop:sync] No existing packaged or installed desktop directories found to sync.");

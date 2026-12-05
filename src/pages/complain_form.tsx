@@ -287,6 +287,14 @@ const css = `
     .svms-standalone-complaint-page .row-3 { grid-template-columns: 1fr; }
     .svms-standalone-complaint-page .action-btns { flex-direction: column; }
   }
+
+  @media (prefers-reduced-motion: reduce) {
+    .svms-standalone-complaint-page .card,
+    .svms-standalone-complaint-page * {
+      animation: none !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
 `;
 
 // ── SVG Icons ──────────────────────────────────────────────────────────────────

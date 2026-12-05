@@ -2595,7 +2595,7 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
                         {item.done ? (
                           <CheckCircle2 size={15} color="#15803d" />
                         ) : (
-                          <span style={{ fontSize: 11, color: "#64748b", fontWeight: 600 }}>
+                          <span style={{ fontSize: 12, color: "#64748b", fontWeight: 600 }}>
                             Stage {item.stageIndex + 1}
                           </span>
                         )}
