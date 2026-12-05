@@ -492,6 +492,37 @@ const isEntryActive = (entry: SidebarEntry, currentPath: string) => {
   );
 };
 
+const getActiveGroupLabel = (
+  sections: SidebarSection[],
+  currentPath: string
+): string | null => {
+  for (const section of sections) {
+    for (const entry of section.entries) {
+      if (isSidebarGroup(entry) && isEntryActive(entry, currentPath)) {
+        return entry.label;
+      }
+    }
+  }
+  return null;
+};
+
+const getGroupOrderIndex = (
+  sections: SidebarSection[],
+  label: string | null
+): number => {
+  if (!label) return -1;
+  let idx = 0;
+  for (const section of sections) {
+    for (const entry of section.entries) {
+      if (isSidebarGroup(entry)) {
+        if (entry.label === label) return idx;
+        idx += 1;
+      }
+    }
+  }
+  return -1;
+};
+
 export default function AdminSidebar({
   variant,
   hovered: controlledHovered,
@@ -531,8 +562,25 @@ export default function AdminSidebar({
   });
 
   const isExpanded = controlledExpanded ?? controlledHovered ?? internalExpanded;
+  const activeRouteGroup = useMemo(
+    () => getActiveGroupLabel(visibleSections, currentPath),
+    [visibleSections, currentPath]
+  );
 
-  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
+  // Accordion mode: at most one dropdown group is open at a time, kept in sync without timer flicker.
+  const [openGroup, setOpenGroup] = useState<string | null>(() =>
+    isExpanded ? activeRouteGroup : null
+  );
+  const [instantCloseGroup, setInstantCloseGroup] = useState<string | null>(null);
+  const routeSyncKey = `${resolvedVariant}:${currentPath}`;
+  const [prevRouteSyncKey, setPrevRouteSyncKey] = useState<string>(routeSyncKey);
+  if (prevRouteSyncKey !== routeSyncKey) {
+    setPrevRouteSyncKey(routeSyncKey);
+    if (isExpanded && activeRouteGroup) {
+      setInstantCloseGroup(null);
+      setOpenGroup(activeRouteGroup);
+    }
+  }
 
   const {
     violations: violationStats,
@@ -573,42 +621,28 @@ export default function AdminSidebar({
     return () => window.clearTimeout(timer);
   }, [visibleSections]);
 
-  // Keep the group containing the active route expanded when sidebar is open
-  useEffect(() => {
-    const t = window.setTimeout(() => {
-      if (!isExpanded) {
-        setOpenGroups({});
-        setFloatingTooltip(null);
+  const setExpanded = useCallback(
+    (next: boolean, nextOpenGroup?: string | null) => {
+      setInternalExpanded(next);
+      setFloatingTooltip(null);
+      setInstantCloseGroup(null);
+      if (!next) {
+        setOpenGroup(null);
         setConfirmLogout(false);
-        return;
+      } else {
+        setOpenGroup(nextOpenGroup !== undefined ? nextOpenGroup : activeRouteGroup);
       }
-      const nextOpen: Record<string, boolean> = {};
-      for (const section of visibleSections) {
-        for (const entry of section.entries) {
-          if (isSidebarGroup(entry) && isEntryActive(entry, currentPath)) {
-            nextOpen[entry.label] = true;
-          }
-        }
+      if (typeof window !== "undefined") {
+        sessionStorage.setItem("svms_sidebar_expanded", String(next));
+        window.dispatchEvent(
+          new CustomEvent("svms_sidebar_toggle", { detail: { expanded: next, source: "sidebar" } })
+        );
       }
-      setOpenGroups((prev) => ({ ...prev, ...nextOpen }));
-    }, 0);
-    return () => window.clearTimeout(t);
-  }, [currentPath, isExpanded, visibleSections]);
-
-  const setExpanded = useCallback((next: boolean) => {
-    setInternalExpanded(next);
-    setFloatingTooltip(null);
-    if (typeof window !== "undefined") {
-      sessionStorage.setItem("svms_sidebar_expanded", String(next));
-      window.dispatchEvent(new CustomEvent("svms_sidebar_toggle", { detail: { expanded: next } }));
-    }
-    onToggleExpand?.(next);
-    onHoverChange?.(next);
-    if (!next) {
-      setOpenGroups({});
-      setConfirmLogout(false);
-    }
-  }, [onHoverChange, onToggleExpand]);
+      onToggleExpand?.(next);
+      onHoverChange?.(next);
+    },
+    [activeRouteGroup, onHoverChange, onToggleExpand]
+  );
 
   const toggleExpanded = () => {
     setExpanded(!isExpanded);
@@ -616,18 +650,30 @@ export default function AdminSidebar({
 
   useEffect(() => {
     const handleExternalToggle = (e: Event) => {
-      const custom = e as CustomEvent<{ expanded?: boolean }>;
+      const custom = e as CustomEvent<{ expanded?: boolean; source?: string }>;
+      if (custom.detail?.source === "sidebar") return;
       if (custom.detail && typeof custom.detail.expanded === "boolean") {
-        setInternalExpanded(custom.detail.expanded);
-        sessionStorage.setItem("svms_sidebar_expanded", String(custom.detail.expanded));
-        if (!custom.detail.expanded) setConfirmLogout(false);
+        const next = custom.detail.expanded;
+        setInternalExpanded(next);
+        setInstantCloseGroup(null);
+        sessionStorage.setItem("svms_sidebar_expanded", String(next));
+        if (!next) {
+          setOpenGroup(null);
+          setConfirmLogout(false);
+        } else {
+          setOpenGroup(activeRouteGroup);
+        }
       } else {
-        setInternalExpanded((prev) => {
-          const next = !prev;
-          sessionStorage.setItem("svms_sidebar_expanded", String(next));
-          if (!next) setConfirmLogout(false);
-          return next;
-        });
+        const next = !isExpanded;
+        setInternalExpanded(next);
+        setInstantCloseGroup(null);
+        sessionStorage.setItem("svms_sidebar_expanded", String(next));
+        if (!next) {
+          setOpenGroup(null);
+          setConfirmLogout(false);
+        } else {
+          setOpenGroup(activeRouteGroup);
+        }
       }
     };
 
@@ -644,7 +690,7 @@ export default function AdminSidebar({
       window.removeEventListener("svms_sidebar_toggle", handleExternalToggle as EventListener);
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [isExpanded, setExpanded]);
+  }, [activeRouteGroup, isExpanded, setExpanded]);
 
   const showFloatingTooltip = (
     el: HTMLElement,
@@ -887,7 +933,7 @@ export default function AdminSidebar({
               if (!isSidebarGroup(entry)) return renderLink(entry);
               const Icon = entry.icon;
               const groupActive = isEntryActive(entry, currentPath);
-              const isOpen = Boolean(openGroups[entry.label]);
+              const isOpen = openGroup === entry.label;
               const isReportGroup = entry.label === "Reports" || entry.label === "Report";
               const isSettingsGroup = entry.label === "Settings" || entry.label === "Settings & Security";
               const isDepartmentGroup = entry.label === "Departments" || entry.label === "Department";
@@ -942,10 +988,17 @@ export default function AdminSidebar({
                     onClick={() => {
                       hideCollapsedTooltip();
                       if (!isExpanded) {
-                        setOpenGroups((prev) => ({ ...prev, [entry.label]: true }));
-                        setExpanded(true);
+                        setExpanded(true, entry.label);
+                      } else if (openGroup === entry.label) {
+                        setInstantCloseGroup(null);
+                        setOpenGroup(null);
                       } else {
-                        setOpenGroups((prev) => ({ ...prev, [entry.label]: !prev[entry.label] }));
+                        const prevIdx = getGroupOrderIndex(visibleSections, openGroup);
+                        const nextIdx = getGroupOrderIndex(visibleSections, entry.label);
+                        setInstantCloseGroup(
+                          openGroup && prevIdx >= 0 && prevIdx < nextIdx ? openGroup : null
+                        );
+                        setOpenGroup(entry.label);
                       }
                       setActiveNav?.(isReportGroup ? "Reports" : entry.label);
                     }}
@@ -978,9 +1031,15 @@ export default function AdminSidebar({
                       />
                     </span>
                   </button>
-                  <div className={`sve-s-submenu ${isOpen && isExpanded ? "open" : "closed"}`}>
+                  <div
+                    className={`sve-s-submenu ${isOpen && isExpanded ? "open" : "closed"} ${
+                      !isOpen && instantCloseGroup === entry.label ? "instant-close" : ""
+                    }`.trim()}
+                  >
                     <div className="sve-s-submenu__inner">
-                      {entry.items.map((item) => renderLink(item, entry.label))}
+                      <div className="sve-s-submenu__list">
+                        {entry.items.map((item) => renderLink(item, entry.label))}
+                      </div>
                     </div>
                   </div>
                 </div>

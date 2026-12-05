@@ -54,7 +54,6 @@ import {
   UploadCloud,
   UserRound,
   Users,
-  Wifi,
   X,
 } from "lucide-react";
 import type { TransferredEvidenceFile } from "./components/EvidencePhoneUploadModal";
@@ -1904,20 +1903,18 @@ const App: React.FC = () => {
 
                                   <div className="p2p-kiosk-banner is-compact">
                                     <div className="p2p-kiosk-icon-box">
-                                      <Smartphone size={20} style={{ color: "#065f46" }} />
-                                      <span className="p2p-live-beacon" />
+                                      <Smartphone size={18} aria-hidden="true" />
                                     </div>
                                     <div className="p2p-kiosk-body">
-                                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                                        <span style={{ fontWeight: 700, fontSize: "0.84rem", color: "#064e3b" }}>
-                                          Peer-to-Peer Phone Transfer
-                                        </span>
+                                      <div className="p2p-kiosk-heading-row">
+                                        <span className="p2p-kiosk-title">Phone Evidence Transfer</span>
                                         <span className="p2p-chip-tag">
-                                          <Wifi size={10} /> Offline LAN Sync
+                                          <span className="p2p-chip-tag-dot" aria-hidden="true" />
+                                          Offline LAN Sync
                                         </span>
                                       </div>
-                                      <p style={{ margin: "2px 0 0", fontSize: "0.75rem", color: "#047857", lineHeight: "1.35" }}>
-                                        Scan a QR code from your smartphone to stream photos, videos, or PDFs directly to this kiosk.
+                                      <p className="p2p-kiosk-desc">
+                                        Scan a pairing QR code on your smartphone to transfer photos, PDFs, or videos directly to this terminal.
                                       </p>
                                     </div>
                                     <button
@@ -1925,7 +1922,7 @@ const App: React.FC = () => {
                                       className="p2p-kiosk-btn"
                                       onClick={() => setPhoneModalOpen(true)}
                                     >
-                                      <QrCode size={14} />
+                                      <QrCode size={15} aria-hidden="true" />
                                       <span>Scan QR</span>
                                     </button>
                                   </div>

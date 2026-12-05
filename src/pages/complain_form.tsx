@@ -17,7 +17,7 @@ import { SHS_STRAND_OPTIONS, isSeniorHighDepartment } from "../lib/shsStrands";
 import { UnifiedDatePicker, UnifiedTimePicker } from "../components/UnifiedDateTimePicker";
 import { useHandbookOffenseOptions } from "../lib/handbookOffensesClient";
 import NatureOfComplaintSelector from "../components/NatureOfComplaintSelector";
-import { Smartphone, ShieldCheck, X, QrCode, Wifi, UploadCloud, Save, Send } from "lucide-react";
+import { Smartphone, ShieldCheck, X, QrCode, UploadCloud, Save, Send } from "lucide-react";
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 interface Step1Data {
@@ -647,23 +647,21 @@ function Step2({
           </span>
         </div>
 
-        {/* Dedicated P2P Wi-Fi Transfer Card */}
-        <div className="p2p-kiosk-banner" style={{ marginBottom: "14px" }}>
+        {/* Inline Local Wi-Fi Phone Evidence Trigger */}
+        <div className="p2p-kiosk-banner">
           <div className="p2p-kiosk-icon-box">
-            <Smartphone size={22} style={{ color: "#065f46" }} />
-            <span className="p2p-live-beacon" />
+            <Smartphone size={20} aria-hidden="true" />
           </div>
           <div className="p2p-kiosk-body">
-            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-              <span style={{ fontWeight: 700, fontSize: "0.85rem", color: "#064e3b" }}>
-                Peer-to-Peer (P2P) Phone Transfer
-              </span>
+            <div className="p2p-kiosk-heading-row">
+              <span className="p2p-kiosk-title">Phone Evidence Transfer</span>
               <span className="p2p-chip-tag">
-                <Wifi size={11} /> Offline LAN Sync
+                <span className="p2p-chip-tag-dot" aria-hidden="true" />
+                Offline LAN Sync
               </span>
             </div>
-            <p style={{ margin: "2px 0 0", fontSize: "0.78rem", color: "#047857", lineHeight: "1.4" }}>
-              Have incident photos or video on your smartphone? Scan the dynamic QR code to stream evidence directly to this terminal without internet.
+            <p className="p2p-kiosk-desc">
+              Scan a pairing QR code on your smartphone to transfer incident photos, PDFs, or videos directly to this terminal.
             </p>
           </div>
           <button
@@ -671,7 +669,7 @@ function Step2({
             className="p2p-kiosk-btn"
             onClick={onOpenPhoneModal}
           >
-            <QrCode size={15} />
+            <QrCode size={15} aria-hidden="true" />
             <span>Scan QR from Phone</span>
           </button>
         </div>

@@ -20,6 +20,8 @@ import "./styles.css";
 import "./styles/layout-shell.css";
 import "./styles/layout-tables.css";
 import "./styles/layout-overlays.css";
+import "./styles/sidebar-shell.css";
+import "./styles/p2p-transfer.css";
 
 import AppErrorBoundary from "./components/AppErrorBoundary";
 import { GlobalSidebar } from "./components/AdminSidebar";

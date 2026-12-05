@@ -1,0 +1,92 @@
+/* Unified Sidebar Stationary Hover & Anchored Accordion Layer */
+.admin-sidebar {
+  view-transition-name: svms-sidebar;
+}
+
+/* Eliminate scrollbar gutter and transient overflow nudges during Accordion switches */
+.admin-sidebar .sve-sidebar-nav,
+.admin-sidebar.collapsed .sve-sidebar-nav {
+  scrollbar-gutter: auto !important;
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+  overflow-anchor: none !important;
+}
+
+.admin-sidebar .sve-sidebar-nav::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+/* Lock constant weight across idle, hover, open, and active states to prevent glyph shift */
+.admin-sidebar .sve-s-item,
+.admin-sidebar .sve-s-item:hover,
+.admin-sidebar .sve-s-item.active,
+.admin-sidebar .sve-s-group-btn,
+.admin-sidebar .sve-s-group-btn.open,
+.admin-sidebar .sve-s-group-btn.active,
+.admin-sidebar .sve-s-sub,
+.admin-sidebar .sve-s-sub:hover,
+.admin-sidebar .sve-s-sub.active {
+  font-weight: 500 !important;
+  transform: none !important;
+  will-change: auto !important;
+  transition: background-color 150ms var(--sb-ease), color 150ms var(--sb-ease), border-color 150ms var(--sb-ease) !important;
+}
+
+/* Neutralize hover icon scaling/bounce on nav items, group buttons, and sub-buttons */
+.admin-sidebar .sve-s-item .sve-s-icon,
+.admin-sidebar .sve-s-item:hover .sve-s-icon,
+.admin-sidebar .sve-s-item .sve-s-icon svg,
+.admin-sidebar .sve-s-item:hover:not(.active) .sve-s-icon svg,
+.admin-sidebar .sve-s-sub .sve-s-icon,
+.admin-sidebar .sve-s-sub:hover .sve-s-icon,
+.admin-sidebar .sve-s-sub .sve-s-icon svg,
+.admin-sidebar .sve-s-sub:hover .sve-s-icon svg {
+  transform: none !important;
+  transition: background-color 150ms var(--sb-ease), color 150ms var(--sb-ease) !important;
+}
+
+/* Zero-jump outgoing Accordion collapse when switching downward to a lower dropdown */
+.admin-sidebar .sve-s-submenu.closed.instant-close {
+  transition: none !important;
+}
+
+/* Maintain stationary 204px sub-item track and zero vertical padding snap */
+.admin-sidebar .sve-s-submenu__inner {
+  display: block !important;
+  min-height: 0 !important;
+  min-width: 0 !important;
+  overflow: hidden !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+.admin-sidebar .sve-s-submenu__list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 204px;
+  padding: 6px 0 8px 14px;
+}
+
+.admin-sidebar .sve-s-sub:hover,
+.admin-sidebar .sve-s-sub:active,
+.admin-sidebar .sve-s-sub:focus-visible {
+  transform: none !important;
+}
+
+.admin-sidebar .sve-s-sub .sve-s-label,
+.admin-sidebar.collapsed .sve-s-sub .sve-s-label {
+  opacity: 1 !important;
+  transform: none !important;
+  will-change: auto !important;
+  transition: none !important;
+}
+
+.admin-sidebar .sve-s-sub::before {
+  transition: border-color 150ms ease !important;
+}
