@@ -1,5 +1,59 @@
+import {
+  loadAcademicPeriod,
+  loadAcademicYearArchiveSummary,
+  peekAcademicYearArchiveSummary,
+  readUrlSchoolYearParam,
+} from "./academicPeriod";
+import { prefetchCachedJson } from "./fetchCache";
+
 const warmedRoutes = new Set<string>();
 const pendingPreloads = new Map<string, Promise<void>>();
+
+const DASHBOARD_DEPT_BY_ROUTE: Record<string, string> = {
+  "/elemdash": "Elementary",
+  "/jhdash": "Junior High School",
+  "/shdash": "Senior High School",
+  "/collegedash": "College",
+};
+
+function warmDashboardAnalyticsData(normalizedRoute: string): void {
+  if (typeof window === "undefined") return;
+  const token = (sessionStorage.getItem("token") || "").trim();
+  if (!token) return;
+
+  if (normalizedRoute === "/dash") {
+    const sy =
+      readUrlSchoolYearParam() ||
+      peekAcademicYearArchiveSummary()?.activeSchoolYear ||
+      "2026-2027";
+    prefetchCachedJson(`/api/dashboard/metrics?school_year=${encodeURIComponent(sy)}&status_scope=all`, { ttlMs: 10_000 });
+    prefetchCachedJson(`/api/violations?include_complaints=true&school_year=${encodeURIComponent(sy)}`, { ttlMs: 10_000 });
+    void loadAcademicPeriod().catch(() => {});
+    void loadAcademicYearArchiveSummary()
+      .then((summary) => {
+        const resolvedSy = readUrlSchoolYearParam() || summary.activeSchoolYear || sy;
+        if (resolvedSy && resolvedSy !== sy) {
+          prefetchCachedJson(`/api/dashboard/metrics?school_year=${encodeURIComponent(resolvedSy)}&status_scope=all`, { ttlMs: 10_000 });
+          prefetchCachedJson(`/api/violations?include_complaints=true&school_year=${encodeURIComponent(resolvedSy)}`, { ttlMs: 10_000 });
+        }
+      })
+      .catch(() => {});
+    return;
+  }
+
+  const dept = DASHBOARD_DEPT_BY_ROUTE[normalizedRoute];
+  if (dept) {
+    prefetchCachedJson(
+      `/api/dashboard/grade-counts?department=${encodeURIComponent(dept)}&status_scope=all`,
+      { ttlMs: 10_000 },
+    );
+    prefetchCachedJson(
+      `/api/dashboard/department-record-counts?department=${encodeURIComponent(dept)}&status_scope=all`,
+      { ttlMs: 10_000 },
+    );
+    void loadAcademicPeriod(dept).catch(() => {});
+  }
+}
 
 const ROUTE_IMPORTERS: Record<string, () => Promise<unknown>> = {
   "/dash": () => import("../pages/dash"),
@@ -14,7 +68,7 @@ const ROUTE_IMPORTERS: Record<string, () => Promise<unknown>> = {
   "/jh": () => import("../pages/jh"),
   "/sh": () => import("../pages/sh"),
   "/college": () => import("../pages/college"),
-  "/user_management": () => import("../pages/user_management"),
+  "/user-management": () => import("../pages/user_management"),
   "/user_log": () => import("../pages/user_log"),
   "/settings_profile": () => import("../pages/settings_profile"),
   "/acad_period": () => import("../pages/acad_period"),
@@ -25,7 +79,8 @@ const ROUTE_IMPORTERS: Record<string, () => Promise<unknown>> = {
   "/investigation_elem": () => import("../departments/elementary/investigation_elem"),
   "/resolved_elem": () => import("../workspaces/ResolvedCasesWorkspace"),
   "/good_moral_elem": () => import("../workspaces/GoodMoralWorkspace"),
-  "/elementary_dept": () => import("../departments/elementary/elem"),
+  "/elem": () => import("../departments/elementary/elem"),
+  "/reportinvestigation_elem": () => import("../departments/elementary/reportinvestigation_elem"),
   "/handbook_elem": () => import("../departments/elementary/handbook_elem"),
   "/profile_elem": () => import("../departments/elementary/profile_elem"),
   "/elem_log": () => import("../departments/elementary/elem_log"),
@@ -37,6 +92,7 @@ const ROUTE_IMPORTERS: Record<string, () => Promise<unknown>> = {
   "/jh_investigation": () => import("../departments/junior-high/jh_investigation"),
   "/jh_resolved": () => import("../workspaces/ResolvedCasesWorkspace"),
   "/jh_good_moral": () => import("../workspaces/GoodMoralWorkspace"),
+  "/jh_investigation-report": () => import("../departments/junior-high/jh_investigation-report"),
   "/junior_high": () => import("../departments/junior-high/junior_high"),
   "/jh_handbook": () => import("../departments/junior-high/jh_handbook"),
   "/jh_profile": () => import("../departments/junior-high/jh_profile"),
@@ -74,6 +130,7 @@ export function isRouteWarmed(route: string): boolean {
 
 export function preloadRouteModule(route: string): Promise<void> {
   const normalized = route.split("?")[0].split("#")[0].replace(/\/+$/, "") || "/";
+  warmDashboardAnalyticsData(normalized);
   if (warmedRoutes.has(normalized)) return Promise.resolve();
   const existing = pendingPreloads.get(normalized);
   if (existing) return existing;

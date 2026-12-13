@@ -57,7 +57,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, "..");
 
-function runElectronSmoke({ userDataDir, dbPath, evidenceDir, logLabel }) {
+function runElectronSmoke({ userDataDir, dbPath, evidenceDir, handbookDir, logLabel }) {
   const cleanEnv = { ...process.env };
   delete cleanEnv.ELECTRON_RUN_AS_NODE;
   delete cleanEnv.NODE_PATH;
@@ -71,6 +71,7 @@ function runElectronSmoke({ userDataDir, dbPath, evidenceDir, logLabel }) {
       SVMS_USER_DATA_DIR: userDataDir,
       SVMS_DB_PATH: dbPath,
       SVMS_EVIDENCE_DIR: evidenceDir,
+      SVMS_HANDBOOK_DIR: handbookDir,
       PORT: "5295",
     },
     encoding: "utf8",
@@ -105,10 +106,12 @@ async function main() {
   const userDataDir = path.join(tmpRoot, "user-data");
   const dbDir = path.join(userDataDir, "db");
   const evidenceDir = path.join(dbDir, "evidences");
+  const handbookDir = path.join(dbDir, "handbooks");
   const tempDbPath = path.join(dbDir, "sqlite.db");
 
   try {
     fs.mkdirSync(evidenceDir, { recursive: true });
+    fs.mkdirSync(handbookDir, { recursive: true });
     for (const suffix of ["", "-wal", "-shm"]) {
       const src = `${path.join(ROOT, "db", "sqlite.db")}${suffix}`;
       if (fs.existsSync(src)) {
@@ -133,6 +136,7 @@ async function main() {
       userDataDir,
       dbPath: tempDbPath,
       evidenceDir,
+      handbookDir,
       logLabel: "Launch 1 (Create & Rekey)",
     });
     const keyFile = path.join(userDataDir, ".svms-vault.key.dpapi");
@@ -165,6 +169,7 @@ async function main() {
       userDataDir,
       dbPath: tempDbPath,
       evidenceDir,
+      handbookDir,
       logLabel: "Launch 2 (Unseal & Reopen)",
     });
     console.log(

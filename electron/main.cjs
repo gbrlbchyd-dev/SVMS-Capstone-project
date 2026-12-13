@@ -689,6 +689,7 @@ function registerOfflineFileApiBridge() {
 
     const forwardHeaders = new Headers(request.headers);
     forwardHeaders.delete("host");
+    forwardHeaders.delete("origin");
     if (desktopCookieJar.size > 0) {
       const jarString = Array.from(desktopCookieJar.entries())
         .map(([k, v]) => `${k}=${v}`)
@@ -1334,7 +1335,7 @@ function createOrUpdateSystemTray(paths) {
       {
         label: "Restart Embedded Server",
         click: async () => {
-          stopBackendServer();
+          await checkpointAndStopBackendServer();
           await startBackendServer();
           createOrUpdateSystemTray(paths);
           mainWindow?.webContents.reload();
@@ -1707,12 +1708,12 @@ async function createMainWindow() {
         totpResetLines: totpResetLines.slice(-20),
       }));
       destroySystemTray();
-      stopBackendServer();
+      await checkpointAndStopBackendServer();
       app.exit(report.ok ? 0 : 1);
     } catch (err) {
       console.error("SMOKE_TEST_FAILED:", err);
       destroySystemTray();
-      stopBackendServer();
+      await checkpointAndStopBackendServer();
       app.exit(1);
     }
   }

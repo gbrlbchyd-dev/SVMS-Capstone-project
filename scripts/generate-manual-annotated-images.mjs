@@ -7,7 +7,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, "..");
 
-const BRAIN_DIR = "C:\\Users\\abbat\\.gemini\\antigravity\\brain\\5a04cbad-c221-41a4-8848-3d59ba15ac82";
+const SCREENS_DIR = path.join(ROOT, "docs", "assets", "manual", "screens");
+const COORDS_FILE = path.join(ROOT, "docs", "assets", "manual", "callout-coords.json");
 const OUT_DIR = path.join(ROOT, "docs", "assets", "manual");
 
 if (!fs.existsSync(OUT_DIR)) {
@@ -153,136 +154,126 @@ function drawBadge(png, cx, cy, r, num, bgColor = [220, 38, 38]) {
   }
 }
 
+const measuredCoords = fs.existsSync(COORDS_FILE)
+  ? JSON.parse(fs.readFileSync(COORDS_FILE, "utf8"))
+  : {};
+
+function coordsFor(baseImage, fallbackCallouts, overrides = {}) {
+  const measured = Array.isArray(measuredCoords[baseImage]) ? measuredCoords[baseImage] : [];
+  if (measured.length === 0) return fallbackCallouts;
+  const byNum = new Map(measured.map((item) => [item.num, item]));
+  for (const [k, v] of Object.entries(overrides)) {
+    if (v) byNum.set(Number(k), { num: Number(k), ...v });
+  }
+  for (const fb of fallbackCallouts) {
+    if (!byNum.has(fb.num)) byNum.set(fb.num, fb);
+  }
+  return [...byNum.values()].sort((a, b) => a.num - b.num);
+}
+
 const FIGURES = [
   {
     outFile: "fig-02-setup-annotated.png",
-    baseImage: "verify_associate_step2.png",
-    callouts: [
-      { num: 1, box: [480, 260, 400, 60], from: [380, 240], to: [480, 280] },
-      { num: 2, box: [480, 360, 400, 60], from: [380, 380], to: [480, 390] },
-      { num: 3, box: [950, 240, 360, 280], from: [1380, 300], to: [1310, 320] },
-      { num: 4, box: [950, 560, 360, 50], from: [1380, 580], to: [1310, 580] },
-    ],
+    baseImage: "05-initial-setup-step1-account.png",
+    callouts: coordsFor("05-initial-setup-step1-account.png", []),
+  },
+  {
+    outFile: "fig-02b-setup-2fa-annotated.png",
+    baseImage: "06-initial-setup-step2-2fa-qr.png",
+    callouts: coordsFor("06-initial-setup-step2-2fa-qr.png", []),
   },
   {
     outFile: "fig-04-login-annotated.png",
-    baseImage: "elevated_login_1920.png",
-    callouts: [
-      { num: 1, box: [730, 200, 440, 55], from: [580, 210], to: [730, 225] },
-      { num: 2, box: [730, 280, 440, 110], from: [580, 320], to: [730, 330] },
-      { num: 3, box: [730, 410, 440, 80], from: [580, 440], to: [730, 445] },
-      { num: 4, box: [1030, 385, 140, 30], from: [1240, 370], to: [1170, 395] },
-      { num: 5, box: [730, 510, 440, 50], from: [1240, 530], to: [1170, 535] },
-    ],
+    baseImage: "08-login-superadmin.png",
+    callouts: coordsFor("08-login-superadmin.png", []),
   },
   {
     outFile: "fig-05-kiosk-annotated.png",
-    baseImage: "qa_report_incident.png",
-    callouts: [
-      { num: 1, box: [460, 220, 360, 45], from: [340, 215], to: [460, 235] },
-      { num: 2, box: [460, 310, 480, 75], from: [340, 335], to: [460, 345] },
-      { num: 3, box: [980, 310, 480, 75], from: [1540, 320], to: [1460, 345] },
-      { num: 4, box: [460, 420, 1000, 200], from: [340, 480], to: [460, 500] },
-    ],
+    baseImage: "12-kiosk-report-incident.png",
+    callouts: coordsFor("12-kiosk-report-incident.png", [
+      { num: 3, box: [730, 540, 330, 56], from: [1135, 568], to: [1064, 568] },
+      { num: 4, box: [996, 786, 94, 48], from: [1155, 810], to: [1094, 810] },
+    ]),
   },
   {
     outFile: "fig-05-qr-upload-annotated.png",
-    baseImage: "verify_p2p_multi_modal.png",
-    callouts: [
-      { num: 1, box: [540, 280, 280, 280], from: [420, 380], to: [540, 410] },
-      { num: 2, box: [860, 310, 320, 70], from: [1250, 320], to: [1180, 340] },
-      { num: 3, box: [860, 410, 320, 160], from: [1250, 460], to: [1180, 470] },
-      { num: 4, box: [1020, 600, 160, 45], from: [1250, 620], to: [1180, 620] },
-    ],
+    baseImage: "13-p2p-qr-waiting-modal.png",
+    callouts: coordsFor("13-p2p-qr-waiting-modal.png", []),
   },
   {
     outFile: "fig-06-superadmin-dash-annotated.png",
-    baseImage: "verify_cards_superadmin_1920.png",
-    callouts: [
-      { num: 1, box: [1400, 70, 240, 40], from: [1720, 60], to: [1640, 85] },
-      { num: 2, box: [280, 140, 1360, 150], from: [160, 190], to: [280, 210] },
-      { num: 3, box: [280, 320, 660, 340], from: [160, 440], to: [280, 460] },
-      { num: 4, box: [980, 320, 660, 340], from: [1720, 440], to: [1640, 460] },
-    ],
+    baseImage: "16-superadmin-dashboard.png",
+    callouts: coordsFor("16-superadmin-dashboard.png", []),
   },
   {
     outFile: "fig-06-subadmin-dash-annotated.png",
-    baseImage: "verify_cards_elemdash_1920.png",
+    baseImage: "21-subadmin-department-dashboards.png",
     callouts: [
-      { num: 1, box: [290, 80, 1340, 60], from: [160, 95], to: [290, 110] },
-      { num: 2, box: [290, 160, 1340, 130], from: [160, 210], to: [290, 220] },
-      { num: 3, box: [290, 320, 880, 380], from: [160, 480], to: [290, 500] },
-      { num: 4, box: [30, 120, 220, 460], from: [80, 620], to: [140, 560] },
+      { num: 1, box: [98, 92, 310, 44], from: [480, 114], to: [412, 114] },
+      { num: 2, box: [98, 174, 1316, 206], from: [756, 138], to: [756, 170] },
+      { num: 3, box: [98, 396, 1316, 226], from: [756, 680], to: [756, 626] },
+      { num: 4, box: [8, 128, 60, 320], from: [130, 288], to: [72, 288] },
     ],
   },
   {
     outFile: "fig-07-student-roster-annotated.png",
-    baseImage: "verify_1920_roster_elementary.png",
-    callouts: [
-      { num: 1, box: [300, 130, 440, 45], from: [180, 135], to: [300, 150] },
-      { num: 2, box: [770, 130, 420, 45], from: [980, 60], to: [980, 130] },
-      { num: 3, box: [1360, 130, 260, 45], from: [1700, 135], to: [1620, 150] },
-      { num: 4, box: [300, 200, 1320, 450], from: [180, 380], to: [300, 400] },
-    ],
+    baseImage: "22-department-roster.png",
+    callouts: coordsFor(
+      "22-department-roster.png",
+      [{ num: 4, box: [1285, 96, 128, 42], from: [1349, 64], to: [1349, 92] }],
+      {
+        2: { box: [784, 96, 354, 42], from: [961, 64], to: [961, 92] },
+        3: { box: [101, 283, 974, 210], from: [588, 560], to: [588, 497] },
+      },
+    ),
   },
   {
     outFile: "fig-08-violations-annotated.png",
-    baseImage: "verify_sv_super.png",
-    callouts: [
-      { num: 1, box: [260, 110, 520, 45], from: [140, 115], to: [260, 130] },
-      { num: 2, box: [1260, 110, 220, 45], from: [1560, 115], to: [1480, 130] },
-      { num: 3, box: [260, 180, 1220, 420], from: [140, 350], to: [260, 370] },
-      { num: 4, box: [1020, 110, 220, 45], from: [1130, 50], to: [1130, 110] },
-    ],
+    baseImage: "25-student-violations-workspace.png",
+    callouts: coordsFor("25-student-violations-workspace.png", [], {
+      3: { box: [101, 322, 974, 460], from: [588, 257], to: [588, 318] },
+    }),
   },
   {
     outFile: "fig-08-investigations-annotated.png",
-    baseImage: "verify_inv_super.png",
-    callouts: [
-      { num: 1, box: [260, 110, 440, 45], from: [140, 115], to: [260, 130] },
-      { num: 2, box: [260, 180, 1220, 360], from: [140, 320], to: [260, 340] },
-      { num: 3, box: [1260, 110, 220, 45], from: [1560, 115], to: [1480, 130] },
-      { num: 4, box: [1020, 560, 460, 45], from: [1250, 650], to: [1250, 605] },
-    ],
+    baseImage: "29-investigation-report-workflow.png",
+    callouts: coordsFor("29-investigation-report-workflow.png", []),
   },
   {
     outFile: "fig-08-resolved-goodmoral-annotated.png",
-    baseImage: "verify_good_moral_1920.png",
-    callouts: [
-      { num: 1, box: [300, 125, 420, 45], from: [180, 130], to: [300, 145] },
-      { num: 2, box: [300, 200, 1320, 380], from: [180, 340], to: [300, 360] },
-      { num: 3, box: [1180, 125, 200, 45], from: [1460, 80], to: [1360, 125] },
-      { num: 4, box: [1400, 125, 220, 45], from: [1700, 130], to: [1620, 145] },
-    ],
+    baseImage: "31-good-moral-certificates.png",
+    callouts: coordsFor("31-good-moral-certificates.png", [], {
+      2: { box: [101, 508, 974, 340], from: [588, 443], to: [588, 504] },
+    }),
   },
   {
     outFile: "fig-09-handbook-annotated.png",
-    baseImage: "verify_handbook_super_paged.png",
+    baseImage: "32-student-handbook-offenses.png",
     callouts: [
-      { num: 1, box: [260, 110, 560, 45], from: [140, 115], to: [260, 130] },
-      { num: 2, box: [260, 180, 1220, 440], from: [140, 360], to: [260, 380] },
-      { num: 3, box: [1180, 110, 140, 45], from: [1250, 50], to: [1250, 110] },
-      { num: 4, box: [1340, 110, 140, 45], from: [1560, 115], to: [1480, 130] },
+      { num: 1, box: [96, 166, 480, 42], from: [336, 134], to: [336, 162] },
+      { num: 2, box: [96, 232, 1320, 62], from: [756, 348], to: [756, 298] },
+      { num: 3, box: [1174, 96, 240, 42], from: [1096, 117], to: [1170, 117] },
+      { num: 4, box: [1154, 166, 260, 40], from: [1076, 186], to: [1150, 186] },
     ],
   },
   {
     outFile: "fig-10-settings-users-annotated.png",
-    baseImage: "elevated_settings_users_1920.png",
+    baseImage: "34-user-management-governance.png",
     callouts: [
-      { num: 1, box: [1360, 110, 260, 45], from: [1700, 115], to: [1620, 130] },
-      { num: 2, box: [300, 200, 1320, 420], from: [180, 360], to: [300, 380] },
-      { num: 3, box: [1200, 240, 180, 40], from: [1480, 245], to: [1380, 255] },
-      { num: 4, box: [300, 640, 360, 45], from: [180, 645], to: [300, 660] },
+      { num: 1, box: [1316, 94, 98, 42], from: [1240, 115], to: [1312, 115] },
+      { num: 2, box: [98, 166, 860, 42], from: [528, 126], to: [528, 162] },
+      { num: 3, box: [98, 224, 886, 404], from: [540, 676], to: [540, 632] },
+      { num: 4, box: [1006, 224, 408, 420], from: [930, 434], to: [1002, 434] },
     ],
   },
   {
     outFile: "fig-11-audit-backups-annotated.png",
-    baseImage: "elevated_activitylog_1920.png",
+    baseImage: "37-activity-audit-log-chain.png",
     callouts: [
-      { num: 1, box: [300, 110, 380, 45], from: [180, 115], to: [300, 130] },
-      { num: 2, box: [700, 110, 420, 45], from: [910, 50], to: [910, 110] },
-      { num: 3, box: [1200, 110, 200, 45], from: [1460, 75], to: [1380, 115] },
-      { num: 4, box: [1420, 110, 200, 45], from: [1700, 115], to: [1620, 130] },
+      { num: 1, box: [98, 174, 494, 42], from: [345, 136], to: [345, 170] },
+      { num: 2, box: [98, 228, 920, 600], from: [558, 864], to: [558, 832] },
+      { num: 3, box: [1144, 94, 270, 44], from: [1068, 116], to: [1140, 116] },
+      { num: 4, box: [1034, 164, 380, 420], from: [960, 374], to: [1030, 374] },
     ],
   },
 ];
@@ -290,7 +281,7 @@ const FIGURES = [
 async function main() {
   console.log(`Starting automated diagram annotation for ${FIGURES.length} figures...`);
   for (const fig of FIGURES) {
-    const srcPath = path.join(BRAIN_DIR, fig.baseImage);
+    const srcPath = path.join(SCREENS_DIR, fig.baseImage);
     const destPath = path.join(OUT_DIR, fig.outFile);
     if (!fs.existsSync(srcPath)) {
       console.warn(`[WARN] Source image missing: ${srcPath}`);

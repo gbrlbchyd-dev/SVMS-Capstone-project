@@ -190,12 +190,17 @@ function parseMarkdownToDocxElements(markdown) {
       const fullImgPath = path.resolve(ROOT, "docs", relPath);
       if (fs.existsSync(fullImgPath)) {
         const imgBuffer = fs.readFileSync(fullImgPath);
-        const imgWidth = 580;
+        let imgWidth = 580;
         let imgHeight = 290;
         try {
           const png = PNG.sync.read(imgBuffer);
           const ratio = png.height / png.width;
           imgHeight = Math.round(imgWidth * ratio);
+          const maxHeight = 480;
+          if (imgHeight > maxHeight) {
+            imgHeight = maxHeight;
+            imgWidth = Math.max(180, Math.round(imgHeight / ratio));
+          }
         } catch {
           // fallback default aspect ratio
         }

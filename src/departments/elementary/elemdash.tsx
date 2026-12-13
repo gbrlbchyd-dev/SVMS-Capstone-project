@@ -1,5 +1,4 @@
 import DepartmentDashboardShell from "../../components/DepartmentDashboardShell";
-import ElementarySideMenu, { SIDEBAR_COLLAPSED_WIDTH } from "./ElementarySideMenu";
 
 export default function ElemDashboard() {
   return (
@@ -12,10 +11,7 @@ export default function ElemDashboard() {
       periods={["1st Term", "2nd Term", "3rd Term"]}
       badgeLabel="EL"
       badgeStyle={{ bg: "#f2f7f4", color: "#12472d" }}
-      sidebarWidth={SIDEBAR_COLLAPSED_WIDTH}
-      renderSidebar={(hovered, setHovered) => (
-        <ElementarySideMenu hovered={hovered} onHoverChange={setHovered} />
-      )}
+      sidebarWidth={72}
     />
   );
 }

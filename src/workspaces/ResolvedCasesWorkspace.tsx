@@ -653,18 +653,30 @@ export default function ResolvedCasesWorkspace({ role }: ResolvedCasesWorkspaceP
 
   const handleExportArchiveCsv = async () => {
     if (exportingId !== null || filteredAndSorted.length === 0) return;
-    const { exportOfficialCsv } = await import("../lib/officialTabularExport");
-    const payload = buildResolvedArchiveTabularPayload("csv");
-    await exportOfficialCsv(payload);
-    setToastMessage(`Exported ${filteredAndSorted.length} resolved case(s) in official MFMC CSV format.`);
+    try {
+      const { exportOfficialCsv } = await import("../lib/officialTabularExport");
+      const payload = buildResolvedArchiveTabularPayload("csv");
+      await exportOfficialCsv(payload);
+      setToastMessage(`Exported ${filteredAndSorted.length} resolved case(s) in official MFMC CSV format.`);
+    } catch (error) {
+      setToastMessage(
+        error instanceof Error ? `CSV export failed: ${error.message}` : "Failed to export resolved cases to CSV.",
+      );
+    }
   };
 
   const handleExportArchiveExcel = async () => {
     if (exportingId !== null || filteredAndSorted.length === 0) return;
-    const { exportOfficialExcel } = await import("../lib/officialTabularExport");
-    const payload = buildResolvedArchiveTabularPayload("xlsx");
-    await exportOfficialExcel(payload);
-    setToastMessage(`Exported ${filteredAndSorted.length} resolved case(s) in official MFMC Excel format.`);
+    try {
+      const { exportOfficialExcel } = await import("../lib/officialTabularExport");
+      const payload = buildResolvedArchiveTabularPayload("xlsx");
+      await exportOfficialExcel(payload);
+      setToastMessage(`Exported ${filteredAndSorted.length} resolved case(s) in official MFMC Excel format.`);
+    } catch (error) {
+      setToastMessage(
+        error instanceof Error ? `Excel export failed: ${error.message}` : "Failed to export resolved cases to Excel.",
+      );
+    }
   };
 
   const handleDownloadArchiveSoftCopy = async () => {

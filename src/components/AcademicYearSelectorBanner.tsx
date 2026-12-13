@@ -5,6 +5,8 @@ import {
   type AcademicYearArchiveSummaryItem,
   loadAcademicPeriod,
   loadAcademicYearArchiveSummary,
+  peekAcademicPeriod,
+  peekAcademicYearArchiveSummary,
   readUrlSchoolYearParam,
 } from "../lib/academicPeriod";
 
@@ -39,26 +41,39 @@ function syncSchoolYearToUrl(nextYear: string, activeYear: string) {
 
 export function useAcademicYearContext(isSuperAdmin: boolean): AcademicYearContextState {
   const initialFromUrl = isSuperAdmin ? readUrlSchoolYearParam() : "";
-  const [activeSchoolYear, setActiveSchoolYear] = useState<string>("2026-2027");
-  const [selectedSchoolYear, setSelectedSchoolYearState] = useState<string>(initialFromUrl || "");
-  const [yearsSummary, setYearsSummary] = useState<AcademicYearArchiveSummaryItem[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+  const initialArchive = isSuperAdmin ? peekAcademicYearArchiveSummary() : null;
+  const initialPeriod = !isSuperAdmin ? peekAcademicPeriod() : null;
+  const initialActiveYear =
+    initialArchive?.activeSchoolYear || initialPeriod?.schoolYear || "2026-2027";
+  const [activeSchoolYear, setActiveSchoolYear] = useState<string>(initialActiveYear);
+  const [selectedSchoolYear, setSelectedSchoolYearState] = useState<string>(
+    initialFromUrl || initialActiveYear,
+  );
+  const [yearsSummary, setYearsSummary] = useState<AcademicYearArchiveSummaryItem[]>(
+    () => initialArchive?.years || [],
+  );
+  const [loading, setLoading] = useState<boolean>(
+    () => !(isSuperAdmin ? initialArchive : initialPeriod),
+  );
 
-  const refresh = useCallback(async () => {
-    setLoading(true);
+  const applyArchiveData = useCallback((data: { activeSchoolYear: string; years: AcademicYearArchiveSummaryItem[] }) => {
+    const activeSy = data.activeSchoolYear || "2026-2027";
+    setActiveSchoolYear(activeSy);
+    setYearsSummary(data.years);
+    setSelectedSchoolYearState((prev) => {
+      const urlParam = readUrlSchoolYearParam();
+      const candidate = urlParam || prev || activeSy;
+      if (candidate.toLowerCase() === "all") return "all";
+      const knownYear = data.years.some((item) => item.schoolYear === candidate);
+      return knownYear || /^\d{4}-\d{4}$/.test(candidate) ? candidate : activeSy;
+    });
+  }, []);
+
+  const refresh = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       if (isSuperAdmin) {
-        const data = await loadAcademicYearArchiveSummary();
-        const activeSy = data.activeSchoolYear || "2026-2027";
-        setActiveSchoolYear(activeSy);
-        setYearsSummary(data.years);
-        setSelectedSchoolYearState((prev) => {
-          const urlParam = readUrlSchoolYearParam();
-          const candidate = urlParam || prev || activeSy;
-          if (candidate.toLowerCase() === "all") return "all";
-          const knownYear = data.years.some((item) => item.schoolYear === candidate);
-          return knownYear || /^\d{4}-\d{4}$/.test(candidate) ? candidate : activeSy;
-        });
+        applyArchiveData(await loadAcademicYearArchiveSummary());
       } else {
         const data = await loadAcademicPeriod();
         const activeSy = data.schoolYear || "2026-2027";
@@ -71,14 +86,35 @@ export function useAcademicYearContext(isSuperAdmin: boolean): AcademicYearConte
     } finally {
       setLoading(false);
     }
-  }, [isSuperAdmin]);
+  }, [applyArchiveData, isSuperAdmin]);
 
   useEffect(() => {
-    const t = window.setTimeout(() => {
-      void refresh();
-    }, 0);
-    return () => window.clearTimeout(t);
-  }, [refresh]);
+    let cancelled = false;
+    const syncInitial = async () => {
+      try {
+        if (isSuperAdmin) {
+          const data = await loadAcademicYearArchiveSummary();
+          if (!cancelled) applyArchiveData(data);
+        } else {
+          const data = await loadAcademicPeriod();
+          if (!cancelled) {
+            const activeSy = data.schoolYear || "2026-2027";
+            setActiveSchoolYear(activeSy);
+            setSelectedSchoolYearState(activeSy);
+            setYearsSummary([]);
+          }
+        }
+      } catch {
+        // Preserve last known state if summary load fails silently
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+    void syncInitial();
+    return () => {
+      cancelled = true;
+    };
+  }, [applyArchiveData, isSuperAdmin]);
 
   useEffect(() => {
     if (!isSuperAdmin || typeof window === "undefined") return;

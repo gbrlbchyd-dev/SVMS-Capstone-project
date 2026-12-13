@@ -81,6 +81,16 @@ function normalizeGuardDeptKey(raw?: string | null): string {
   return "";
 }
 
+function isSubAdminSessionRole(): boolean {
+  const role = (sessionStorage.getItem("role") || "").trim().toLowerCase().replace(/[-\s]+/g, "_");
+  return (
+    role === "sub_admin" ||
+    role === "subadmin" ||
+    role === "sub_administrator" ||
+    role === "subadministrator"
+  );
+}
+
 export function SubAdminDepartmentGuard({
   expectedDepartment,
   children,
@@ -91,9 +101,7 @@ export function SubAdminDepartmentGuard({
   if (!isAuthenticatedSession()) {
     return <Navigate to="/" replace />;
   }
-  const role = (sessionStorage.getItem("role") || "").trim().toLowerCase().replace(/[-\s]+/g, "_");
-  const isSubAdmin = role === "sub_admin" || role === "subadmin";
-  if (isSubAdmin) {
+  if (isSubAdminSessionRole()) {
     const assigned = normalizeGuardDeptKey(sessionStorage.getItem("department"));
     const expected = normalizeGuardDeptKey(expectedDepartment);
     if (!assigned || (expected && assigned !== expected)) {
@@ -107,10 +115,7 @@ export function SuperAdminOnly({ children }: { children: ReactNode }) {
   if (!isAuthenticatedSession()) {
     return <Navigate to="/" replace />;
   }
-  const role = (sessionStorage.getItem("role") || "").trim().toLowerCase().replace(/[-\s]+/g, "_");
-  const isSubAdmin = role === "sub_admin" || role === "subadmin";
-
-  if (isSubAdmin) return <Navigate to={getSubAdminLandingRoute()} replace />;
+  if (isSubAdminSessionRole()) return <Navigate to={getSubAdminLandingRoute()} replace />;
   return <>{children}</>;
 }
 

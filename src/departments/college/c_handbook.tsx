@@ -1,24 +1,12 @@
-import { useState } from "react";
 import AppHeader from "../../components/AppHeader";
-import CollegeSideMenu, { SIDEBAR_COLLAPSED_WIDTH } from "./CollegeSideMenu";
 import HandbookManager from "../../workspaces/HandbookManager";
 
 export default function CollegeHandbook() {
-  const [hovered, setHovered] = useState(false);
-
   return (
     <div className="app-container">
       <AppHeader moduleName="College - Student Handbook" accent="#12472d" />
       <div className="lower-layout">
-        <CollegeSideMenu
-          hovered={hovered}
-          onHoverChange={setHovered}
-          activeHref="/c_handbook"
-        />
-        <main
-          className="main-content hm-main-host"
-          style={{ marginLeft: SIDEBAR_COLLAPSED_WIDTH }}
-        >
+        <main className="main-content hm-main-host" style={{ marginLeft: 72 }}>
           <HandbookManager
             readOnly
             departmentLabel="College / Higher Education Department"

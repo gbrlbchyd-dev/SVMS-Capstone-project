@@ -1,5 +1,4 @@
 import DepartmentDashboardShell from "../../components/DepartmentDashboardShell";
-import CollegeSideMenu from "./CollegeSideMenu";
 
 export default function CollegeDashboard() {
   return (
@@ -13,9 +12,6 @@ export default function CollegeDashboard() {
       badgeLabel="CO"
       badgeStyle={{ bg: "#f2f7f4", color: "#12472d" }}
       sidebarWidth={72}
-      renderSidebar={(hovered, setHovered) => (
-        <CollegeSideMenu hovered={hovered} onHoverChange={setHovered} />
-      )}
     />
   );
 }

@@ -8,13 +8,17 @@ import {
   type KeyboardEvent,
 } from "react";
 import {
-  AlertCircle,
+  BookOpen,
   Check,
   CheckCircle2,
   ExternalLink,
+  FileCheck2,
   FileText,
+  HelpCircle,
+  Info,
   Plus,
   Search,
+  ShieldCheck,
   Trash2,
   Upload,
   X,
@@ -24,9 +28,13 @@ import type {
   SimpleHandbookRule,
   SimpleHandbookWordFileInfo,
 } from "../lib/handbookOffensesClient";
-import { ConfirmPopupModal } from "../components/PopupSystem";
+import { ConfirmPopupModal, PopupAlertBanner } from "../components/PopupSystem";
 import TablePagination from "../components/TablePagination";
-import { useWorkspaceSearchShortcut } from "../components/TableEnhancements";
+import {
+  TablePanelControls,
+  useTableLayoutPrefs,
+  useWorkspaceSearchShortcut,
+} from "../components/TableEnhancements";
 
 export interface HandbookManagerProps {
   departmentLabel?: string;
@@ -98,8 +106,8 @@ function EditableRuleRow({
     });
   };
 
-  const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter") {
+  const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       e.currentTarget.blur();
     } else if (e.key === "Escape") {
@@ -115,8 +123,8 @@ function EditableRuleRow({
     <div className={`shb-row ${saveState === "saved" ? "is-just-saved" : ""}`}>
       <div className="shb-cell shb-cell-title">
         <span className="shb-mobile-label">Violation</span>
-        <input
-          type="text"
+        <textarea
+          rows={1}
           className="shb-inline-input shb-title-input"
           value={title}
           aria-label="Violation name"
@@ -129,8 +137,8 @@ function EditableRuleRow({
 
       <div className="shb-cell">
         <span className="shb-mobile-label">1st Offense</span>
-        <input
-          type="text"
+        <textarea
+          rows={1}
           className="shb-inline-input"
           value={firstPenalty}
           aria-label="1st Offense penalty"
@@ -143,8 +151,8 @@ function EditableRuleRow({
 
       <div className="shb-cell">
         <span className="shb-mobile-label">2nd Offense</span>
-        <input
-          type="text"
+        <textarea
+          rows={1}
           className="shb-inline-input"
           value={secondPenalty}
           aria-label="2nd Offense penalty"
@@ -157,8 +165,8 @@ function EditableRuleRow({
 
       <div className="shb-cell">
         <span className="shb-mobile-label">3rd Offense</span>
-        <input
-          type="text"
+        <textarea
+          rows={1}
           className="shb-inline-input"
           value={thirdPenalty}
           aria-label="3rd Offense penalty"
@@ -241,6 +249,7 @@ export default function HandbookManager({
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const { railCollapsed, toggleRail, dense, toggleDense } = useTableLayoutPrefs("handbook");
   useWorkspaceSearchShortcut(searchInputRef, () => setSearchQuery(""));
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -537,8 +546,10 @@ export default function HandbookManager({
     window.open("/api/handbook/simple/word-file", "_blank", "noopener,noreferrer");
   };
 
+  const totalRulesCount = counts.Minor + counts.Major + counts.Grave;
+
   return (
-    <div className="shb-page">
+    <div className="rpt-container">
       {!readOnly && (
         <input
           ref={fileInputRef}
@@ -549,30 +560,45 @@ export default function HandbookManager({
         />
       )}
 
-      {/* Clean Header */}
-      <header className="shb-header">
-        <div className="shb-header-copy">
-          <div className="shb-title-wrap">
-            <h1>{departmentLabel ? `${departmentLabel} · Student Handbook` : "Student Handbook"}</h1>
+      {/* Unified Module Header Bar */}
+      <header className="rpt-header-bar">
+        <div className="rpt-header-left">
+          <div className="rpt-title-row">
+            <h1 className="rpt-title">
+              {departmentLabel ? `${departmentLabel} · Student Handbook` : "Student Handbook"}
+            </h1>
+            <span className="rpt-badge rpt-badge--resolved" style={{ fontSize: 12 }}>
+              <BookOpen size={13} aria-hidden="true" />
+              <span>{totalRulesCount} Rules</span>
+            </span>
+            <span className="rpt-role-chip">
+              <ShieldCheck size={13} strokeWidth={1.75} aria-hidden="true" />
+              {readOnly ? "Read-Only Reference" : "Super Admin"}
+            </span>
           </div>
-          <p className="shb-subtitle">
+          <p className="rpt-subtitle">
             {readOnly
               ? "Official institutional offense categories, progressive sanctions, and reference Word handbook published by Administration."
-              : "Click directly on any violation name or penalty below to edit it. Changes save automatically and update all complaint and violation forms."}
+              : "Review and edit institutional offense categories and progressive 1st–3rd sanctions. Edits sync live to all complaint and violation forms."}
           </p>
         </div>
 
-        <div className="shb-header-actions svms-common-region" role="group" aria-label="Handbook actions">
+        <div
+          className="rpt-header-actions svms-common-region"
+          style={{ marginLeft: "auto", flexShrink: 0 }}
+          role="group"
+          aria-label="Handbook primary actions"
+        >
           {wordFile.exists && (
             <button
               type="button"
-              className="shb-btn shb-btn-secondary"
+              className="rpt-btn rpt-btn-secondary"
               onClick={handleOpenWordFile}
               title={wordFile.fileName ? `Open ${wordFile.fileName}` : "Open saved Word file"}
             >
-              <FileText size={15} />
+              <FileText size={15} aria-hidden="true" />
               <span>Open Word File</span>
-              <ExternalLink size={12} className="shb-ext-icon" />
+              <ExternalLink size={12} aria-hidden="true" />
             </button>
           )}
 
@@ -581,11 +607,11 @@ export default function HandbookManager({
           ) : (
             <button
               type="button"
-              className="shb-btn shb-btn-primary"
+              className="rpt-btn rpt-btn-primary"
               disabled={uploading}
               onClick={() => fileInputRef.current?.click()}
             >
-              <Upload size={15} />
+              <Upload size={15} aria-hidden="true" />
               <span>
                 {uploading ? "Scanning Word File…" : "Upload Word Handbook (.docx)"}
               </span>
@@ -596,197 +622,301 @@ export default function HandbookManager({
 
       {/* Friendly status banner */}
       {notice && (
-        <div className={`shb-banner ${notice.type}`} role="status">
-          {notice.type === "success" ? (
-            <CheckCircle2 size={16} />
-          ) : (
-            <AlertCircle size={16} />
-          )}
-          <span>{notice.text}</span>
-          <button
-            type="button"
-            className="shb-banner-close"
-            aria-label="Dismiss message"
-            onClick={() => setNotice(null)}
-          >
-            ×
-          </button>
-        </div>
+        <PopupAlertBanner
+          kind={notice.type}
+          title={notice.type === "success" ? "Handbook Updated" : "Handbook Notice"}
+          message={notice.text}
+          onDismiss={() => setNotice(null)}
+        />
       )}
 
-      {/* 3 Clean Category Tabs + Quick Filter */}
-      <div className="shb-tabs-bar">
-        <div className="shb-tabs" role="tablist" aria-label="Offense Severity">
-          {TABS.map((tab) => {
-            const isActive = activeTab === tab.key;
-            return (
-              <button
-                key={tab.key}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                className={`shb-tab ${isActive ? "is-active" : ""} tone-${tab.key.toLowerCase()}`}
-                onClick={() => {
-                  if (tab.key === activeTab) return;
-                  setActiveTab(tab.key);
-                  setCurrentPage(1);
-                }}
-              >
-                <span className={`shb-tab-dot is-${tab.key.toLowerCase()}`} aria-hidden="true" />
-                <span>{tab.label}</span>
-                <span className="shb-tab-count">{counts[tab.key]}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="shb-search">
-          <Search size={14} aria-hidden="true" />
-          <input
-            ref={searchInputRef}
-            type="text"
-            aria-label="Search handbook violations"
-            placeholder="Find a violation (/ or Ctrl+K)..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-          />
-          {searchQuery && (
+      {/* Unified Category KPI Strip */}
+      <div className="rpt-kpi-strip" role="tablist" aria-label="Offense Severity Tiers">
+        {TABS.map((tab) => {
+          const isActive = activeTab === tab.key;
+          const toneClass =
+            tab.key === "Minor" ? "is-emerald" : tab.key === "Major" ? "is-amber" : "is-rose";
+          return (
             <button
+              key={tab.key}
               type="button"
-              className="shb-search-clear"
-              aria-label="Clear search"
-              title="Clear search"
-              onClick={() => setSearchQuery("")}
+              role="tab"
+              aria-selected={isActive}
+              className={`rpt-kpi-tile ${isActive ? "is-active" : ""}`}
+              onClick={() => {
+                if (tab.key === activeTab) return;
+                setActiveTab(tab.key);
+                setCurrentPage(1);
+              }}
             >
-              <X size={14} aria-hidden="true" />
+              <span className={`rpt-kpi-icon ${toneClass}`} aria-hidden="true">
+                <span className={`shb-tab-dot is-${tab.key.toLowerCase()}`} />
+              </span>
+              <span className="rpt-kpi-copy">
+                <span className="rpt-kpi-label">{tab.label}</span>
+                <span className="rpt-kpi-val">{counts[tab.key]}</span>
+              </span>
             </button>
-          )}
-        </div>
+          );
+        })}
       </div>
 
-      {/* 1-Line Quick Add Bar (Super Admin only) */}
-      {!readOnly && (
-        <form
-          className="shb-add-bar"
-          onSubmit={(e) => {
-            e.preventDefault();
-            handleAddViolation();
-          }}
-        >
-          <input
-            type="text"
-            className="shb-add-input shb-add-title"
-            placeholder={`Type a new ${activeTabLabel} violation...`}
-            value={newTitle}
-            onChange={(e) => setNewTitle(e.target.value)}
-          />
-          <input
-            type="text"
-            className="shb-add-input"
-            placeholder="1st Offense penalty (optional)"
-            value={newFirst}
-            onChange={(e) => setNewFirst(e.target.value)}
-          />
-          <input
-            type="text"
-            className="shb-add-input"
-            placeholder="2nd Offense penalty (optional)"
-            value={newSecond}
-            onChange={(e) => setNewSecond(e.target.value)}
-          />
-          <input
-            type="text"
-            className="shb-add-input"
-            placeholder="3rd Offense penalty (optional)"
-            value={newThird}
-            onChange={(e) => setNewThird(e.target.value)}
-          />
-          <button
-            type="submit"
-            className="shb-btn shb-btn-add"
-            disabled={adding || !newTitle.trim()}
-          >
-            <Plus size={15} />
-            <span>{adding ? "Adding…" : "Add Violation"}</span>
-          </button>
-        </form>
-      )}
-
-      {/* Checklist Surface */}
-      <section className="shb-list-card">
-        <div className={`shb-list-header ${readOnly ? "shb-list-header--readonly" : ""}`}>
-          <div>Violation Name</div>
-          <div>1st Offense</div>
-          <div>2nd Offense</div>
-          <div>3rd Offense</div>
-          {!readOnly && <div className="shb-col-right">Status</div>}
-        </div>
-
-        {loading ? (
-          <div className="shb-skeleton-list" aria-label="Loading Student Handbook rules">
-            {[0, 1, 2, 3, 4, 5].map((idx) => (
-              <div key={idx} className="shb-skeleton-row">
-                <span className="shb-skeleton-bar" style={{ width: "68%" }} />
-                <span className="shb-skeleton-bar" style={{ width: "80%" }} />
-                <span className="shb-skeleton-bar" style={{ width: "74%" }} />
-                <span className="shb-skeleton-bar" style={{ width: "70%" }} />
-                {!readOnly && <span className="shb-skeleton-bar" style={{ width: "44px", justifySelf: "end" }} />}
-              </div>
-            ))}
+      {/* Two-Column Unified Workspace Grid (Primary Matrix + Right Policy Rail) */}
+      <div className={`rpt-grid${railCollapsed ? " is-rail-collapsed" : ""}`}>
+        <section className="rpt-panel" aria-label="Progressive sanctions matrix">
+          <div className="rpt-panel-head">
+            <div className="rpt-panel-title-group">
+              <FileCheck2 size={16} strokeWidth={1.75} color="#047857" aria-hidden="true" />
+              <h2 className="rpt-panel-title">{activeTabMeta.label} Matrix</h2>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <span className="rpt-panel-meta">
+                Showing {visibleRules.length} of {counts[activeTab]} rules
+              </span>
+              <TablePanelControls
+                dense={dense}
+                onToggleDense={toggleDense}
+                railCollapsed={railCollapsed}
+                onToggleRail={toggleRail}
+              />
+            </div>
           </div>
-        ) : visibleRules.length === 0 ? (
-          <div className="shb-empty-state">
-            <p style={{ margin: 0 }}>
-              {debouncedSearch.trim()
-                ? `No ${activeTabLabel} violations matched "${searchQuery.trim()}".`
-                : readOnly
-                  ? `No ${activeTabLabel} violations have been published yet.`
-                  : `No ${activeTabLabel} violations yet. Add one above or upload your Word handbook (.docx).`}
-            </p>
-            {debouncedSearch.trim() && (
-              <button
-                type="button"
-                className="shb-btn shb-btn-secondary"
-                onClick={() => setSearchQuery("")}
-              >
-                Reset Search
-              </button>
-            )}
-          </div>
-        ) : (
-          <div
-            ref={listRowsRef}
-            key={`${activeTab}-${safePage}`}
-            className={`shb-rows ${readOnly ? "shb-rows--readonly" : ""} rpt-anim-fade`}
-          >
-            {paginatedRules.map((rule) =>
-              readOnly ? (
-                <ReadOnlyRuleRow key={rule.id} rule={rule} />
-              ) : (
-                <EditableRuleRow
-                  key={`${rule.id}-${rule.title}-${rule.first_penalty}-${rule.second_penalty}-${rule.third_penalty}`}
-                  rule={rule}
-                  saveState={rowStatus[rule.id]}
-                  onAutoSave={handleAutoSaveRow}
-                  onRemove={handleRequestRemoveRule}
+
+          {/* Search & Quick-Add Toolbar */}
+          <div className="rpt-toolbar rpt-toolbar--stacked">
+            <div className="rpt-toolbar-row">
+              <div className="rpt-search-wrap" style={{ flex: "1 1 280px", maxWidth: "none" }}>
+                <Search size={14} className="rpt-search-icon" aria-hidden="true" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  className="rpt-search-input"
+                  aria-label="Search handbook violations"
+                  placeholder="Find a violation or penalty (/ or Ctrl+K)..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
                 />
-              ),
+                {searchQuery && (
+                  <button
+                    type="button"
+                    className="rpt-search-clear"
+                    aria-label="Clear search"
+                    title="Clear search"
+                    onClick={() => setSearchQuery("")}
+                  >
+                    <X size={13} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {!readOnly && (
+              <form
+                className="shb-add-bar"
+                style={{ width: "100%", padding: "10px 0 0", border: "none", background: "transparent" }}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleAddViolation();
+                }}
+              >
+                <input
+                  type="text"
+                  className="shb-add-input shb-add-title"
+                  placeholder={`Type a new ${activeTabLabel} violation...`}
+                  value={newTitle}
+                  onChange={(e) => setNewTitle(e.target.value)}
+                />
+                <input
+                  type="text"
+                  className="shb-add-input"
+                  placeholder="1st Offense penalty (optional)"
+                  value={newFirst}
+                  onChange={(e) => setNewFirst(e.target.value)}
+                />
+                <input
+                  type="text"
+                  className="shb-add-input"
+                  placeholder="2nd Offense penalty (optional)"
+                  value={newSecond}
+                  onChange={(e) => setNewSecond(e.target.value)}
+                />
+                <input
+                  type="text"
+                  className="shb-add-input"
+                  placeholder="3rd Offense penalty (optional)"
+                  value={newThird}
+                  onChange={(e) => setNewThird(e.target.value)}
+                />
+                <button
+                  type="submit"
+                  className="rpt-btn rpt-btn-primary rpt-btn-sm"
+                  disabled={adding || !newTitle.trim()}
+                >
+                  <Plus size={14} />
+                  <span>{adding ? "Adding…" : "Add Violation"}</span>
+                </button>
+              </form>
             )}
           </div>
-        )}
 
-        {!loading && visibleRules.length > 0 && (
-          <TablePagination
-            currentPage={safePage}
-            totalItems={visibleRules.length}
-            pageSize={pageSize}
-            pageSizeOptions={[10, 25, 50, 100]}
-            itemLabel={`${activeTabLabel} violations`}
-            onPageChange={handlePageChange}
-            onPageSizeChange={handlePageSizeChange}
-          />
-        )}
-      </section>
+          <div className={`shb-list-header ${readOnly ? "shb-list-header--readonly" : ""}`}>
+            <div>Violation Name</div>
+            <div>1st Offense</div>
+            <div>2nd Offense</div>
+            <div>3rd Offense</div>
+            {!readOnly && <div className="shb-col-right">Status</div>}
+          </div>
+
+          {loading ? (
+            <div className="shb-skeleton-list" aria-label="Loading Student Handbook rules">
+              {[0, 1, 2, 3, 4, 5].map((idx) => (
+                <div key={idx} className="shb-skeleton-row">
+                  <span className="shb-skeleton-bar" style={{ width: "68%" }} />
+                  <span className="shb-skeleton-bar" style={{ width: "80%" }} />
+                  <span className="shb-skeleton-bar" style={{ width: "74%" }} />
+                  <span className="shb-skeleton-bar" style={{ width: "70%" }} />
+                  {!readOnly && <span className="shb-skeleton-bar" style={{ width: "44px", justifySelf: "end" }} />}
+                </div>
+              ))}
+            </div>
+          ) : visibleRules.length === 0 ? (
+            <div className="shb-empty-state">
+              <p style={{ margin: 0 }}>
+                {debouncedSearch.trim()
+                  ? `No ${activeTabLabel} violations matched "${searchQuery.trim()}".`
+                  : readOnly
+                    ? `No ${activeTabLabel} violations have been published yet.`
+                    : `No ${activeTabLabel} violations yet. Add one above or upload your Word handbook (.docx).`}
+              </p>
+              {debouncedSearch.trim() && (
+                <button
+                  type="button"
+                  className="rpt-btn rpt-btn-secondary rpt-btn-sm"
+                  onClick={() => setSearchQuery("")}
+                >
+                  Reset Search
+                </button>
+              )}
+            </div>
+          ) : (
+            <div
+              ref={listRowsRef}
+              key={`${activeTab}-${safePage}`}
+              className={`shb-rows ${readOnly ? "shb-rows--readonly" : ""} ${dense ? "is-dense" : ""} rpt-anim-fade`}
+              style={{ maxHeight: "none", overflowY: "visible" }}
+            >
+              {paginatedRules.map((rule) =>
+                readOnly ? (
+                  <ReadOnlyRuleRow key={rule.id} rule={rule} />
+                ) : (
+                  <EditableRuleRow
+                    key={`${rule.id}-${rule.title}-${rule.first_penalty}-${rule.second_penalty}-${rule.third_penalty}`}
+                    rule={rule}
+                    saveState={rowStatus[rule.id]}
+                    onAutoSave={handleAutoSaveRow}
+                    onRemove={handleRequestRemoveRule}
+                  />
+                ),
+              )}
+            </div>
+          )}
+
+          {!loading && visibleRules.length > 0 && (
+            <TablePagination
+              currentPage={safePage}
+              totalItems={visibleRules.length}
+              pageSize={pageSize}
+              pageSizeOptions={[10, 25, 50, 100]}
+              itemLabel={`${activeTabLabel} violations`}
+              onPageChange={handlePageChange}
+              onPageSizeChange={handlePageSizeChange}
+            />
+          )}
+        </section>
+
+        {/* Right Summary & Reference Rail */}
+        <aside className="rpt-rail" aria-label="Handbook summary and reference">
+          <div className="rpt-panel">
+            <div className="rpt-panel-head">
+              <div className="rpt-panel-title-group">
+                <BookOpen size={16} strokeWidth={1.75} color="#047857" aria-hidden="true" />
+                <h2 className="rpt-panel-title">Offense Inventory</h2>
+              </div>
+            </div>
+            <div className="rpt-stat-list">
+              <div className="rpt-stat-row">
+                <span className="rpt-stat-label">Total Active Rules</span>
+                <span className="rpt-stat-val">{totalRulesCount}</span>
+              </div>
+              <div className="rpt-stat-row">
+                <span className="rpt-stat-label">Light Offenses (LO)</span>
+                <span className="rpt-stat-val">{counts.Minor}</span>
+              </div>
+              <div className="rpt-stat-row">
+                <span className="rpt-stat-label">Major Offenses (MO)</span>
+                <span className="rpt-stat-val">{counts.Major}</span>
+              </div>
+              <div className="rpt-stat-row">
+                <span className="rpt-stat-label">Grave Offenses (GO)</span>
+                <span className="rpt-stat-val">{counts.Grave}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="rpt-panel">
+            <div className="rpt-panel-head">
+              <div className="rpt-panel-title-group">
+                <FileText size={16} strokeWidth={1.75} color="#047857" aria-hidden="true" />
+                <h2 className="rpt-panel-title">Reference Handbook</h2>
+              </div>
+            </div>
+            <div className="rpt-legend-list" style={{ gap: 8, fontSize: 12.5, color: "#475569" }}>
+              <div className="rpt-stat-row">
+                <span className="rpt-stat-label">Source File</span>
+                <span className="rpt-stat-val" style={{ fontSize: 12, maxWidth: 165, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {wordFile.exists ? wordFile.fileName || "Attached (.docx)" : "Manual Matrix"}
+                </span>
+              </div>
+              {wordFile.exists && (
+                <button
+                  type="button"
+                  className="rpt-btn rpt-btn-secondary rpt-btn-sm"
+                  style={{ width: "100%", justifyContent: "center" }}
+                  onClick={handleOpenWordFile}
+                >
+                  <ExternalLink size={13} aria-hidden="true" />
+                  <span>Open Reference Document</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="rpt-panel">
+            <div className="rpt-panel-head">
+              <div className="rpt-panel-title-group">
+                <HelpCircle size={16} strokeWidth={1.75} color="#047857" aria-hidden="true" />
+                <h2 className="rpt-panel-title">Policy &amp; Sync Guide</h2>
+              </div>
+            </div>
+            <div className="rpt-legend-list" style={{ gap: 8, fontSize: 12.5, color: "#475569", lineHeight: 1.5 }}>
+              <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+                <Info size={14} color="#12472d" style={{ marginTop: 2, flexShrink: 0 }} />
+                <span>
+                  All complaint intake, violations, and repeat-offender resolution workflows read directly from these categories.
+                </span>
+              </div>
+              {!readOnly && (
+                <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+                  <CheckCircle2 size={14} color="#047857" style={{ marginTop: 2, flexShrink: 0 }} />
+                  <span>
+                    Click any rule or sanction cell to edit inline; updates save automatically when focus leaves the field.
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+        </aside>
+      </div>
 
       {!readOnly && (
         <ConfirmPopupModal

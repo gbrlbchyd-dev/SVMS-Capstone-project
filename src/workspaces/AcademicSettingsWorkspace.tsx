@@ -1088,7 +1088,7 @@ export default function AcademicSettingsWorkspace({
                     <span className="as-meta-caption">Universal Import</span>
                   </div>
                   <p className="as-masterlist-desc">
-                    Upload the school-wide or departmental student masterlist in any format (`.xlsx`, `.xls`, `.ods`, `.csv`, `.tsv`, `.json`, `.sql`, `.sqlite`/`.db`, `.xml`, `.html`, `.txt`, or direct paste) so student fields auto-fill across all forms.
+                    Upload the school-wide or departmental student masterlist in any format (.xlsx, .xls, .ods, .csv, .tsv, .json, .sql, .sqlite/.db, .xml, .html, .txt, or direct paste) so student fields auto-fill across all forms.
                   </p>
                 </div>
                 <div className="as-masterlist-actions">

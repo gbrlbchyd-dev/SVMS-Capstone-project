@@ -779,10 +779,15 @@ export default function HeaderCalendarMenu() {
                         onClick={() => jumpToDate(nextUpcomingEvent.event_date)}
                       >
                         <span>
-                          Next: {new Date(`${nextUpcomingEvent.event_date}T00:00:00`).toLocaleDateString("en-US", {
-                            month: "short",
-                            day: "numeric",
-                          })} — {nextUpcomingEvent.title}
+                          Next: {(() => {
+                            const rawYmd = String(nextUpcomingEvent.event_date || "").trim().slice(0, 10);
+                            const parsed = /^\d{4}-\d{2}-\d{2}$/.test(rawYmd)
+                              ? new Date(`${rawYmd}T00:00:00`)
+                              : new Date(String(nextUpcomingEvent.event_date || ""));
+                            return Number.isNaN(parsed.getTime())
+                              ? rawYmd || "Upcoming"
+                              : parsed.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+                          })()} — {nextUpcomingEvent.title}
                         </span>
                         <ArrowRight size={11} />
                       </button>

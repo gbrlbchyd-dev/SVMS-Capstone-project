@@ -30,7 +30,7 @@ import {
 } from "recharts";
 import AppHeader from "./AppHeader";
 import AnimatedNumber from "./AnimatedNumber";
-import { loadAcademicPeriod } from "../lib/academicPeriod";
+import { loadAcademicPeriod, peekAcademicPeriod } from "../lib/academicPeriod";
 import {
   CASE_OFFENSE_ORDER,
   CASE_OFFENSE_THEMES,
@@ -52,7 +52,7 @@ import {
   isSeniorHighDepartment,
 } from "../lib/shsStrands";
 import { createVisibilityRefreshGuard } from "../lib/refreshGuard";
-import { cachedFetchJson } from "../lib/fetchCache";
+import { cachedFetchJson, peekCachedJson } from "../lib/fetchCache";
 
 export interface DepartmentRecordCounts {
   victims?: number;
@@ -802,35 +802,49 @@ export default function DepartmentDashboardShell({
 }: DepartmentDashboardShellProps) {
   const location = useLocation();
   const navigate = useNavigate();
-  const [year, setYear] = useState("");
+  const initialPeriod = peekAcademicPeriod(apiDepartment);
+  const initialGradeUrl = `/api/dashboard/grade-counts?department=${encodeURIComponent(apiDepartment)}&status_scope=all`;
+  const initialCountsUrl = `/api/dashboard/department-record-counts?department=${encodeURIComponent(apiDepartment)}&status_scope=all`;
+  const initialLedgerUrl = `/api/dashboard/drilldown?scope=department&department=${encodeURIComponent(apiDepartment)}&include_resolved=true`;
+  const initialCachedGrades = peekCachedJson<Record<string, number>>(initialGradeUrl);
+  const initialCachedCounts = peekCachedJson<DepartmentRecordCounts>(initialCountsUrl);
+  const initialCachedLedger = peekCachedJson<{ records?: DrillDownRecord[] }>(initialLedgerUrl);
+  const hasHydratedSummary = Boolean(initialCachedGrades && initialCachedCounts);
+
+  const [year, setYear] = useState<string>(() => initialPeriod?.schoolYear || "");
   const [academicYearError, setAcademicYearError] = useState<string | null>(null);
   const [activePeriod, setActivePeriod] = useState<string>("All");
   const [ledgerSearch, setLedgerSearch] = useState<string>("");
   const [ledgerTierFilter, setLedgerTierFilter] = useState<"ALL" | "LO" | "MO" | "GO">("ALL");
   const ledgerSearchInputRef = useRef<HTMLInputElement>(null);
-  const [gradeCounts, setGradeCounts] = useState<Record<string, number>>(() =>
-    grades.reduce((acc, g) => ({ ...acc, [g]: 0 }), {}),
+  const [gradeCounts, setGradeCounts] = useState<Record<string, number>>(
+    () => initialCachedGrades || grades.reduce((acc, g) => ({ ...acc, [g]: 0 }), {}),
   );
-  const [departmentCounts, setDepartmentCounts] = useState<DepartmentRecordCounts>({
-    victims: 0,
-    complaints: 0,
-    witnesses: 0,
-    violations: 0,
-    activeViolations: 0,
-    resolvedViolations: 0,
-    investigations: 0,
-    violators: 0,
-    enrolledStudents: 0,
-  });
+  const [departmentCounts, setDepartmentCounts] = useState<DepartmentRecordCounts>(
+    () =>
+      initialCachedCounts || {
+        victims: 0,
+        complaints: 0,
+        witnesses: 0,
+        violations: 0,
+        activeViolations: 0,
+        resolvedViolations: 0,
+        investigations: 0,
+        violators: 0,
+        enrolledStudents: 0,
+      },
+  );
   const [chartStatusScope, setChartStatusScope] = useState<"all" | "active" | "resolved">("all");
-  const [departmentLedgerRows, setDepartmentLedgerRows] = useState<DrillDownRecord[]>([]);
+  const [departmentLedgerRows, setDepartmentLedgerRows] = useState<DrillDownRecord[]>(
+    () => (Array.isArray(initialCachedLedger?.records) ? initialCachedLedger.records : []),
+  );
   const [ledgerPageState, setLedgerPageState] = useState({ dept: apiDepartment, page: 1 });
   const ledgerPage = ledgerPageState.dept === apiDepartment ? ledgerPageState.page : 1;
   const setLedgerPage = (nextPage: number) => setLedgerPageState({ dept: apiDepartment, page: nextPage });
   // Miller's Law (7 ± 2 working memory items): default to 7 rows per page
   const [ledgerPageSize, setLedgerPageSize] = useState(7);
   const ledgerScrollRef = useRef<HTMLDivElement>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState<boolean>(() => !hasHydratedSummary);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
 
@@ -873,18 +887,21 @@ export default function DepartmentDashboardShell({
         const countsUrl = `/api/dashboard/department-record-counts?department=${encodeURIComponent(apiDepartment)}&status_scope=${encodeURIComponent(chartStatusScope)}`;
         const ledgerUrl = `/api/dashboard/drilldown?scope=department&department=${encodeURIComponent(apiDepartment)}&include_resolved=true`;
 
-        const [gradeData, countsData, ledgerJson] = await Promise.all([
-          cachedFetchJson<Record<string, number>>(gradeUrl, { ttlMs: 10_000, force }),
-          cachedFetchJson<DepartmentRecordCounts>(countsUrl, { ttlMs: 10_000, force }),
-          includeLedger
-            ? cachedFetchJson<{ records?: DrillDownRecord[] }>(ledgerUrl, { ttlMs: 10_000, force })
-            : Promise.resolve(null),
-        ]);
+        const gradePromise = cachedFetchJson<Record<string, number>>(gradeUrl, { ttlMs: 10_000, force });
+        const countsPromise = cachedFetchJson<DepartmentRecordCounts>(countsUrl, { ttlMs: 10_000, force });
+        // Kick off drilldown ledger in parallel, but unlock KPIs & charts as soon as fast aggregate counts settle
+        const ledgerPromise = includeLedger
+          ? cachedFetchJson<{ records?: DrillDownRecord[] }>(ledgerUrl, { ttlMs: 10_000, force })
+          : Promise.resolve(null);
 
+        const [gradeData, countsData] = await Promise.all([gradePromise, countsPromise]);
         if (!isMounted) return;
         setGradeCounts(gradeData);
         setDepartmentCounts(countsData);
-        if (ledgerJson) {
+        setLoading(false);
+
+        const ledgerJson = await ledgerPromise;
+        if (isMounted && ledgerJson) {
           setDepartmentLedgerRows(Array.isArray(ledgerJson.records) ? ledgerJson.records : []);
         }
       } catch (err) {
@@ -1720,7 +1737,7 @@ export default function DepartmentDashboardShell({
                       <span>Records will chart automatically once logged in {deptTitle}.</span>
                     </div>
                   ) : (
-                    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={185}>
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={185} initialDimension={{ width: 420, height: 185 }}>
                       <BarChart
                         accessibilityLayer={false}
                         data={categoryBarData}
@@ -1801,7 +1818,7 @@ export default function DepartmentDashboardShell({
                       <span>No Minor, Major, or Grave violation trends recorded.</span>
                     </div>
                   ) : (
-                    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={185}>
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={185} initialDimension={{ width: 420, height: 185 }}>
                       <BarChart
                         accessibilityLayer={false}
                         data={resolvedSeverityChartData}

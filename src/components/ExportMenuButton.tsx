@@ -61,6 +61,8 @@ export default function ExportMenuButton({
     setBusyFormat(fmt);
     try {
       await handler();
+    } catch (error) {
+      console.error("Tabular export failed:", error);
     } finally {
       setBusyFormat(null);
     }

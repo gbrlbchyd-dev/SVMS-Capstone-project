@@ -106,7 +106,7 @@ export default function AppRoutes() {
       <Route path="/jh_investigation" element={<JuniorHighRoute activeHref="/jh_investigation"><JhInvestigation /></JuniorHighRoute>} />
       <Route path="/jh_resolved" element={<JuniorHighRoute activeHref="/jh_resolved"><ResolvedCasesWorkspace role="junior-high" /></JuniorHighRoute>} />
       <Route path="/jh_good_moral" element={<JuniorHighRoute activeHref="/jh_good_moral"><GoodMoralWorkspace role="junior-high" /></JuniorHighRoute>} />
-      <Route path="/jh_investigation-report" element={<JuniorHighRoute activeHref="/jh_investigation-report"><JhInvestigationReport /></JuniorHighRoute>} />
+      <Route path="/jh_investigation-report/:caseId?" element={<JuniorHighRoute activeHref="/jh_investigation-report"><JhInvestigationReport /></JuniorHighRoute>} />
       <Route path="/junior_high" element={<JuniorHighRoute activeHref="/junior_high"><JhDepartment /></JuniorHighRoute>} />
       <Route path="/jh_handbook" element={<JuniorHighRoute activeHref="/jh_handbook"><JhHandbook /></JuniorHighRoute>} />
       <Route path="/jh_profile" element={<JuniorHighRoute activeHref="/jh_profile"><JhProfile /></JuniorHighRoute>} />
@@ -205,7 +205,7 @@ export default function AppRoutes() {
       <Route path="/investigation_elem" element={<ElementaryRoute><ElementaryInvestigation /></ElementaryRoute>} />
       <Route path="/resolved_elem" element={<ElementaryRoute><ResolvedCasesWorkspace role="elementary" /></ElementaryRoute>} />
       <Route path="/good_moral_elem" element={<ElementaryRoute><GoodMoralWorkspace role="elementary" /></ElementaryRoute>} />
-      <Route path="/reportinvestigation_elem" element={<ElementaryRoute><ElementaryInvestigationReport /></ElementaryRoute>} />
+      <Route path="/reportinvestigation_elem/:caseId?" element={<ElementaryRoute><ElementaryInvestigationReport /></ElementaryRoute>} />
       <Route path="/complain_elem" element={<ElementaryRoute><ElementaryComplaintForm /></ElementaryRoute>} />
       <Route path="/handbook_elem" element={<ElementaryRoute><ElementaryHandbook /></ElementaryRoute>} />
       <Route path="/profile_elem" element={<ElementaryRoute><ElementaryProfile /></ElementaryRoute>} />

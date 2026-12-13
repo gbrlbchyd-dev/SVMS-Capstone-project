@@ -12,11 +12,32 @@ export interface AcademicPeriodResponse {
 }
 
 const ACADEMIC_PERIOD_TTL_MS = 8_000;
+const ACADEMIC_PERIOD_SWR_MS = 300_000;
 const academicPeriodTtlCache = new Map<string, { data: AcademicPeriodResponse; timestamp: number }>();
 const inFlightAcademicPeriodRequests = new Map<string, Promise<AcademicPeriodResponse>>();
 let archiveSummaryTtlCache: { data: AcademicYearArchiveSummaryResponse; timestamp: number } | null = null;
 let inFlightArchiveSummaryRequest: Promise<AcademicYearArchiveSummaryResponse> | null = null;
 let academicPeriodCacheGeneration = 0;
+
+export function peekAcademicPeriod(department?: string): AcademicPeriodResponse | null {
+  const cacheKey = getAcademicPeriodCacheKey(department);
+  const cached = academicPeriodTtlCache.get(cacheKey);
+  if (!cached) return null;
+  if (Date.now() - cached.timestamp > ACADEMIC_PERIOD_SWR_MS) {
+    academicPeriodTtlCache.delete(cacheKey);
+    return null;
+  }
+  return cached.data;
+}
+
+export function peekAcademicYearArchiveSummary(): AcademicYearArchiveSummaryResponse | null {
+  if (!archiveSummaryTtlCache) return null;
+  if (Date.now() - archiveSummaryTtlCache.timestamp > ACADEMIC_PERIOD_SWR_MS) {
+    archiveSummaryTtlCache = null;
+    return null;
+  }
+  return archiveSummaryTtlCache.data;
+}
 
 export function invalidateAcademicPeriodCache(): void {
   academicPeriodCacheGeneration += 1;

@@ -1,5 +1,6 @@
 import http from "node:http";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawn, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -85,14 +86,31 @@ async function main() {
     );
   }
 
-  // 3. Start Fresh Backend Server Instance for Integration Testing
+  // 3. Start Fresh Backend Server Instance for Integration Testing (Isolated DB Copy)
   let spawnedServer = null;
+  let isolatedTmpDir = null;
   const alreadyRunning = await isBackendUp();
   if (!alreadyRunning) {
+    isolatedTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "svms-diag-"));
+    const tmpDbPath = path.join(isolatedTmpDir, "sqlite.db");
+    const tmpEvidenceDir = path.join(isolatedTmpDir, "evidences");
+    const tmpHandbookDir = path.join(isolatedTmpDir, "handbooks");
+    fs.mkdirSync(tmpEvidenceDir, { recursive: true });
+    fs.mkdirSync(tmpHandbookDir, { recursive: true });
+    for (const suffix of ["", "-wal", "-shm"]) {
+      const src = path.join(ROOT, "db", `sqlite.db${suffix}`);
+      if (fs.existsSync(src)) fs.copyFileSync(src, `${tmpDbPath}${suffix}`);
+    }
     console.log(`\nStarting fresh SVMS backend server on ${BASE_URL} for integration testing...`);
     spawnedServer = spawn(process.execPath, [path.join(ROOT, "server.js")], {
       cwd: ROOT,
-      env: { ...process.env, PORT: String(PORT) },
+      env: {
+        ...process.env,
+        PORT: String(PORT),
+        SVMS_DB_PATH: tmpDbPath,
+        SVMS_EVIDENCE_DIR: tmpEvidenceDir,
+        SVMS_HANDBOOK_DIR: tmpHandbookDir,
+      },
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
@@ -217,6 +235,10 @@ async function main() {
           spawnedServer.kill("SIGTERM");
         }
       } catch { }
+    }
+    if (isolatedTmpDir) {
+      await new Promise((r) => setTimeout(r, 200));
+      try { fs.rmSync(isolatedTmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
     }
   }
 

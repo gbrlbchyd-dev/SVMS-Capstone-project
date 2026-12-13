@@ -1052,6 +1052,11 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
       } catch (err) {
         if (!cancelled) {
           console.warn("Complaint API unavailable, using fallback:", err);
+          setToastMessage(
+            err instanceof Error
+              ? `Could not load complaint from server (${err.message}). Showing offline sample preview.`
+              : "Could not load complaint from server. Showing offline sample preview.",
+          );
           const fallback = buildSampleComplaintSummary(selectedComplaintId || "1", config.roleLabel);
           setSummary(fallback);
           const fallbackFormData: FormDataState = {
@@ -1706,7 +1711,20 @@ export default function InvestigationReportWorkspace({ role }: InvestigationRepo
                                 );
                               })()}
                             </div>
-                            <SummaryGridItem label="Date Filed" value={summary.dateFiled} />
+                            <SummaryGridItem
+                              label="Date Filed"
+                              value={(() => {
+                                const raw = String(summary.dateFiled || "").trim();
+                                if (!raw) return "—";
+                                const parsed = new Date(raw);
+                                if (Number.isNaN(parsed.getTime())) return raw.slice(0, 10);
+                                return parsed.toLocaleDateString("en-US", {
+                                  month: "short",
+                                  day: "numeric",
+                                  year: "numeric",
+                                });
+                              })()}
+                            />
                             <SummaryGridItem label="Nature of Complaint" value={summary.incident.natureOfComplaint} />
                             <SummaryGridItem label="Incident Date" value={summary.incident.dateOfIncident} />
                             <SummaryGridItem label="Incident Time" value={summary.incident.timeOfIncident} />

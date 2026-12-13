@@ -11,7 +11,7 @@ import {
   inferStrandFromSection,
   isSeniorHighDepartment,
 } from "../lib/shsStrands";
-import { cachedFetchJson } from "../lib/fetchCache";
+import { cachedFetchJson, peekCachedJson } from "../lib/fetchCache";
 import { createVisibilityRefreshGuard } from "../lib/refreshGuard";
 import { loadAcademicPeriod } from "../lib/academicPeriod";
 import { buildAcademicYearMonthlySeries } from "../lib/academicMonthRange";
@@ -199,6 +199,25 @@ const DEFAULT_METRICS: DashboardMetrics = {
   genderCounts: { Male: 0, Female: 0, Unspecified: 0 },
   recordCounts: { victims: 0, witnesses: 0, complaints: 0, violations: 0, violators: 0 },
 };
+
+function mergeDashboardMetrics(m?: Partial<DashboardMetrics> | null): DashboardMetrics {
+  if (!m) return DEFAULT_METRICS;
+  return {
+    ...DEFAULT_METRICS,
+    ...m,
+    byYear: { ...DEFAULT_METRICS.byYear, ...(m.byYear || {}) },
+    trend: m.trend || [],
+    departmentEnrolledCounts: {
+      ...(DEFAULT_METRICS.departmentEnrolledCounts || { Elementary: 0, "Junior High": 0, "Senior High": 0, College: 0 }),
+      ...(m.departmentEnrolledCounts || {}),
+    },
+    violatingStudentCounts: { ...DEFAULT_METRICS.violatingStudentCounts, ...(m.violatingStudentCounts || {}) },
+    recordedViolationCounts: { ...DEFAULT_METRICS.recordedViolationCounts, ...(m.recordedViolationCounts || {}) },
+    totalStudents: typeof m.totalStudents === "number" ? m.totalStudents : DEFAULT_METRICS.totalStudents,
+    genderCounts: { ...DEFAULT_METRICS.genderCounts, ...(m.genderCounts || {}) },
+    recordCounts: { ...DEFAULT_METRICS.recordCounts, ...(m.recordCounts || {}) },
+  };
+}
 
 // ─── CSS ──────────────────────────────────────────────────────────────────────
 
@@ -2101,7 +2120,7 @@ function OverallView({
                 </div>
               </div>
               <div className="chart-inner">
-                <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 0, height: 220 }}>
+                <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 480, height: 220 }}>
                   <BarChart
                     accessibilityLayer={false}
                     data={offenseMetrics.deptMatrix}
@@ -2142,7 +2161,7 @@ function OverallView({
                     <span>Victims, witnesses, complaints, and violators will appear once logged.</span>
                   </div>
                 ) : (
-                  <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 0, height: 220 }}>
+                  <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 480, height: 220 }}>
                     <BarChart accessibilityLayer={false} data={allBarData} margin={{ top: 22, right: 12, left: -24, bottom: 0 }}>
                       <CartesianGrid stroke="#edf2f7" vertical={false} />
                       <XAxis dataKey="dept" interval={0} tick={{ fontSize: 12, fill: "#475569", fontWeight: 500 }} axisLine={{ stroke: "#e2e8f0" }} tickLine={false} />
@@ -2331,13 +2350,29 @@ export default function Dashboard() {
     : "";
   const [selectedDept, setSelectedDept] = useState<DeptKey>("All Departments");
   const [caseStatusScope, setCaseStatusScope] = useState<CaseStatusScope>("all");
-  const [dashboardMetrics, setDashboardMetrics] = useState<DashboardMetrics>(DEFAULT_METRICS);
-  const [violationTrend, setViolationTrend] = useState(
-    DASHBOARD_YEARS.map((y) => ({ year: y, total: 0 })),
+
+  const initialMetricsUrl = (() => {
+    const p = new URLSearchParams();
+    if (yearCtx.selectedSchoolYear) p.set("school_year", yearCtx.selectedSchoolYear);
+    p.set("status_scope", caseStatusScope);
+    return `/api/dashboard/metrics?${p.toString()}`;
+  })();
+  const initialViolationsUrl = `/api/violations?include_complaints=true${schoolYearQuery}`;
+  const initialCachedMetrics = peekCachedJson<Partial<DashboardMetrics>>(initialMetricsUrl);
+  const initialCachedViolations = peekCachedJson<DashboardViolationRow[]>(initialViolationsUrl);
+
+  const [dashboardMetrics, setDashboardMetrics] = useState<DashboardMetrics>(() =>
+    mergeDashboardMetrics(initialCachedMetrics),
   );
-  const [rawViolationRows, setRawViolationRows] = useState<DashboardViolationRow[] | null>(null);
-  const [metricsLoaded, setMetricsLoaded] = useState(false);
-  const [violationsLoaded, setViolationsLoaded] = useState(false);
+  const [violationTrend, setViolationTrend] = useState(() =>
+    initialCachedMetrics?.trend?.length
+      ? initialCachedMetrics.trend
+      : DASHBOARD_YEARS.map((y) => ({ year: y, total: 0 })),
+  );
+  const [rawViolationRows, setRawViolationRows] = useState<DashboardViolationRow[] | null>(() =>
+    Array.isArray(initialCachedViolations) ? initialCachedViolations : null,
+  );
+  const [metricsLoaded, setMetricsLoaded] = useState<boolean>(() => Boolean(initialCachedMetrics));
   const [configuredSpan, setConfiguredSpan] = useState<{ startMonth: string; endMonth: string }>({
     startMonth: "August",
     endMonth: "June",
@@ -2484,21 +2519,7 @@ export default function Dashboard() {
           ttlMs: 10_000,
           force,
         });
-        const metrics: DashboardMetrics = {
-          ...DEFAULT_METRICS,
-          ...m,
-          byYear: { ...DEFAULT_METRICS.byYear, ...(m.byYear || {}) },
-          trend: m.trend || [],
-          departmentEnrolledCounts: {
-            ...(DEFAULT_METRICS.departmentEnrolledCounts || { Elementary: 0, "Junior High": 0, "Senior High": 0, College: 0 }),
-            ...(m.departmentEnrolledCounts || {}),
-          },
-          violatingStudentCounts: { ...DEFAULT_METRICS.violatingStudentCounts, ...(m.violatingStudentCounts || {}) },
-          recordedViolationCounts: { ...DEFAULT_METRICS.recordedViolationCounts, ...(m.recordedViolationCounts || {}) },
-          totalStudents: typeof m.totalStudents === "number" ? m.totalStudents : DEFAULT_METRICS.totalStudents,
-          genderCounts: { ...DEFAULT_METRICS.genderCounts, ...(m.genderCounts || {}) },
-          recordCounts: { ...DEFAULT_METRICS.recordCounts, ...(m.recordCounts || {}) },
-        };
+        const metrics = mergeDashboardMetrics(m);
         setDashboardMetrics(metrics);
         if (Array.isArray(metrics.trend) && metrics.trend.length > 0) {
           setViolationTrend(metrics.trend);
@@ -2550,8 +2571,6 @@ export default function Dashboard() {
           error instanceof Error ? error.message : "Failed to load total violations.",
         );
         console.error("Total violations fetch error:", error);
-      } finally {
-        if (!controller.signal.aborted) setViolationsLoaded(true);
       }
     };
 
@@ -2611,19 +2630,24 @@ export default function Dashboard() {
     };
   }, [yearCtx.activeSchoolYear, yearCtx.isAllYears, yearCtx.selectedSchoolYear, yearCtx.yearsSummary]);
 
+  const activeGradeUrl =
+    selectedDept === "All Departments"
+      ? ""
+      : `/api/dashboard/grade-counts?department=${encodeURIComponent(selectedDept)}${schoolYearQuery}&status_scope=${encodeURIComponent(caseStatusScope)}`;
+  const peekedGradeCounts = activeGradeUrl ? peekCachedJson<GradeCountMap>(activeGradeUrl) : null;
+
   useEffect(() => {
-    if (selectedDept === "All Departments") return;
+    if (!activeGradeUrl) return;
 
     const controller = new AbortController();
     const fetchGradeCounts = async () => {
-      setLoadingGradeCounts(true);
-      setGradeCountsError(null);
       try {
-        const data = await cachedFetchJson<GradeCountMap>(
-          `/api/dashboard/grade-counts?department=${encodeURIComponent(selectedDept)}${schoolYearQuery}&status_scope=${encodeURIComponent(caseStatusScope)}`,
-          { ttlMs: 10_000, init: { signal: controller.signal } },
-        );
+        const data = await cachedFetchJson<GradeCountMap>(activeGradeUrl, {
+          ttlMs: 10_000,
+          init: { signal: controller.signal },
+        });
         setGradeCounts(data);
+        setGradeCountsError(null);
       } catch (error) {
         if (!(error instanceof Error && error.name === "AbortError")) {
           setGradeCountsError((error as Error).message || "Failed to load grade counts.");
@@ -2634,18 +2658,21 @@ export default function Dashboard() {
       }
     };
 
-    const timer = window.setTimeout(() => {
-      void fetchGradeCounts();
-    }, 0);
+    void fetchGradeCounts();
     return () => {
-      window.clearTimeout(timer);
       controller.abort();
     };
-  }, [selectedDept, schoolYearQuery, caseStatusScope]);
+  }, [activeGradeUrl]);
 
-  const visibleGradeCounts = selectedDept === "All Departments" ? {} : gradeCounts;
+  const visibleGradeCounts =
+    selectedDept === "All Departments"
+      ? {}
+      : Object.keys(gradeCounts).length > 0
+        ? gradeCounts
+        : peekedGradeCounts || {};
   const visibleGradeCountsError = selectedDept === "All Departments" ? null : gradeCountsError;
-  const visibleLoadingGradeCounts = selectedDept !== "All Departments" && loadingGradeCounts;
+  const visibleLoadingGradeCounts =
+    selectedDept !== "All Departments" && !peekedGradeCounts && loadingGradeCounts;
 
   const headingLabel = isFiltered ? `${selectedDept} Dashboard` : "Dashboard Overview";
 
@@ -3094,7 +3121,7 @@ export default function Dashboard() {
                     activeCount={activeViolationsCount}
                     resolvedCount={resolvedViolationsCount}
                     caseStatusScope={caseStatusScope}
-                    ready={metricsLoaded && violationsLoaded}
+                    ready={metricsLoaded}
                     violationTrend={dashboardMetrics.trend.length ? dashboardMetrics.trend : violationTrend}
                     violationRows={violationRows}
                     schoolYear={yearCtx.selectedSchoolYear || yearCtx.activeSchoolYear}

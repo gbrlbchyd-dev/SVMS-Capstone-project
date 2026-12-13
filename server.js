@@ -4043,6 +4043,24 @@ const buildComplaintDepartmentPredicate = (
   )`;
 };
 
+const subAdminCanAccessComplaint = async (complaintId, department) => {
+  const lowerDeptValues = getLowerDepartmentFilterValues(
+    normalizeDepartmentValue(department) || department,
+  );
+  if (!lowerDeptValues.length) return false;
+  const params = [complaintId];
+  const deptPredicate = buildComplaintDepartmentPredicate(lowerDeptValues, params, "c", "s");
+  const match = await getAsync(
+    `SELECT 1 AS allowed
+     FROM complaints c
+     LEFT JOIN students s ON s.student_id = c.student_id
+     WHERE c.complaint_id = ? AND ${deptPredicate}
+     LIMIT 1`,
+    params,
+  );
+  return Boolean(match);
+};
+
 const canonicalizeStoredDepartmentNames = async () => {
   const targets = [
     { table: "students", column: "department" },
@@ -4487,7 +4505,7 @@ app.use("/api", async (req, res, next) => {
       const allowedPrefixes = [
         "/logout", "/auth/recovery", "/auth/2fa", "/auth/sessions", "/profile", "/activity-logs", "/academic-period", "/students",
         "/assigned-officers", "/violations", "/complaints", "/investigations",
-        "/violation-types", "/dashboard/", "/complaint-evidence", "/handbook", "/notifications",
+        "/violation-types", "/dashboard/", "/complaint-evidence", "/handbook", "/notifications", "/calendar", "/pdf-verifications",
       ];
       const isAllowedReadSignatory = method === "GET" && path === "/super-admin/signatory";
       if (path === "/dashboard/metrics") {
@@ -4702,6 +4720,11 @@ app.post("/api/auth/enroll", async (req, res) => {
     if (!challenge || matchedStep === null) {
       return res.status(401).json({ error: "The setup code is invalid or this setup has expired." });
     }
+    const roleLen = await getRecoveryKeyLengthForRole(challenge.account_type);
+    const enrollLenCheck = normalizeRecoveryKeyLength(req.body?.recoveryKeyLength ?? req.body?.keyLength, roleLen);
+    if (!enrollLenCheck.valid) {
+      return res.status(400).json({ error: `Recovery key length must be between ${MIN_RECOVERY_KEY_LENGTH} and ${MAX_RECOVERY_KEY_LENGTH} characters.` });
+    }
     const tableName = challenge.account_type === "admin" ? "admin" : "sub_admin";
     await runAsync(
       `UPDATE ${tableName} SET two_factor_enabled = 1, totp_secret = ?, last_totp_step = ? WHERE id = ?`,
@@ -4709,11 +4732,6 @@ app.post("/api/auth/enroll", async (req, res) => {
     );
     await runAsync("DELETE FROM auth_challenges WHERE challenge_hash = ?", [challengeHash]);
     await runAsync("DELETE FROM recovery_codes WHERE account_type = ? AND account_id = ?", [challenge.account_type, challenge.account_id]);
-    const roleLen = await getRecoveryKeyLengthForRole(challenge.account_type);
-    const enrollLenCheck = normalizeRecoveryKeyLength(req.body?.recoveryKeyLength ?? req.body?.keyLength, roleLen);
-    if (!enrollLenCheck.valid) {
-      return res.status(400).json({ error: `Recovery key length must be between ${MIN_RECOVERY_KEY_LENGTH} and ${MAX_RECOVERY_KEY_LENGTH} characters.` });
-    }
     const recoveryCodes = createRecoveryCodes({ keyLength: enrollLenCheck.value });
     for (const recoveryCode of recoveryCodes) {
       await runAsync(
@@ -5877,11 +5895,24 @@ app.put("/api/admin-users/:id", async (req, res) => {
     }
 
     const { username, full_name, role, contact, address, profile, email } = req.body;
+    const normalizedUsername = typeof username === "string" ? username.trim() : "";
+    const normalizedFullName = typeof full_name === "string" ? full_name.trim() : "";
+    const normalizedEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+    if (!normalizedUsername || !normalizedFullName || !normalizedEmail || !normalizedEmail.includes("@")) {
+      return res.status(400).json({ error: "Valid username, full name, and email are required." });
+    }
     const normalizedContact = normalizeContactNumberInput(contact);
     if (!normalizedContact.valid) {
       return res.status(400).json({
         error: `Contact number must contain up to ${CONTACT_NUMBER_MAX_DIGITS} digits only.`,
       });
+    }
+    const duplicateSubAdmin = await getAsync(
+      "SELECT id FROM sub_admin WHERE (username = ? OR LOWER(TRIM(email)) = ?) AND id != ? LIMIT 1",
+      [normalizedUsername, normalizedEmail, id],
+    );
+    if (duplicateSubAdmin) {
+      return res.status(409).json({ error: "Another Sub-Admin account already uses that username or email." });
     }
     const sql = `
       UPDATE sub_admin
@@ -5890,13 +5921,13 @@ app.put("/api/admin-users/:id", async (req, res) => {
     `;
 
     const { changes } = await runAsync(sql, [
-      username,
-      full_name,
+      normalizedUsername,
+      normalizedFullName,
       role || "",
       normalizedContact.value || "",
       address || "",
       profile || "",
-      String(email).trim().toLowerCase(),
+      normalizedEmail,
       id,
     ]);
 
@@ -5918,8 +5949,12 @@ app.put("/api/admin-users/:id", async (req, res) => {
     );
     res.json({ ...updatedUser, account: updatedUser });
   } catch (error) {
+    const msg = error instanceof Error ? error.message : "Failed to update admin user.";
+    if (/UNIQUE constraint failed/i.test(msg)) {
+      return res.status(409).json({ error: "Another Sub-Admin account already uses that username or email." });
+    }
     console.error("/api/admin-users PUT failed:", error);
-    res.status(500).json({ error: error instanceof Error ? error.message : "Failed to update admin user." });
+    res.status(500).json({ error: msg });
   }
 });
 
@@ -11397,7 +11432,23 @@ app.post("/api/admin/backup/restore-encrypted", async (req, res) => {
           try { fs.unlinkSync(walFile); } catch { /* ignore */ }
         }
       }
-      await reopenActiveDatabase();
+      try {
+        await reopenActiveDatabase();
+        tableColumnCache.clear();
+        await initializeDatabase();
+      } catch (reopenError) {
+        if (fs.existsSync(safetyCopyPath)) {
+          try {
+            fs.copyFileSync(safetyCopyPath, DB_PATH);
+            for (const suffix of ["-wal", "-shm"]) {
+              const walFile = `${DB_PATH}${suffix}`;
+              if (fs.existsSync(walFile)) fs.unlinkSync(walFile);
+            }
+            await reopenActiveDatabase();
+          } catch { /* preserve original error */ }
+        }
+        throw reopenError;
+      }
       bumpDbReadEpoch();
     } finally {
       if (fs.existsSync(stagingPath)) {
@@ -12469,9 +12520,14 @@ app.post("/api/complaints", (req, res, next) => {
   });
 }, async (req, res) => {
   try {
-    const payload = req.body?.data && typeof req.body.data === "string"
-      ? JSON.parse(req.body.data)
-      : req.body;
+    let payload = req.body;
+    if (req.body?.data && typeof req.body.data === "string") {
+      try {
+        payload = JSON.parse(req.body.data);
+      } catch {
+        return res.status(400).json({ error: "Invalid complaint JSON payload." });
+      }
+    }
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
       return res.status(400).json({ error: "Complaint data is required." });
     }
@@ -13110,7 +13166,7 @@ app.post("/api/complaints", (req, res, next) => {
         .replace(/[\u0000-\u001f\u007f]/g, "")
         .slice(0, 255) || "evidence";
       const fileSha256 = crypto.createHash("sha256").update(file.buffer).digest("hex");
-      const diskFileName = `complaint - ${complaintResult.lastID} -ev - ${crypto.randomUUID()}${extension} `;
+      const diskFileName = `complaint-${complaintResult.lastID}-ev-${crypto.randomUUID()}${extension}`;
       if (!fs.existsSync(EVIDENCE_STORAGE_DIR)) {
         fs.mkdirSync(EVIDENCE_STORAGE_DIR, { recursive: true });
       }
@@ -13163,7 +13219,7 @@ app.post("/api/complaints", (req, res, next) => {
        WHERE c.complaint_id = ? `,
       [complaintResult.lastID],
     );
-    res.status(201).json({ ...saved[0], evidence_files: savedEvidenceFiles });
+    res.status(201).json({ ...normalizeComplaintRecord(saved[0]), evidence_files: savedEvidenceFiles });
   } catch (error) {
     console.error("/api/complaints POST failed:", error);
     res.status(error?.statusCode || 500).json({
@@ -13194,18 +13250,14 @@ app.post("/api/complaints/:complaintId/evidence", (req, res, next) => {
       return res.status(400).json({ error: "A valid complaint ID is required." });
     }
     const complaint = await getAsync(
-      `SELECT c.complainant_department, s.department AS student_department
-       FROM complaints c
-       LEFT JOIN students s ON s.student_id = c.student_id
-       WHERE c.complaint_id = ? `,
-        [complaintId],
+      `SELECT complaint_id FROM complaints WHERE complaint_id = ?`,
+      [complaintId],
     );
-  if (!complaint) return res.status(404).json({ error: "Complaint not found." });
-  const department = complaint.student_department || complaint.complainant_department;
-  if (req.auth.accountType === "sub_admin"
-    && departmentGroup(department) !== departmentGroup(req.auth.department)) {
-    return res.status(403).json({ error: "You can only add evidence to complaints in your assigned department." });
-  }
+    if (!complaint) return res.status(404).json({ error: "Complaint not found." });
+    if (req.auth.accountType === "sub_admin"
+      && !(await subAdminCanAccessComplaint(complaintId, req.auth.department))) {
+      return res.status(403).json({ error: "You can only add evidence to complaints in your assigned department." });
+    }
 
   const evidenceFiles = Array.isArray(req.files) ? req.files : [];
   if (evidenceFiles.some((file) => !hasValidEvidenceSignature(file))) {
@@ -13221,7 +13273,7 @@ app.post("/api/complaints/:complaintId/evidence", (req, res, next) => {
       .replace(/[\u0000-\u001f\u007f]/g, "")
       .slice(0, 255) || "evidence";
     const fileSha256 = crypto.createHash("sha256").update(file.buffer).digest("hex");
-    const diskFileName = `complaint - ${complaintId} -ev - ${crypto.randomUUID()}${extension} `;
+    const diskFileName = `complaint-${complaintId}-ev-${crypto.randomUUID()}${extension}`;
     if (!fs.existsSync(EVIDENCE_STORAGE_DIR)) {
       fs.mkdirSync(EVIDENCE_STORAGE_DIR, { recursive: true });
     }
@@ -13326,7 +13378,7 @@ app.get("/api/complaint-evidence/:evidenceId", async (req, res) => {
         return res.status(403).json({ error: "You can only access evidence for your assigned department." });
       }
     } else if (req.auth.accountType === "sub_admin"
-      && departmentGroup(evidence.student_department || evidence.complainant_department) !== departmentGroup(req.auth.department)) {
+      && !(await subAdminCanAccessComplaint(evidence.complaint_id, req.auth.department))) {
       return res.status(403).json({ error: "You can only access evidence for your assigned department." });
     }
 
@@ -13376,7 +13428,7 @@ app.delete("/api/complaint-evidence/:evidenceId", async (req, res) => {
     );
     if (!evidence) return res.status(404).json({ error: "Evidence file not found." });
     if (req.auth.accountType === "sub_admin"
-      && departmentGroup(evidence.student_department || evidence.complainant_department) !== departmentGroup(req.auth.department)) {
+      && !(await subAdminCanAccessComplaint(evidence.complaint_id, req.auth.department))) {
       return res.status(403).json({ error: "You can only delete evidence for your assigned department." });
     }
 
@@ -15129,21 +15181,21 @@ app.get("/api/investigations", async (req, res) => {
       isAllYears: false,
       isArchivedView: false,
     };
-    const departmentValues = req.auth.accountType === "sub_admin"
-      ? getDepartmentFilterValues(req.auth.department)
+    const lowerDepartmentValues = req.auth.accountType === "sub_admin"
+      ? getLowerDepartmentFilterValues(normalizeDepartmentValue(req.auth.department) || req.auth.department)
       : [];
     const whereClauses = [];
     const params = [];
     const syClause = buildSchoolYearClause("investigations", schoolYearCtx, params);
     whereClauses.push(syClause);
-    if (departmentValues.length) {
+    if (lowerDepartmentValues.length) {
+      const deptPredicate = buildComplaintDepartmentPredicate(lowerDepartmentValues, params, "c", "s");
       whereClauses.push(`EXISTS(
-    SELECT 1 FROM complaints c
+        SELECT 1 FROM complaints c
         LEFT JOIN students s ON s.student_id = c.student_id
         WHERE c.complaint_id = investigations.complaint_id
-          AND COALESCE(s.department, c.complainant_department) IN(${departmentValues.map(() => "?").join(", ")})
-  )`);
-      params.push(...departmentValues);
+          AND ${deptPredicate}
+      )`);
     }
     const whereClause = whereClauses.length ? `WHERE ${whereClauses.join(" AND ")} ` : "";
     const investigations = await allAsync(
@@ -15235,13 +15287,8 @@ app.post("/api/investigations", async (req, res) => {
       return res.status(400).json({ error: "A valid complaint_id is required." });
     }
     if (req.auth?.accountType === "sub_admin") {
-      const complaint = await getAsync(
-        `SELECT COALESCE(s.department, c.complainant_department) AS department
-         FROM complaints c LEFT JOIN students s ON s.student_id = c.student_id
-         WHERE c.complaint_id = ? `,
-        [complaintId],
-      );
-      if (!complaint || departmentGroup(complaint.department) !== departmentGroup(req.auth.department)) {
+      const canAccess = await subAdminCanAccessComplaint(complaintId, req.auth.department);
+      if (!canAccess) {
         return res.status(403).json({ error: "You can only investigate complaints in your assigned department." });
       }
     }
@@ -15526,13 +15573,8 @@ app.post("/api/complaints/:complaintId/appeal", async (req, res) => {
       return res.status(400).json({ error: "A valid complaint ID is required." });
     }
     if (req.auth?.accountType === "sub_admin") {
-      const complaint = await getAsync(
-        `SELECT COALESCE(s.department, c.complainant_department) AS department
-         FROM complaints c LEFT JOIN students s ON s.student_id = c.student_id
-         WHERE c.complaint_id = ? `,
-        [complaintId],
-      );
-      if (!complaint || departmentGroup(complaint.department) !== departmentGroup(req.auth.department)) {
+      const canAccess = await subAdminCanAccessComplaint(complaintId, req.auth.department);
+      if (!canAccess) {
         return res.status(403).json({ error: "You can only manage appeals in your assigned department." });
       }
     }
@@ -15631,14 +15673,10 @@ app.put("/api/investigations/:investigationId", async (req, res) => {
     }
     if (req.auth?.accountType === "sub_admin") {
       const record = await getAsync(
-        `SELECT COALESCE(s.department, c.complainant_department) AS department
-         FROM investigations i
-         LEFT JOIN complaints c ON c.complaint_id = i.complaint_id
-         LEFT JOIN students s ON s.student_id = c.student_id
-         WHERE i.investigation_id = ? `,
+        "SELECT complaint_id FROM investigations WHERE investigation_id = ?",
         [investigationId],
       );
-      if (!record || departmentGroup(record.department) !== departmentGroup(req.auth.department)) {
+      if (!record || !(await subAdminCanAccessComplaint(record.complaint_id, req.auth.department))) {
         return res.status(403).json({ error: "You can only modify investigations in your assigned department." });
       }
     }
@@ -18865,6 +18903,26 @@ if (fs.existsSync(distDir)) {
     res.sendFile(path.join(distDir, "index.html"));
   });
 }
+
+app.use((err, req, res, next) => {
+  if (res.headersSent) {
+    return next(err);
+  }
+  const msg = err instanceof Error ? err.message : "Unexpected server error.";
+  if (err?.type === "entity.parse.failed" || (err instanceof SyntaxError && "body" in err)) {
+    return res.status(400).json({ error: "Malformed JSON request body." });
+  }
+  if (err?.type === "entity.too.large" || err?.status === 413) {
+    return res.status(413).json({ error: "Request payload exceeds the maximum allowed size." });
+  }
+  if (/Origin is not allowed/i.test(msg)) {
+    return res.status(403).json({ error: msg });
+  }
+  console.error("Unhandled Express error:", err);
+  return res.status(err?.statusCode || err?.status || 500).json({
+    error: req.path.startsWith("/api") ? msg : "Internal server error.",
+  });
+});
 
 const PORT = process.env.PORT || 5175;
 initializeDatabase()

@@ -29,7 +29,6 @@ import {
   isSeniorHighDepartment,
 } from "../lib/shsStrands";
 import { FloatingPopupToast, PopupAlertBanner, type PopupKind } from "../components/PopupSystem";
-import StudentDatabaseImportModal from "../components/StudentDatabaseImportModal";
 import TablePagination from "../components/TablePagination";
 import UnifiedSelect from "../components/UnifiedSelect";
 import {
@@ -324,7 +323,6 @@ export default function DepartmentRosterWorkspace({
   const [isDownloading, setIsDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState("");
   const [toastNotice, setToastNotice] = useState<{ kind: PopupKind; title?: string; message: string } | null>(null);
-  const [showImportModal, setShowImportModal] = useState(false);
   const [rosterViewMode, setRosterViewMode] = useState<"violations" | "resolved" | "all">("violations");
   const [refreshTick, setRefreshTick] = useState(0);
   const deptTabRefs = useRef<Array<HTMLAnchorElement | null>>([]);
@@ -720,38 +718,54 @@ export default function DepartmentRosterWorkspace({
 
   const handleExportCsv = async () => {
     if (loading || sortedStudents.length === 0) return;
-    const { exportOfficialCsv } = await import("../lib/officialTabularExport");
-    await exportOfficialCsv(await buildRosterTabularPayload("csv"));
+    try {
+      const { exportOfficialCsv } = await import("../lib/officialTabularExport");
+      await exportOfficialCsv(await buildRosterTabularPayload("csv"));
 
-    void logActivity({
-      action: "download",
-      performed_by: localStorage.getItem("username") || (roleScope === "super-admin" ? "Super_Admin" : "Sub_Admin"),
-      affected: `${department} Department`,
-      detail: `Exported ${department} roster CSV (${sortedStudents.length} record(s))`,
-    });
-    setToastNotice({
-      kind: "success",
-      title: "CSV Export Ready",
-      message: `Exported ${department} roster (${sortedStudents.length} record(s)) in official MFMC CSV format.`,
-    });
+      void logActivity({
+        action: "download",
+        performed_by: localStorage.getItem("username") || (roleScope === "super-admin" ? "Super_Admin" : "Sub_Admin"),
+        affected: `${department} Department`,
+        detail: `Exported ${department} roster CSV (${sortedStudents.length} record(s))`,
+      });
+      setToastNotice({
+        kind: "success",
+        title: "CSV Export Ready",
+        message: `Exported ${department} roster (${sortedStudents.length} record(s)) in official MFMC CSV format.`,
+      });
+    } catch (error) {
+      setToastNotice({
+        kind: "error",
+        title: "CSV Export Failed",
+        message: error instanceof Error ? error.message : "Could not export department roster to CSV.",
+      });
+    }
   };
 
   const handleExportExcel = async () => {
     if (loading || sortedStudents.length === 0) return;
-    const { exportOfficialExcel } = await import("../lib/officialTabularExport");
-    await exportOfficialExcel(await buildRosterTabularPayload("xlsx"));
+    try {
+      const { exportOfficialExcel } = await import("../lib/officialTabularExport");
+      await exportOfficialExcel(await buildRosterTabularPayload("xlsx"));
 
-    void logActivity({
-      action: "download",
-      performed_by: localStorage.getItem("username") || (roleScope === "super-admin" ? "Super_Admin" : "Sub_Admin"),
-      affected: `${department} Department`,
-      detail: `Exported ${department} roster Excel workbook (${sortedStudents.length} record(s))`,
-    });
-    setToastNotice({
-      kind: "success",
-      title: "Excel Export Ready",
-      message: `Exported ${department} roster (${sortedStudents.length} record(s)) in official MFMC Excel format.`,
-    });
+      void logActivity({
+        action: "download",
+        performed_by: localStorage.getItem("username") || (roleScope === "super-admin" ? "Super_Admin" : "Sub_Admin"),
+        affected: `${department} Department`,
+        detail: `Exported ${department} roster Excel workbook (${sortedStudents.length} record(s))`,
+      });
+      setToastNotice({
+        kind: "success",
+        title: "Excel Export Ready",
+        message: `Exported ${department} roster (${sortedStudents.length} record(s)) in official MFMC Excel format.`,
+      });
+    } catch (error) {
+      setToastNotice({
+        kind: "error",
+        title: "Excel Export Failed",
+        message: error instanceof Error ? error.message : "Could not export department roster to Excel.",
+      });
+    }
   };
 
   const resetFilters = () => {
@@ -1458,21 +1472,6 @@ export default function DepartmentRosterWorkspace({
           </div>
         </main>
       </div>
-
-      <StudentDatabaseImportModal
-        isOpen={showImportModal}
-        onClose={() => setShowImportModal(false)}
-        defaultDepartment={department}
-        onImportSuccess={(summary) => {
-          setRosterViewMode("all");
-          setRefreshTick((t) => t + 1);
-          setToastNotice({
-            kind: "success",
-            title: "Student Masterlist Synced",
-            message: `Imported ${summary.insertedCount} new and updated ${summary.updatedCount} existing record(s).`,
-          });
-        }}
-      />
 
       {toastNotice && (
         <FloatingPopupToast

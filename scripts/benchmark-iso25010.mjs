@@ -25,10 +25,11 @@ function toLikertRating(scorePercent) {
   return { numeric, label };
 }
 
-function runCommandCapture(cmd, args, timeoutMs = 120_000) {
+function runCommandCapture(cmd, args, timeoutMs = 120_000, extraEnv = null) {
   const t0 = performance.now();
   const res = spawnSync(cmd, args, {
     cwd: ROOT,
+    env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
     encoding: "utf8",
     timeout: timeoutMs,
     maxBuffer: 20 * 1024 * 1024,
@@ -61,7 +62,10 @@ function walkFiles(dir, exts, out = []) {
 async function run15kCapacityProbe() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "svms-iso-15k-"));
   const dbPath = path.join(tmpDir, "iso15k.sqlite.db");
-  fs.copyFileSync(path.join(ROOT, "db", "sqlite.db"), dbPath);
+  for (const suffix of ["", "-wal", "-shm"]) {
+    const src = path.join(ROOT, "db", `sqlite.db${suffix}`);
+    if (fs.existsSync(src)) fs.copyFileSync(src, `${dbPath}${suffix}`);
+  }
   const port = 5396;
   const baseUrl = `http://127.0.0.1:${port}`;
   let srv = null;
@@ -278,7 +282,22 @@ async function main() {
   const capJson = fs.existsSync(capReportPath) ? JSON.parse(fs.readFileSync(capReportPath, "utf8")) : { checks: [] };
 
   console.log("[4/6] Running Electron cold smoke startup probe...");
-  const smokeRes = runCommandCapture(String(electronBinaryPath), [".", "--smoke-test"], 60_000);
+  const smokeTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "svms-iso-smoke-"));
+  const smokeDbPath = path.join(smokeTmpDir, "sqlite.db");
+  const smokeEvidenceDir = path.join(smokeTmpDir, "evidences");
+  const smokeHandbookDir = path.join(smokeTmpDir, "handbooks");
+  fs.mkdirSync(smokeEvidenceDir, { recursive: true });
+  fs.mkdirSync(smokeHandbookDir, { recursive: true });
+  for (const suffix of ["", "-wal", "-shm"]) {
+    const src = path.join(ROOT, "db", `sqlite.db${suffix}`);
+    if (fs.existsSync(src)) fs.copyFileSync(src, `${smokeDbPath}${suffix}`);
+  }
+  const smokeRes = runCommandCapture(String(electronBinaryPath), [".", "--smoke-test"], 60_000, {
+    SVMS_DB_PATH: smokeDbPath,
+    SVMS_EVIDENCE_DIR: smokeEvidenceDir,
+    SVMS_HANDBOOK_DIR: smokeHandbookDir,
+  });
+  try { fs.rmSync(smokeTmpDir, { recursive: true, force: true }); } catch {}
   const smokeMatch = smokeRes.stdout.match(/SMOKE_TEST_REPORT:(\{.*\})/);
   const smokeJson = smokeMatch ? JSON.parse(smokeMatch[1]) : null;
 

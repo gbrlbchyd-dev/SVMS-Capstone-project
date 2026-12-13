@@ -1719,7 +1719,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                               </span>
                             </div>
                             <p className="ps-setting-desc">
-                              Upload or sync the student masterlist in any supported format (`.xlsx`, `.csv`, or spreadsheet paste) so student fields auto-fill across all forms.
+                              Upload or sync the student masterlist in any supported format (.xlsx, .csv, or spreadsheet paste) so student fields auto-fill across all forms.
                             </p>
                           </div>
                           <button
@@ -1742,7 +1742,7 @@ ${freshRecoveryKeys.map((k, idx) => `${idx + 1}. ${k}`).join("\n")}
                               </span>
                             </div>
                             <p className="ps-setting-desc">
-                              Download an encrypted backup copy of the system database, or verify and restore an existing `.svms-enc` backup file.
+                              Download an encrypted backup copy of the system database, or verify and restore an existing .svms-enc backup file.
                             </p>
                           </div>
                           <button

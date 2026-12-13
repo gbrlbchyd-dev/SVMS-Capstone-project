@@ -4,17 +4,24 @@ interface CacheEntry<T> {
 }
 
 const DEFAULT_TTL_MS = 8_000;
-const MAX_CLIENT_CACHE_ENTRIES = 16;
+const STALE_WHILE_REVALIDATE_MS = 300_000;
+const MAX_CLIENT_CACHE_ENTRIES = 24;
 const MAX_CACHED_ARRAY_ROWS = 4_000;
 const responseCache = new Map<string, CacheEntry<unknown>>();
 const inFlightRequests = new Map<string, Promise<unknown>>();
 let cacheGeneration = 0;
 
+function getUserScopedCacheKey(url: string): string {
+  return typeof window !== "undefined"
+    ? `${(sessionStorage.getItem("role") || "").trim()}|${(sessionStorage.getItem("username") || "").trim()}|${url}`
+    : url;
+}
+
 function setBoundedResponseCache<T>(key: string, data: T): void {
   if (Array.isArray(data) && data.length > MAX_CACHED_ARRAY_ROWS) return;
   const now = Date.now();
   for (const [k, entry] of responseCache.entries()) {
-    if (now - entry.timestamp >= DEFAULT_TTL_MS * 2) {
+    if (now - entry.timestamp >= STALE_WHILE_REVALIDATE_MS) {
       responseCache.delete(k);
     }
   }
@@ -71,6 +78,21 @@ if (typeof window !== "undefined") {
 }
 
 /**
+ * Returns the most recent cached JSON payload synchronously (Stale-While-Revalidate)
+ * when available within the SWR window so dashboards render immediately on mount.
+ */
+export function peekCachedJson<T>(url: string, maxAgeMs = STALE_WHILE_REVALIDATE_MS): T | null {
+  const scope = getUserScopedCacheKey(url);
+  const hit = responseCache.get(scope);
+  if (!hit) return null;
+  if (Date.now() - hit.timestamp > maxAgeMs) {
+    responseCache.delete(scope);
+    return null;
+  }
+  return hit.data as T;
+}
+
+/**
  * Deduplicates concurrent identical GET JSON requests and caches responses briefly
  * across route transitions so sidebars and widgets avoid redundant fetches.
  */
@@ -79,10 +101,7 @@ export async function cachedFetchJson<T>(
   options?: { ttlMs?: number; force?: boolean; init?: RequestInit },
 ): Promise<T> {
   const ttlMs = options?.ttlMs ?? DEFAULT_TTL_MS;
-  const scope =
-    typeof window !== "undefined"
-      ? `${(sessionStorage.getItem("role") || "").trim()}|${(sessionStorage.getItem("username") || "").trim()}|${url}`
-      : url;
+  const scope = getUserScopedCacheKey(url);
 
   if (!options?.force && ttlMs > 0) {
     const hit = responseCache.get(scope);
@@ -117,4 +136,17 @@ export async function cachedFetchJson<T>(
       inFlightRequests.delete(scope);
     }
   }
+}
+
+/** Background-warms a GET JSON endpoint into cache without surfacing unhandled errors. */
+export function prefetchCachedJson<T = unknown>(
+  url: string,
+  options?: { ttlMs?: number },
+): void {
+  if (typeof window === "undefined") return;
+  const token = (sessionStorage.getItem("token") || "").trim();
+  if (!token) return;
+  void cachedFetchJson<T>(url, options).catch(() => {
+    // Ignore speculative prefetch failures; live views handle visible retries.
+  });
 }

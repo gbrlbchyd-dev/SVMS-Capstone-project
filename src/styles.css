@@ -14232,6 +14232,7 @@ body:has(.admin-sidebar) .admin-report-card .affected-toggle {
   gap: 6px;
   min-height: 40px;
   padding: 8px 11px;
+  white-space: nowrap;
   border-radius: var(--svms-r-ctrl, 6px);
   border: 1px solid var(--svms-border-active, #cbd5e1);
   background: var(--svms-surface, #ffffff);
@@ -24093,9 +24094,9 @@ button.svms-dd-trigger {
 .shb-inline-input {
   width: 100%;
   min-width: 0;
-  height: 36px;
+  min-height: 36px;
   box-sizing: border-box;
-  padding: 0 10px;
+  padding: 6px 10px;
   border-radius: var(--svms-r-ctrl, 6px);
   border: 1px solid transparent;
   background: transparent;
@@ -24103,6 +24104,9 @@ button.svms-dd-trigger {
   font-family: var(--font-sans, 'Inter', sans-serif);
   font-size: 13px;
   line-height: 1.45;
+  resize: none;
+  overflow: hidden;
+  field-sizing: content;
   outline: none;
   transition: background-color var(--svms-motion-fast, 140ms) ease, border-color var(--svms-motion-fast, 140ms) ease, box-shadow var(--svms-motion-fast, 140ms) ease, color var(--svms-motion-fast, 140ms) ease;
 }

@@ -28,7 +28,7 @@ import {
   StudentResolutionModal,
   type ResolutionModalTarget,
 } from "../components/StudentResolutionModal";
-import StudentDatabaseImportModal, {
+import {
   normalizeImportGender,
   normalizeImportYearLevel,
 } from "../components/StudentDatabaseImportModal";
@@ -406,7 +406,6 @@ export default function StudentViolationsWorkspace({
   }, [actionsMenuOpen]);
 
   const [showEntryForm, setShowEntryForm] = useState(false);
-  const [showImportModal, setShowImportModal] = useState(false);
   const [studentRefreshTick, setStudentRefreshTick] = useState(0);
   const [selectedStudentId, setSelectedStudentId] = useState<number | null>(null);
   const [studentSearchFilter, setStudentSearchFilter] = useState("");
@@ -842,24 +841,38 @@ export default function StudentViolationsWorkspace({
 
   const handleExportFilteredCsv = async () => {
     if (filteredRecords.length === 0) return;
-    const { exportOfficialCsv } = await import("../lib/officialTabularExport");
-    const payload = await buildViolationsTabularPayload("csv");
-    await exportOfficialCsv(payload);
-    setToast({
-      type: "success",
-      message: `Exported ${filteredRecords.length} active violation record(s) in official MFMC CSV format.`,
-    });
+    try {
+      const { exportOfficialCsv } = await import("../lib/officialTabularExport");
+      const payload = await buildViolationsTabularPayload("csv");
+      await exportOfficialCsv(payload);
+      setToast({
+        type: "success",
+        message: `Exported ${filteredRecords.length} active violation record(s) in official MFMC CSV format.`,
+      });
+    } catch (error) {
+      setToast({
+        type: "error",
+        message: error instanceof Error ? error.message : "Could not export violation records to CSV.",
+      });
+    }
   };
 
   const handleExportFilteredExcel = async () => {
     if (filteredRecords.length === 0) return;
-    const { exportOfficialExcel } = await import("../lib/officialTabularExport");
-    const payload = await buildViolationsTabularPayload("xlsx");
-    await exportOfficialExcel(payload);
-    setToast({
-      type: "success",
-      message: `Exported ${filteredRecords.length} active violation record(s) in official MFMC Excel format.`,
-    });
+    try {
+      const { exportOfficialExcel } = await import("../lib/officialTabularExport");
+      const payload = await buildViolationsTabularPayload("xlsx");
+      await exportOfficialExcel(payload);
+      setToast({
+        type: "success",
+        message: `Exported ${filteredRecords.length} active violation record(s) in official MFMC Excel format.`,
+      });
+    } catch (error) {
+      setToast({
+        type: "error",
+        message: error instanceof Error ? error.message : "Could not export violation records to Excel.",
+      });
+    }
   };
 
   const handleExportFilteredPdf = async () => {
@@ -2418,19 +2431,6 @@ export default function StudentViolationsWorkspace({
           </UnifiedModal>
         );
       })()}
-
-      <StudentDatabaseImportModal
-        isOpen={showImportModal}
-        onClose={() => setShowImportModal(false)}
-        defaultDepartment={activeDepartmentForModal}
-        onImportSuccess={(summary) => {
-          setStudentRefreshTick((t) => t + 1);
-          setToast({
-            type: "success",
-            message: `Student database synced (${summary.insertedCount} added, ${summary.updatedCount} updated).`,
-          });
-        }}
-      />
 
       {isSuperAdmin && (
         <StudentResolutionModal

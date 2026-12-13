@@ -10,7 +10,6 @@ import {
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
-  Trash2,
   X,
 } from "lucide-react";
 import AppHeader from "../components/AppHeader";
@@ -18,7 +17,7 @@ import { type SidebarVariant } from "../components/AdminSidebar";
 import RowActionMenu from "../components/RowActionMenu";
 import { useSettingsSubmoduleSwitch } from "../lib/settingsNavigation";
 import { SettingsBreadcrumb } from "../components/SettingsSubmoduleBar";
-import { ConfirmPopupModal, FloatingPopupToast } from "../components/PopupSystem";
+import { FloatingPopupToast } from "../components/PopupSystem";
 import { cachedFetchJson } from "../lib/fetchCache";
 import { logActivity } from "../lib/logActivity";
 import TablePagination from "../components/TablePagination";
@@ -251,8 +250,6 @@ export default function ActivityLogWorkspace({
     title?: string;
     text: string;
   } | null>(null);
-  const [confirmPurgeOpen, setConfirmPurgeOpen] = useState(false);
-  const [purgingArchived, setPurgingArchived] = useState(false);
   const [chainVerification, setChainVerification] = useState<AuditChainVerificationResult | null>(null);
   const [verifyingChain, setVerifyingChain] = useState(false);
 
@@ -416,41 +413,6 @@ export default function ActivityLogWorkspace({
     return () => window.clearTimeout(t);
   }, [loadData]);
 
-  const deleteArchivedLogs = () => {
-    setConfirmPurgeOpen(true);
-  };
-
-  const confirmDeleteArchivedLogs = async () => {
-    setPurgingArchived(true);
-    const role = sessionStorage.getItem("role") || localStorage.getItem("role") || "";
-    const username = sessionStorage.getItem("username") || localStorage.getItem("username") || "";
-    try {
-      const response = await fetch("/api/activity-logs/archived", {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ role, username }),
-      });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.error || "Unable to delete archived logs.");
-      setConfirmPurgeOpen(false);
-      setRetentionNotice({
-        kind: "success",
-        title: "Archived Logs Purged",
-        text: `${result.deleted || 0} archived record(s) permanently purged.`,
-      });
-      await loadData();
-    } catch (error) {
-      setConfirmPurgeOpen(false);
-      setRetentionNotice({
-        kind: "error",
-        title: "Purge Failed",
-        text: error instanceof Error ? error.message : "Unable to delete archived logs.",
-      });
-    } finally {
-      setPurgingArchived(false);
-    }
-  };
-
   const scopeMatchedLogs = useMemo(() => {
     return logs.filter((log) => {
       const matchDepartment =
@@ -557,7 +519,9 @@ export default function ActivityLogWorkspace({
       sheetName: "Activity History",
       eyebrow: "System Activity History",
       title: `Activity History — ${scopeText}`,
-      department: isSuperAdmin ? (departmentFilter !== "all" ? departmentFilter : "All Departments") : session.department,
+      department: isSuperAdmin
+        ? (departmentFilter !== "All Departments" && departmentFilter !== "all" ? departmentFilter : "All Departments")
+        : session.department,
       statusBadge: `${filteredLogs.length} Events`,
       metadata: [
         { label: "Scope", value: scopeText },
@@ -605,36 +569,52 @@ export default function ActivityLogWorkspace({
 
   const handleExportCsv = async () => {
     if (filteredLogs.length === 0) return;
-    const { exportOfficialCsv } = await import("../lib/officialTabularExport");
-    await exportOfficialCsv(buildActivityLogTabularPayload("csv"));
-    void logActivity({
-      action: "download",
-      performed_by: session.operator,
-      affected: "Activity Audit Log",
-      detail: `Exported ${filteredLogs.length} activity audit log record(s) to official CSV (${isSuperAdmin ? scope : session.department})`,
-    });
-    setRetentionNotice({
-      kind: "success",
-      title: "CSV Exported",
-      text: `Exported ${filteredLogs.length} audit log record(s) in official MFMC CSV format.`,
-    });
+    try {
+      const { exportOfficialCsv } = await import("../lib/officialTabularExport");
+      await exportOfficialCsv(buildActivityLogTabularPayload("csv"));
+      void logActivity({
+        action: "download",
+        performed_by: session.operator,
+        affected: "Activity Audit Log",
+        detail: `Exported ${filteredLogs.length} activity audit log record(s) to official CSV (${isSuperAdmin ? scope : session.department})`,
+      });
+      setRetentionNotice({
+        kind: "success",
+        title: "CSV Exported",
+        text: `Exported ${filteredLogs.length} audit log record(s) in official MFMC CSV format.`,
+      });
+    } catch (error) {
+      setRetentionNotice({
+        kind: "error",
+        title: "CSV Export Failed",
+        text: error instanceof Error ? error.message : "Could not export activity logs to CSV.",
+      });
+    }
   };
 
   const handleExportExcel = async () => {
     if (filteredLogs.length === 0) return;
-    const { exportOfficialExcel } = await import("../lib/officialTabularExport");
-    await exportOfficialExcel(buildActivityLogTabularPayload("xlsx"));
-    void logActivity({
-      action: "download",
-      performed_by: session.operator,
-      affected: "Activity Audit Log",
-      detail: `Exported ${filteredLogs.length} activity audit log record(s) to official Excel (${isSuperAdmin ? scope : session.department})`,
-    });
-    setRetentionNotice({
-      kind: "success",
-      title: "Excel Exported",
-      text: `Exported ${filteredLogs.length} audit log record(s) in official MFMC Excel format.`,
-    });
+    try {
+      const { exportOfficialExcel } = await import("../lib/officialTabularExport");
+      await exportOfficialExcel(buildActivityLogTabularPayload("xlsx"));
+      void logActivity({
+        action: "download",
+        performed_by: session.operator,
+        affected: "Activity Audit Log",
+        detail: `Exported ${filteredLogs.length} activity audit log record(s) to official Excel (${isSuperAdmin ? scope : session.department})`,
+      });
+      setRetentionNotice({
+        kind: "success",
+        title: "Excel Exported",
+        text: `Exported ${filteredLogs.length} audit log record(s) in official MFMC Excel format.`,
+      });
+    } catch (error) {
+      setRetentionNotice({
+        kind: "error",
+        title: "Excel Export Failed",
+        text: error instanceof Error ? error.message : "Could not export activity logs to Excel.",
+      });
+    }
   };
 
   const settingsSwitch = useSettingsSubmoduleSwitch(sidebarVariant, "activity");
@@ -743,12 +723,12 @@ export default function ActivityLogWorkspace({
                       },
                     },
                     {
-                      key: "purge-archived",
-                      label: "Delete Old Archive",
-                      icon: <Trash2 size={14} aria-hidden="true" />,
-                      tone: "danger",
+                      key: "verify-chain",
+                      label: verifyingChain ? "Verifying Audit Chain..." : "Verify Immutable Audit Chain",
+                      icon: <ShieldCheck size={14} aria-hidden="true" />,
                       hidden: !isSuperAdmin,
-                      onSelect: () => deleteArchivedLogs(),
+                      disabled: verifyingChain,
+                      onSelect: () => void verifyAuditChain(true),
                     },
                   ]}
                 />
@@ -1186,17 +1166,6 @@ export default function ActivityLogWorkspace({
           onDismiss={() => setRetentionNotice(null)}
         />
       )}
-
-      <ConfirmPopupModal
-        open={confirmPurgeOpen}
-        kind="danger"
-        title="Delete Old Archived Logs"
-        message="Permanently delete all activity records archived for more than 30 days? This action cannot be undone."
-        confirmLabel="Delete Archived Logs"
-        busy={purgingArchived}
-        onConfirm={() => void confirmDeleteArchivedLogs()}
-        onCancel={() => setConfirmPurgeOpen(false)}
-      />
     </div>
   );
 }

@@ -32,7 +32,7 @@ import UnifiedSelect from "../components/UnifiedSelect";
 import { UnifiedDatePicker, UnifiedTimePicker } from "../components/UnifiedDateTimePicker";
 import { useHandbookOffenseOptions } from "../lib/handbookOffensesClient";
 import NatureOfComplaintSelector from "../components/NatureOfComplaintSelector";
-import StudentDatabaseImportModal, {
+import {
   normalizeImportDepartment,
   normalizeImportGender,
   normalizeImportYearLevel,
@@ -319,7 +319,6 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
   const [step2, setStep2] = useState<Step2Data>(emptyStep2);
   const [dragOver, setDragOver] = useState(false);
   const [phoneModalOpen, setPhoneModalOpen] = useState(false);
-  const [showImportModal, setShowImportModal] = useState(false);
   const [studentRefreshTick, setStudentRefreshTick] = useState(0);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const { railCollapsed, toggleRail } = useTableLayoutPrefs("complaints");
@@ -2155,20 +2154,6 @@ export default function ComplaintsWorkspace({ role }: ComplaintsWorkspaceProps) 
         onEvidencesAttached={handlePhoneEvidencesAttached}
         maxFiles={MAX_EVIDENCE_FILES}
         existingCount={step2.evidenceFiles.length}
-      />
-
-      <StudentDatabaseImportModal
-        isOpen={showImportModal}
-        onClose={() => setShowImportModal(false)}
-        defaultDepartment={fixedDepartment || step1.department}
-        onImportSuccess={(summary) => {
-          setStudentRefreshTick((t) => t + 1);
-          setStatusMessage({
-            type: "success",
-            title: "Student Database Synced",
-            message: `Successfully imported ${summary.insertedCount} new student(s) and updated ${summary.updatedCount} existing record(s). Clicking any student name or typing their ID will now auto-fill their existing profile information.`,
-          });
-        }}
       />
 
       <UnifiedModal

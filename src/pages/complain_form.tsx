@@ -57,29 +57,62 @@ const css = `
 
   .svms-standalone-complaint-page {
     font-family: var(--font-sans, 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif);
-    background: #f4f6f8;
+    background: #f8fafc;
     min-height: 100vh;
     display: flex;
+    flex-direction: column;
     align-items: center;
-    justify-content: center;
-    padding: 24px;
+    padding: 0 24px 40px;
   }
 
-  .svms-standalone-complaint-page .topbar {
+  .svms-standalone-complaint-page .kiosk-header {
+    width: 100%;
+    max-width: 820px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 18px 4px 14px;
+  }
+
+  .svms-standalone-complaint-page .kiosk-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 13px;
+    font-weight: 700;
+    color: #0f172a;
+    letter-spacing: -0.01em;
+  }
+
+  .svms-standalone-complaint-page .kiosk-brand-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: #eef5f1;
+    border: 1px solid #cde0d5;
+    color: #12472d;
+    font-size: 11.5px;
+    font-weight: 700;
+  }
+
+  .svms-standalone-complaint-page .kiosk-accent-bar {
     position: fixed; top: 0; left: 0; right: 0;
-    height: 6px;
+    height: 4px;
     background: #12472d;
     z-index: 100;
   }
 
   .svms-standalone-complaint-page .card {
-    background: #fff;
-    border: 1px solid #cbd5e1;
-    border-radius: 12px;
-    padding: 24px 44px 34px;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 14px;
+    padding: 28px 36px 32px;
     width: 100%;
     max-width: 820px;
-    box-shadow: 0 4px 20px rgba(15, 23, 42, 0.07);
+    box-shadow: 0 4px 20px rgba(15, 23, 42, 0.05);
     animation: fadeUp 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
   }
 
@@ -105,22 +138,23 @@ const css = `
 
   /* Section blocks */
   .svms-standalone-complaint-page .section-block {
-    border: 1.5px solid #d8e0cf;
-    border-radius: 10px;
-    padding: 20px 24px 16px;
-    margin-bottom: 20px;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    padding: 20px 22px 18px;
+    margin-bottom: 18px;
+    background: #ffffff;
   }
 
   .svms-standalone-complaint-page .section-header {
     display: flex;
     align-items: center;
     gap: 8px;
-    font-size: .78rem;
-    font-weight: 600;
+    font-size: .75rem;
+    font-weight: 700;
     text-transform: uppercase;
-    letter-spacing: .06em;
-    color: #3d5c28;
-    margin-bottom: 18px;
+    letter-spacing: .05em;
+    color: #12472d;
+    margin-bottom: 16px;
   }
 
   .svms-standalone-complaint-page .section-header svg {
@@ -129,31 +163,31 @@ const css = `
 
   /* Grid rows */
   .svms-standalone-complaint-page .row-1 { display: grid; grid-template-columns: 1fr; gap: 14px; }
-  .svms-standalone-complaint-page .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 20px; }
-  .svms-standalone-complaint-page .row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 14px 20px; }
+  .svms-standalone-complaint-page .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 18px; }
+  .svms-standalone-complaint-page .row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 14px 18px; }
 
   /* Field */
-  .svms-standalone-complaint-page .field { display: flex; flex-direction: column; gap: 4px; }
+  .svms-standalone-complaint-page .field { display: flex; flex-direction: column; gap: 6px; }
 
   .svms-standalone-complaint-page .field label {
     font-size: .78rem;
     font-weight: 600;
-    color: #3a4a30;
+    color: #334155;
   }
 
   .svms-standalone-complaint-page .field input,
   .svms-standalone-complaint-page .field select,
   .svms-standalone-complaint-page .field textarea {
-    border: none;
-    border-bottom: 1.5px solid #b8c9a8;
-    padding: 6px 0;
-    font-family: 'DM Sans', sans-serif;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    padding: 9px 12px;
+    font-family: var(--font-sans, 'Inter', system-ui, sans-serif);
     font-size: .88rem;
-    color: #1a2e10;
+    color: #0f172a;
     caret-color: #0f172a;
-    background: transparent;
+    background: #ffffff;
     outline: none;
-    transition: border-color .2s;
+    transition: border-color .15s, box-shadow .15s;
     width: 100%;
   }
   .svms-standalone-complaint-page .field input,
@@ -162,61 +196,61 @@ const css = `
   }
 
   .svms-standalone-complaint-page .field input::placeholder,
-  .svms-standalone-complaint-page .field textarea::placeholder { color: #aab89a; }
+  .svms-standalone-complaint-page .field textarea::placeholder { color: #94a3b8; }
 
   .svms-standalone-complaint-page .field input:focus,
   .svms-standalone-complaint-page .field select:focus,
-  .svms-standalone-complaint-page .field textarea:focus { border-bottom-color: #3d7a1f; }
+  .svms-standalone-complaint-page .field textarea:focus {
+    border-color: #12472d;
+    box-shadow: 0 0 0 3px rgba(18, 71, 45, 0.10);
+  }
 
-  .svms-standalone-complaint-page .field select { cursor: pointer; color: #aab89a; }
-  .svms-standalone-complaint-page .field select.has-value { color: #1a2e10; }
+  .svms-standalone-complaint-page .field select { cursor: pointer; color: #64748b; }
+  .svms-standalone-complaint-page .field select.has-value { color: #0f172a; }
 
   .svms-standalone-complaint-page .field textarea {
     resize: vertical;
-    min-height: 72px;
-    border: 1.5px solid #b8c9a8;
-    border-radius: 6px;
-    padding: 8px 10px;
-    margin-top: 2px;
+    min-height: 78px;
+    padding: 9px 12px;
   }
-  .svms-standalone-complaint-page .field textarea:focus { border-color: #3d7a1f; }
 
   /* Drag & drop */
   .svms-standalone-complaint-page .dropzone {
-    border: 2px dashed #b8c9a8;
-    border-radius: 8px;
-    padding: 28px 16px;
+    border: 1.5px dashed #94a3b8;
+    border-radius: 10px;
+    padding: 24px 16px;
     text-align: center;
     cursor: pointer;
-    transition: border-color .2s, background .2s;
-    background: #f7faf4;
+    transition: border-color .15s, background .15s;
+    background: #f8fafc;
   }
-  .svms-standalone-complaint-page .dropzone:hover { border-color: #4a8c2a; background: #eef4e8; }
+  .svms-standalone-complaint-page .dropzone:hover { border-color: #12472d; background: #eef5f1; }
   .svms-standalone-complaint-page .dropzone-icon { font-size: 1.6rem; margin-bottom: 6px; }
-  .svms-standalone-complaint-page .dropzone p { font-size: .8rem; color: #6b7a5e; margin: 0; }
-  .svms-standalone-complaint-page .dropzone a { color: #3d7a1f; text-decoration: underline; cursor: pointer; }
-  .svms-standalone-complaint-page .dropzone small { font-size: .72rem; color: #9aaa88; }
+  .svms-standalone-complaint-page .dropzone p { font-size: .82rem; color: #475569; margin: 0; }
+  .svms-standalone-complaint-page .dropzone a { color: #12472d; font-weight: 600; text-decoration: underline; cursor: pointer; }
+  .svms-standalone-complaint-page .dropzone small { font-size: .74rem; color: #64748b; }
 
   /* Certification */
   .svms-standalone-complaint-page .cert-box {
     display: flex;
     align-items: flex-start;
     gap: 10px;
-    border: 1.5px solid #b8c9a8;
-    border-radius: 8px;
-    padding: 14px 16px;
-    margin-bottom: 24px;
+    border: 1px solid #cbd5e1;
+    border-radius: 10px;
+    background: #f8fafc;
+    padding: 13px 15px;
+    margin-bottom: 20px;
     cursor: pointer;
-    transition: border-color .2s;
+    transition: border-color .15s, background .15s;
   }
-  .svms-standalone-complaint-page .cert-box:hover { border-color: #4a8c2a; }
+  .svms-standalone-complaint-page .cert-box:hover { border-color: #12472d; background: #f0fdf4; }
   .svms-standalone-complaint-page .cert-box input[type="checkbox"] {
     margin-top: 2px;
-    accent-color: #3d7a1f;
+    accent-color: #12472d;
     width: 16px; height: 16px; flex-shrink: 0;
     cursor: pointer;
   }
-  .svms-standalone-complaint-page .cert-box p { font-size: .82rem; color: #3a4a30; line-height: 1.5; margin: 0; }
+  .svms-standalone-complaint-page .cert-box p { font-size: .83rem; color: #334155; line-height: 1.5; margin: 0; }
 
   /* Footer nav */
   .svms-standalone-complaint-page .footer {
@@ -225,14 +259,14 @@ const css = `
     justify-content: space-between;
     margin-top: 8px;
     padding-top: 16px;
-    border-top: 1px solid #e6ece2;
+    border-top: 1px solid #e2e8f0;
   }
 
   .svms-standalone-complaint-page .footer-spacer { flex: 1; }
   .svms-standalone-complaint-page .footer-step-meta {
     font-size: .78rem;
     font-weight: 600;
-    color: #5b6e52;
+    color: #64748b;
   }
 
   .svms-standalone-complaint-page .btn {
@@ -264,19 +298,19 @@ const css = `
   }
 
   .svms-standalone-complaint-page .btn-secondary {
-    background: transparent;
-    border: 1.5px solid #2d5a1b;
-    color: #2d5a1b;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    color: #1e293b;
   }
-  .svms-standalone-complaint-page .btn-secondary:hover { background: #eef4e8; }
+  .svms-standalone-complaint-page .btn-secondary:hover { background: #f8fafc; border-color: #94a3b8; }
 
   .svms-standalone-complaint-page .btn-outline {
-    background: transparent;
-    border: 1.5px solid #2d5a1b;
-    color: #2d5a1b;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    color: #12472d;
     display: flex; align-items: center; gap: 6px;
   }
-  .svms-standalone-complaint-page .btn-outline:hover { background: #eef4e8; }
+  .svms-standalone-complaint-page .btn-outline:hover { background: #eef5f1; border-color: #12472d; }
 
   .svms-standalone-complaint-page .action-btns { display: flex; gap: 10px; }
 
@@ -1082,7 +1116,14 @@ export default function ComplaintForm() {
   return (
     <div className="svms-standalone-complaint-page">
       <style>{css}</style>
-      <div className="topbar" aria-hidden="true" />
+      <div className="kiosk-accent-bar" aria-hidden="true" />
+      <header className="kiosk-header">
+        <span className="kiosk-brand">
+          <ShieldCheck size={16} color="#12472d" aria-hidden="true" />
+          <span>Marcelino Fule Memorial College · Public Incident Intake Kiosk</span>
+        </span>
+        <span className="kiosk-brand-pill">Encrypted Loopback Intake</span>
+      </header>
 
       <div className="card" key={step}>
         <h1 className="card-title">File a complaint</h1>

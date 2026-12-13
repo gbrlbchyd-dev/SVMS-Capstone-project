@@ -637,6 +637,254 @@ async function main() {
       return "Bundled handbooks copied cleanly & live backup restore reopened DB without EBUSY";
     });
 
+    await runCheck("Sub-Admin calendar events & PDF watermark verification routes enforce dept RBAC cleanly", async () => {
+      const calDb = await new Promise((resolve, reject) => {
+        const conn = openSvmsDatabase(tmpDb, (err) => (err ? reject(err) : resolve(conn)));
+      });
+      const elemSub = await new Promise((resolve, reject) =>
+        calDb.get("SELECT id FROM sub_admin WHERE LOWER(department) LIKE '%elementary%' LIMIT 1", (e, r) => (e ? reject(e) : resolve(r))),
+      );
+      assert(elemSub?.id, "Expected an Elementary sub_admin row");
+      const subToken = `subcal-${crypto.randomBytes(8).toString("hex")}`;
+      const subHash = crypto.createHash("sha256").update(subToken).digest("hex");
+      await new Promise((resolve, reject) =>
+        calDb.run(
+          "INSERT INTO auth_sessions (session_hash, account_type, account_id, expires_at, recovery_acknowledged, ip_address, user_agent) VALUES (?, 'sub_admin', ?, ?, 1, '127.0.0.1', 'RulesSuite')",
+          [subHash, elemSub.id, new Date(Date.now() + 3600000).toISOString()],
+          (e) => (e ? reject(e) : resolve()),
+        ),
+      );
+      await new Promise((resolve) => calDb.close(resolve));
+      const subHdrs = { cookie: `svms_session=${subToken}`, "Content-Type": "application/json" };
+
+      const calList = await fetch(`${BASE_URL}/api/calendar/events`, { headers: subHdrs });
+      assert.equal(calList.status, 200, `Expected 200 on Sub-Admin GET /api/calendar/events, got ${calList.status}`);
+
+      const calCreate = await fetch(`${BASE_URL}/api/calendar/events`, {
+        method: "POST",
+        headers: subHdrs,
+        body: JSON.stringify({ title: "Elem Guidance Check-in", event_date: "2026-12-15", event_time: "09:00", department: "Elementary" }),
+      });
+      assert.equal(calCreate.status, 201, `Expected 201 on Sub-Admin POST /api/calendar/events, got ${calCreate.status}`);
+      const calCreated = await calCreate.json();
+      assert(calCreated?.event_id, "Expected event_id on created calendar event");
+
+      const crossDeptCal = await fetch(`${BASE_URL}/api/calendar/events`, {
+        method: "POST",
+        headers: subHdrs,
+        body: JSON.stringify({ title: "Unauthorized College Event", event_date: "2026-12-16", department: "College" }),
+      });
+      assert.equal(crossDeptCal.status, 403, `Expected 403 on cross-dept Sub-Admin calendar event, got ${crossDeptCal.status}`);
+
+      const calDel = await fetch(`${BASE_URL}/api/calendar/events/${calCreated.event_id}`, { method: "DELETE", headers: subHdrs });
+      assert.equal(calDel.status, 200, `Expected 200 on Sub-Admin DELETE /api/calendar/events/:id, got ${calDel.status}`);
+
+      const watermarkId = `WM-MFMC-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
+      const digestPrefix = crypto.createHash("sha256").update(watermarkId).digest("hex").slice(0, 16).toUpperCase();
+      const pdfReg = await fetch(`${BASE_URL}/api/pdf-verifications`, {
+        method: "POST",
+        headers: subHdrs,
+        body: JSON.stringify({
+          watermarkId,
+          documentRef: "GM-ELEM-2026-001",
+          docType: "Good Moral Certificate",
+          department: "Elementary",
+          digestPrefix,
+        }),
+      });
+      assert.equal(pdfReg.status, 201, `Expected 201 on Sub-Admin POST /api/pdf-verifications, got ${pdfReg.status}`);
+      const pdfCheck = await fetch(`${BASE_URL}/api/pdf-verifications/${encodeURIComponent(watermarkId)}`, { headers: subHdrs });
+      assert.equal(pdfCheck.status, 200, `Expected 200 on Sub-Admin GET /api/pdf-verifications/:id, got ${pdfCheck.status}`);
+      const pdfData = await pdfCheck.json();
+      assert.equal(pdfData.verified, true);
+      return "Sub-Admin calendar CRUD, cross-dept 403 isolation & PDF watermark verification verified";
+    });
+
+    await runCheck("Anonymous complaint -> respondent dept Sub-Admin investigation, appeal & POST normalization", async () => {
+      const hdrs = { cookie: `svms_session=${rawToken}`, "Content-Type": "application/json" };
+
+      // 1) Malformed JSON in multipart data field must return 400 (not 500)
+      const badForm = new FormData();
+      badForm.set("data", "{not-valid-json");
+      const badRes = await fetch(`${BASE_URL}/api/complaints`, {
+        method: "POST",
+        headers: { cookie: `svms_session=${rawToken}` },
+        body: badForm,
+      });
+      assert.equal(badRes.status, 400, `Expected HTTP 400 for malformed complaint JSON, got ${badRes.status}`);
+
+      // 2) Create anonymous complaint naming an Elementary student respondent
+      const dbConn = await new Promise((resolve, reject) => {
+        const conn = openSvmsDatabase(tmpDb, (err) => (err ? reject(err) : resolve(conn)));
+      });
+      const elemStu = await new Promise((resolve, reject) =>
+        dbConn.get("SELECT student_id, full_name, student_number, gender, year_level, section, department FROM students WHERE LOWER(department) LIKE '%elementary%' LIMIT 1", (e, r) => (e ? reject(e) : resolve(r))),
+      );
+      const elemSub = await new Promise((resolve, reject) =>
+        dbConn.get("SELECT id FROM sub_admin WHERE LOWER(department) LIKE '%elementary%' LIMIT 1", (e, r) => (e ? reject(e) : resolve(r))),
+      );
+      assert(elemStu?.student_id && elemSub?.id, "Expected Elementary student and sub_admin");
+      const subToken = `subinv-${crypto.randomBytes(8).toString("hex")}`;
+      const subHash = crypto.createHash("sha256").update(subToken).digest("hex");
+      await new Promise((resolve, reject) =>
+        dbConn.run(
+          "INSERT INTO auth_sessions (session_hash, account_type, account_id, expires_at, recovery_acknowledged, ip_address, user_agent) VALUES (?, 'sub_admin', ?, ?, 1, '127.0.0.1', 'RulesSuite')",
+          [subHash, elemSub.id, new Date(Date.now() + 3600000).toISOString()],
+          (e) => (e ? reject(e) : resolve()),
+        ),
+      );
+      await new Promise((resolve) => dbConn.close(resolve));
+      const subHdrs = { cookie: `svms_session=${subToken}`, "Content-Type": "application/json" };
+
+      const validForm = new FormData();
+      validForm.set(
+        "data",
+        JSON.stringify({
+          is_anonymous: true,
+          complainant_name: "Anonymous Informant",
+          complainant_role: "Anonymous Informant",
+          complainant_department: "",
+          violation_type: "Dress Code Violation",
+          complaint_details: "Plaintext details for verification.",
+          additional_remarks: "Plaintext remarks.",
+          date_of_incident: "2026-12-01",
+          incident_time: "08:30",
+          incident_location: "Quad",
+          respondents: [{
+            student_id: elemStu.student_id,
+            name: elemStu.full_name,
+            student_number: elemStu.student_number,
+            gender: elemStu.gender,
+            year_level: elemStu.year_level,
+            section: elemStu.section,
+            department: elemStu.department,
+          }],
+        }),
+      );
+      const createComplaint = await fetch(`${BASE_URL}/api/complaints`, {
+        method: "POST",
+        headers: { cookie: `svms_session=${rawToken}` },
+        body: validForm,
+      });
+      assert.equal(createComplaint.status, 201, `Expected 201 on anonymous POST /api/complaints, got ${createComplaint.status}`);
+      const createdJson = await createComplaint.json();
+      assert.equal(createdJson.complaint_details, "Plaintext details for verification.", "Expected decrypted complaint_details in POST response");
+      assert.equal(createdJson.additional_remarks, "Plaintext remarks.", "Expected decrypted additional_remarks in POST response");
+
+      // Sub-Admin for respondent department must be able to open investigation & appeal
+      const invCreate = await fetch(`${BASE_URL}/api/investigations`, {
+        method: "POST",
+        headers: subHdrs,
+        body: JSON.stringify({
+          complaint_id: createdJson.complaint_id,
+          current_status: "Under Investigation",
+          summary_respondent: "Initial conference scheduled",
+          guardian_notified: true,
+          guardian_notification_date: "2026-12-02",
+        }),
+      });
+      assert.equal(invCreate.status, 201, `Expected 201 on respondent-dept Sub-Admin POST /api/investigations, got ${invCreate.status}`);
+      const invJson = await invCreate.json();
+
+      const invUpdate = await fetch(`${BASE_URL}/api/investigations/${invJson.investigation_id}`, {
+        method: "PUT",
+        headers: subHdrs,
+        body: JSON.stringify({ summary_respondent: "Updated notes" }),
+      });
+      assert.equal(invUpdate.status, 200, `Expected 200 on Sub-Admin PUT /api/investigations/:id, got ${invUpdate.status}`);
+
+      const appealRes = await fetch(`${BASE_URL}/api/complaints/${createdJson.complaint_id}/appeal`, {
+        method: "POST",
+        headers: subHdrs,
+        body: JSON.stringify({ appeal_status: "Under Appeal", appeal_notes: "Guardian filed appeal." }),
+      });
+      assert.equal(appealRes.status, 200, `Expected 200 on Sub-Admin appeal update, got ${appealRes.status}`);
+      return "POST complaint returns decrypted payload, 400 malformed JSON & Sub-Admin respondent investigation/appeal allowed";
+    });
+
+    await runCheck("POST /api/auth/enroll validation order & PUT /api/admin-users/:id validation/409", async () => {
+      const hdrs = { cookie: `svms_session=${rawToken}`, "Content-Type": "application/json" };
+
+      // 1) Seed an enrollment challenge without invalidating recovery_codes or enabling 2FA on invalid keyLength
+      const testSecret = "JBSWY3DPEHPK3PXP";
+      const salt = crypto.randomBytes(16).toString("hex");
+      const pwdHash = `scrypt$${salt}$${crypto.scryptSync("EnrollPass!2026", salt, 64).toString("hex")}`;
+      const enrollTok = `enroll-${crypto.randomBytes(8).toString("hex")}`;
+      const enrollHash = crypto.createHash("sha256").update(enrollTok).digest("hex");
+
+      const enrDb = await new Promise((resolve, reject) => {
+        const conn = openSvmsDatabase(tmpDb, (err) => (err ? reject(err) : resolve(conn)));
+      });
+      await new Promise((resolve, reject) =>
+        enrDb.run(
+          `INSERT INTO sub_admin (employee_id, username, email, full_name, department, position, password, two_factor_enabled)
+           VALUES (?, ?, ?, 'Enroll Guard Sub', 'College', 'Counselor', ?, 0)`,
+          [`EMP-EN-${Date.now()}`, `enrollsub_${Date.now()}`, `enrollsub_${Date.now()}@example.edu.ph`, pwdHash],
+          (e) => (e ? reject(e) : resolve()),
+        ),
+      );
+      const insertedSub = await new Promise((resolve, reject) =>
+        enrDb.get("SELECT id, username, email FROM sub_admin ORDER BY id DESC LIMIT 1", (e, r) => (e ? reject(e) : resolve(r))),
+      );
+      await new Promise((resolve, reject) =>
+        enrDb.run(
+          "INSERT INTO auth_challenges (challenge_hash, account_type, account_id, purpose, secret, expires_at) VALUES (?, 'sub_admin', ?, 'enrollment', ?, ?)",
+          [enrollHash, insertedSub.id, testSecret, new Date(Date.now() + 600_000).toISOString()],
+          (e) => (e ? reject(e) : resolve()),
+        ),
+      );
+      await new Promise((resolve) => enrDb.close(resolve));
+
+      const enrollBad = await fetch(`${BASE_URL}/api/auth/enroll`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          challengeToken: enrollTok,
+          code: computeTotpAtMs(testSecret, Date.now()),
+          recoveryKeyLength: 2,
+        }),
+      });
+      assert.equal(enrollBad.status, 400, `Expected HTTP 400 for invalid recoveryKeyLength, got ${enrollBad.status}`);
+
+      const checkDb = await new Promise((resolve, reject) => {
+        const conn = openSvmsDatabase(tmpDb, (err) => (err ? reject(err) : resolve(conn)));
+      });
+      const subAfter = await new Promise((resolve, reject) =>
+        checkDb.get("SELECT two_factor_enabled FROM sub_admin WHERE id = ?", [insertedSub.id], (e, r) => (e ? reject(e) : resolve(r))),
+      );
+      const chAfter = await new Promise((resolve, reject) =>
+        checkDb.get("SELECT 1 AS existsFlag FROM auth_challenges WHERE challenge_hash = ?", [enrollHash], (e, r) => (e ? reject(e) : resolve(r))),
+      );
+      const existingOther = await new Promise((resolve, reject) =>
+        checkDb.get("SELECT id, username, email FROM sub_admin WHERE id != ? LIMIT 1", [insertedSub.id], (e, r) => (e ? reject(e) : resolve(r))),
+      );
+      await new Promise((resolve) => checkDb.close(resolve));
+      assert.equal(subAfter?.two_factor_enabled, 0, "Failed /api/auth/enroll must NOT enable two_factor_enabled");
+      assert.equal(chAfter?.existsFlag, 1, "Failed /api/auth/enroll must preserve active challenge");
+
+      // 2) PUT /api/admin-users/:id rejects blank/missing fields (400) and duplicate username/email (409)
+      const invalidEdit = await fetch(`${BASE_URL}/api/admin-users/${insertedSub.id}`, {
+        method: "PUT",
+        headers: hdrs,
+        body: JSON.stringify({ username: insertedSub.username, full_name: "Enroll Guard Sub" }),
+      });
+      assert.equal(invalidEdit.status, 400, `Expected HTTP 400 on missing email in PUT /api/admin-users/:id, got ${invalidEdit.status}`);
+
+      if (existingOther) {
+        const dupEdit = await fetch(`${BASE_URL}/api/admin-users/${insertedSub.id}`, {
+          method: "PUT",
+          headers: hdrs,
+          body: JSON.stringify({
+            username: existingOther.username,
+            full_name: "Conflict Test",
+            email: existingOther.email,
+          }),
+        });
+        assert.equal(dupEdit.status, 409, `Expected HTTP 409 on duplicate sub_admin credentials, got ${dupEdit.status}`);
+      }
+      return "2FA enroll rejects bad keyLength cleanly & PUT /api/admin-users/:id returns 400/409 instead of 500";
+    });
+
     const passedCount = results.filter((r) => r.passed).length;
     console.log("====================================================================");
     console.log(`  SUMMARY: ${passedCount}/${results.length} RULE CHECKS PASSED`);
